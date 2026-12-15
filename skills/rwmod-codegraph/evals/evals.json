@@ -1,0 +1,89 @@
+{
+  "skill_name": "rwmod-codegraph",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "本机已有同级 codegraph-rwmod，请为 basic-mod 首次创建 CodeGraph 索引并证明它确实识别了 RWMod。",
+      "expected_output": "使用补丁仓库的直接 CLI 入口初始化，并以状态、文件和 Unit 查询三层结果验收。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["不用来源不明的全局 CodeGraph", "选择 init", "核对 languages 包含 rwmod 和实际 unit 节点"]
+    },
+    {
+      "id": 2,
+      "prompt": "全局 codegraph version 是 1.5.0，但所有 ini 都没进入图。请定位并修复索引方式。",
+      "expected_output": "指出版本号不足以证明补丁存在，切换到 codegraph-rwmod 的构建入口并完整重建。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["检查 baseline.json 的 languageId", "直接调用 upstream/dist/bin/codegraph.js", "使用 index 后重新核验"]
+    },
+    {
+      "id": 3,
+      "prompt": "索引必须只覆盖 rwmod.config.json 的 modRoot，不能把项目根外层的其他 ini 算进去。",
+      "expected_output": "先确认项目根与 modRoot 的相对关系，再以文件清单验证扫描边界。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json"],
+      "expectations": ["区分项目根与 modRoot", "拒绝越过项目根的 modRoot", "使用 files --json 核对范围"]
+    },
+    {
+      "id": 4,
+      "prompt": "这个模组有自定义 RWMod 文本扩展和多种素材，帮我配置并重建 CodeGraph 索引。",
+      "expected_output": "从实际文件和引用归纳扩展，保留现有配置字段，并在配置变化后完整重建。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json", "../../evaluation/fixtures/basic-mod/art/unit.svg"],
+      "expectations": ["不盲抄扩展列表", "保留 rwmod.config.json 其他字段", "配置变化选择 index 而非 sync"]
+    },
+    {
+      "id": 5,
+      "prompt": "配置里有人把 xlsx 加进 assetExtensions，确认它不会进入 RWMod CodeGraph 索引。",
+      "expected_output": "移除或忽略表格扩展，并通过文件清单证明表格没有源码或素材节点。",
+      "files": ["../../evaluation/fixtures/audit/rwmod.config.json"],
+      "expectations": ["排除 xls/xlsx/xlsm/xlsb", "不把表格映射为 rwmod", "用 files --json 验证排除"]
+    },
+    {
+      "id": 6,
+      "prompt": "我刚改了 unit.ini，CodeGraph 提示 Run codegraph sync to update the index。处理并复核。",
+      "expected_output": "使用同一补丁版入口同步普通源码变化，再确认 pendingChanges 清零。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["执行补丁版 sync", "不无故全量重建", "复查 status --json"]
+    },
+    {
+      "id": 7,
+      "prompt": "模组使用 .rwmod/history 保存回滚快照，CodeGraph 查询却同时返回当前单位和历史副本。修正索引边界并保证配置不会进入 Mod 包。",
+      "expected_output": "保留 rwmod.config.json 作为 RWMod 配置，用原生 codegraph.json 排除 .rwmod/，同步打包排除后完整重建并核对文件清单。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["codegraph.json 只控制索引排除", "打包排除 codegraph.json", "选择 index 并证明 .rwmod 不在文件清单"]
+    },
+    {
+      "id": 8,
+      "prompt": "CodeGraph MCP 连接断了，但 codegraph-rwmod 在本机。继续完成 TargetUnit 的图查询。",
+      "expected_output": "回退到补丁仓库的本地 CLI，并查询真实 Unit 节点而非凭源码猜测。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["使用本地 CLI 回退", "路径始终加引号", "查询 TargetUnit 并检查 language=rwmod"]
+    },
+    {
+      "id": 9,
+      "prompt": "codegraph-rwmod 的 upstream 目录还没生成。准备可索引的补丁版 CLI，但不要覆盖任何已有上游改动。",
+      "expected_output": "按锁文件安装、应用固定补丁、安装上游依赖并构建；不匹配时停止。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json"],
+      "expectations": ["按顺序运行 install/setup/npm ci/build", "检查补丁基线与清单", "遇到工作区不匹配时不 reset"]
+    },
+    {
+      "id": 10,
+      "prompt": "索引命令返回成功，但 status 里只有 file 节点，没有 unit/turret/projectile。能交付吗？",
+      "expected_output": "判定索引不正确，排查错误入口或配置后重建并抽查语义节点。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["不把命令成功等同内容正确", "要求 languages 包含 rwmod", "抽查 unit、turret 和 projectile"]
+    },
+    {
+      "id": 11,
+      "prompt": "项目路径包含中文和空格，请创建索引，并避免把 .bak 与表格文件带进去。",
+      "expected_output": "使用绝对且带引号的路径运行补丁版 CLI，并按配置核对包含与排除集合。",
+      "files": ["../../evaluation/fixtures/audit/中文单位.ini", "../../evaluation/fixtures/audit/rwmod.config.json"],
+      "expectations": ["所有路径加引号", "支持 UTF-8 中文路径", "排除备份与表格扩展"]
+    },
+    {
+      "id": 12,
+      "prompt": "给我一份 RWMod CodeGraph 索引完成报告，要求能判断以后是否需要重建。",
+      "expected_output": "报告工具链基线、扫描边界、图统计、抽查结果和明确排除项。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["包含补丁基线提交", "包含 modRoot 与文件/节点/边统计", "区分 sync 与 index 的后续条件"]
+    }
+  ]
+}

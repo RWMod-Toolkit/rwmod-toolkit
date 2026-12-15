@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0",
+  "name": "条件投射物与受击状态组件",
+  "seed": 79,
+  "steps": [
+    { "type": "spawn", "unitType": "conditional_launcher", "teamId": 0, "x": 100, "y": 100, "alias": "lightLauncher" },
+    { "type": "spawn", "unitType": "conditional_target_light", "teamId": 1, "x": 145, "y": 100, "alias": "lightTarget" },
+    { "type": "spawn", "unitType": "conditional_launcher", "teamId": 0, "x": 100, "y": 180, "alias": "armourLauncher" },
+    { "type": "spawn", "unitType": "conditional_target_armour", "teamId": 1, "x": 145, "y": 180, "alias": "armourTarget" },
+    { "type": "wait", "ticks": 1 },
+    { "type": "command", "command": { "kind": "attack", "teamId": 0, "unitIds": [{ "alias": "lightLauncher" }], "targetUnitId": { "alias": "lightTarget" } } },
+    { "type": "command", "command": { "kind": "attack", "teamId": 0, "unitIds": [{ "alias": "armourLauncher" }], "targetUnitId": { "alias": "armourTarget" } } },
+    { "type": "wait", "ticks": 30 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "lightTarget" }, "expression": "memory.statusActive==true and self.hp<90" }, "message": "轻型目标承受放大伤害并进入状态" },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "armourTarget" }, "expression": "memory.statusActive==true and self.hp>90" }, "message": "装甲目标承受减免伤害并进入状态" },
+    { "type": "mutation", "mutation": { "kind": "completeAction", "unitId": { "alias": "lightTarget" } } },
+    { "type": "mutation", "mutation": { "kind": "completeAction", "unitId": { "alias": "armourTarget" } } },
+    { "type": "wait", "ticks": 1 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "lightTarget" }, "expression": "memory.statusActive==false" }, "message": "状态队列可以完成并解除" }
+  ]
+}

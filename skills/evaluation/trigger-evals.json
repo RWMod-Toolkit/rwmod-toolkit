@@ -1,0 +1,21 @@
+{
+  "schemaVersion": "1.0.0",
+  "cases": [
+    { "prompt": "这段铁锈单位 ini 的 maxHp 最终是多少？", "expected": ["rwmod", "rwmod-query"] },
+    { "prompt": "Luke 语里的 all-units.template 与 copyFrom 会如何覆盖属性？", "expected": ["rwmod", "rwmod-query"] },
+    { "prompt": "帮我创建一个 RWMod 侦察单位", "expected": ["rwmod", "rwmod-author"] },
+    { "prompt": "把 projectile_main 改名并更新所有引用", "expected": ["rwmod", "rwmod-author"] },
+    { "prompt": "检查这个模组为什么找不到素材", "expected": ["rwmod", "rwmod-audit"] },
+    { "prompt": "审计 LogicBoolean 和继承环", "expected": ["rwmod", "rwmod-audit"] },
+    { "prompt": "用同级 codegraph-rwmod 给这个铁锈模组创建工程图索引", "expected": ["rwmod", "rwmod-codegraph"] },
+    { "prompt": "CodeGraph 里所有 ini 都没被识别成 rwmod，帮我重建并核验索引", "expected": ["rwmod", "rwmod-codegraph"] },
+    { "prompt": "这条铁锈代码表结论有什么证据？", "expected": ["rwmod", "rwmod-evidence"] },
+    { "prompt": "整理 RWMod Wiki 来源并处理冲突", "expected": ["rwmod", "rwmod-evidence"] },
+    { "prompt": "工作区有 rwmod-simulator，请实际加载这个单位并测试返航", "expected": ["rwmod", "rwmod-simulator"] },
+    { "prompt": "启动铁锈战争窗口，生成单位并读取实时生命值", "expected": ["rwmod", "rwmod-simulator"] },
+    { "prompt": "解释普通 TOML 配置", "expected": [] },
+    { "prompt": "编辑一个 Java 项目", "expected": [] },
+    { "prompt": "统计电子表格销售额", "expected": [] },
+    { "prompt": "给照片调色", "expected": [] }
+  ]
+}

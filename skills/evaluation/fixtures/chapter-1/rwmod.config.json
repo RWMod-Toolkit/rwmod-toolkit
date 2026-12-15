@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0.0",
+  "projectId": "skill-chapter-1",
+  "projectType": "mod",
+  "target": {
+    "primary": { "version": "1.15", "channel": "stable" },
+    "compatibility": []
+  },
+  "modRoot": ".",
+  "configExtensions": [".ini", ".template"],
+  "customExtensions": [],
+  "assetExtensions": [".png", ".svg", ".ogg"],
+  "permissions": { "write": false },
+  "packing": {
+    "include": ["**/*"],
+    "exclude": [".rwmod/**", ".git/**", "**/*.bak"],
+    "fixedTimestamp": "1980-01-01T00:00:00.000Z",
+    "outputName": "skill-chapter-1.zip"
+  }
+}

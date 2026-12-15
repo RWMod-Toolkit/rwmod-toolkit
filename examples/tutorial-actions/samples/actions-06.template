@@ -1,0 +1,23 @@
+[core]
+defineUnitMemory: number rank, number bonusHp
+
+[hiddenAction_firstRank]
+autoTriggerOnEvent: created
+setUnitMemory: rank=1
+
+[action_reinforce]
+@define priceNow: memory.rank * memory.rank * 100
+text: 强化至 %{memory.rank + 1} 级
+description: 本次消耗 %{${priceNow}} 资金
+buildSpeed: 0
+allowMultipleInQueue: false
+isActive: if self.resource.credits >= ${priceNow}
+# 入队后资金也可能变化，执行前再核对一次。
+requireConditional: if self.resource.credits >= ${priceNow}
+setUnitMemory: bonusHp=self.maxHp * memory.rank / 100
+addResourcesWithLogic: credits=0 - (${priceNow})
+alsoTriggerAction: commitRank
+
+[hiddenAction_commitRank]
+setUnitStats: maxHp+=memory.bonusHp, hp+=memory.bonusHp
+setUnitMemory: rank=memory.rank + 1

@@ -1,0 +1,254 @@
+# 本地资源属于当前单位，credits 属于队伍。以下利率和额度只是游戏参数。
+[core]
+defineUnitMemory: number saveRate, number loanRate, number dueStep, number paidLocal, number paidTeam
+
+[resource_vault]
+displayName: 存款
+displayWhenZero: true
+
+[resource_owed]
+displayName: 欠款
+displayWhenZero: true
+displayColor: #CD553E
+
+[resource_savedYield]
+displayName: 本期存款收益
+hidden: true
+
+[resource_owedYield]
+displayName: 本期应付利息
+hidden: true
+
+[hiddenAction_openAccount]
+autoTriggerOnEvent: created
+resetCustomTimer: true
+setUnitMemory: saveRate=0.02, loanRate=0.02, dueStep=0
+
+[action_statement]
+displayType: infoOnly
+text: 存款 %{self.resource.vault}  欠款 %{self.resource.owed}
+description: 存息 %{memory.saveRate}  借息 %{memory.loanRate}  已过 %{memory.dueStep} 次检查
+pos: 0
+isActive: false
+addResources: credits=0
+
+[template_order]
+alwaysSinglePress: true
+buildSpeed: 0
+allowMultipleInQueue: false
+canPlayerCancel: false
+
+[action_cashTab]
+@copyFromSection: template_order
+text: 存取
+pos: 1
+addResources: unsetFlag=7
+
+[action_loanTab]
+@copyFromSection: template_order
+text: 借还
+pos: 2
+addResources: setFlag=7
+
+[template_cashIn]
+@copyFromSection: template_order
+text: 存入 ${amount}
+pos: ${index*2+10}
+isVisible: if not self.hasFlag(id=7)
+isActive: if self.resource.credits >= ${amount}
+requireConditional: if self.resource.credits >= ${amount}
+addResourcesWithLogic: credits=0-${amount}, vault=${amount}
+
+[template_cashOut]
+@copyFromSection: template_order
+text: 取出 ${amount}
+pos: ${index*2+11}
+isVisible: if not self.hasFlag(id=7)
+isActive: if self.resource.vault >= ${amount}
+requireConditional: if self.resource.vault >= ${amount}
+addResourcesWithLogic: vault=0-${amount}, credits=${amount}
+
+[template_advance]
+@copyFromSection: template_order
+text: 借入 ${amount}
+pos: ${index+10}
+isVisible: if self.hasFlag(id=7)
+isLocked: if self.resource.owed + ${amount} > 999999
+isLockedMessage: 本次借款将超过额度
+requireConditional: if self.resource.owed + ${amount} <= 999999
+addResourcesWithLogic: vault=${amount}, owed=${amount}
+
+[action_cashIn1]
+@copyFromSection: template_cashIn
+@define index: 0
+@define amount: 1
+
+[action_cashOut1]
+@copyFromSection: template_cashOut
+@define index: 0
+@define amount: 1
+
+[action_advance1]
+@copyFromSection: template_advance
+@define index: 0
+@define amount: 1
+
+[action_cashIn10]
+@copyFromSection: template_cashIn
+@define index: 1
+@define amount: 10
+
+[action_cashOut10]
+@copyFromSection: template_cashOut
+@define index: 1
+@define amount: 10
+
+[action_advance10]
+@copyFromSection: template_advance
+@define index: 1
+@define amount: 10
+
+[action_cashIn100]
+@copyFromSection: template_cashIn
+@define index: 2
+@define amount: 100
+
+[action_cashOut100]
+@copyFromSection: template_cashOut
+@define index: 2
+@define amount: 100
+
+[action_advance100]
+@copyFromSection: template_advance
+@define index: 2
+@define amount: 100
+
+[action_cashIn1000]
+@copyFromSection: template_cashIn
+@define index: 3
+@define amount: 1000
+
+[action_cashOut1000]
+@copyFromSection: template_cashOut
+@define index: 3
+@define amount: 1000
+
+[action_advance1000]
+@copyFromSection: template_advance
+@define index: 3
+@define amount: 1000
+
+[action_cashIn10000]
+@copyFromSection: template_cashIn
+@define index: 4
+@define amount: 10000
+
+[action_cashOut10000]
+@copyFromSection: template_cashOut
+@define index: 4
+@define amount: 10000
+
+[action_advance10000]
+@copyFromSection: template_advance
+@define index: 4
+@define amount: 10000
+
+[action_cashIn100000]
+@copyFromSection: template_cashIn
+@define index: 5
+@define amount: 100000
+
+[action_cashOut100000]
+@copyFromSection: template_cashOut
+@define index: 5
+@define amount: 100000
+
+[action_advance100000]
+@copyFromSection: template_advance
+@define index: 5
+@define amount: 100000
+
+[action_cashIn1000000]
+@copyFromSection: template_cashIn
+@define index: 6
+@define amount: 1000000
+
+[action_cashOut1000000]
+@copyFromSection: template_cashOut
+@define index: 6
+@define amount: 1000000
+
+# 全额转移先记入一侧，再在同一行动链里清空另一侧。
+[action_depositAll]
+@copyFromSection: template_order
+text: 存入全部
+pos: 30
+isVisible: if not self.hasFlag(id=7)
+isActive: if self.resource.credits > 0
+requireConditional: if self.resource.credits > 0
+addResourcesWithLogic: vault=self.resource.credits
+alsoTriggerAction: clearWallet
+
+[hiddenAction_clearWallet]
+setResourcesWithLogic: credits=0
+
+[action_withdrawAll]
+@copyFromSection: template_order
+text: 取出全部
+pos: 31
+isVisible: if not self.hasFlag(id=7)
+isActive: if self.resource.vault > 0
+requireConditional: if self.resource.vault > 0
+addResourcesWithLogic: credits=self.resource.vault
+alsoTriggerAction: clearVault
+
+[hiddenAction_clearVault]
+setResourcesWithLogic: vault=0
+
+# 每 30 秒只做一次快照。两笔利息都按入账前的数值计算。
+[hiddenAction_accrue]
+autoTrigger: if self.customTimer >= 30
+resetCustomTimer: true
+setResourcesWithLogic: savedYield=self.resource.vault*memory.saveRate, owedYield=self.resource.owed*memory.loanRate
+alsoTriggerAction: postYield
+
+[hiddenAction_postYield]
+addResourcesWithLogic: vault=self.resource.savedYield, owed=self.resource.owedYield
+alsoTriggerAction: closePeriod
+
+[hiddenAction_closePeriod]
+setResourcesWithLogic: savedYield=0, owedYield=0
+
+# 还款先用存款，不够再动用队伍资金。两者都不够时保留剩余欠款。
+[action_settle]
+@copyFromSection: template_order
+text: 优先用存款偿还
+pos: 32
+isVisible: if self.hasFlag(id=7)
+isActive: if self.resource.owed > 0
+requireConditional: if self.resource.owed > 0
+alsoTriggerAction: quotePayment
+
+[hiddenAction_quotePayment]
+setUnitMemory: paidLocal=min(self.resource.vault,self.resource.owed)
+alsoTriggerAction: quoteRemainder
+
+[hiddenAction_quoteRemainder]
+setUnitMemory: paidTeam=min(max(0,self.resource.credits),self.resource.owed-memory.paidLocal)
+alsoTriggerAction: payOnce
+
+[hiddenAction_payOnce]
+addResourcesWithLogic: vault=0-memory.paidLocal, credits=0-memory.paidTeam, owed=0-memory.paidLocal-memory.paidTeam
+setUnitMemory: dueStep=0
+
+# 到期以自动检查次数计，和计息用的秒表独立。到期入口与手动还款共用结算链。
+[hiddenAction_countDebt]
+autoTrigger: if self.resource.owed > 0
+setUnitMemory: dueStep=memory.dueStep+1
+alsoTriggerAction: collectOverdue
+
+[hiddenAction_collectOverdue]
+requireConditional: if memory.dueStep >= 300
+setUnitMemory: loanRate=memory.loanRate*1.5
+showMessageToPlayer: 已到期，执行自动还款并调整后续借款利率
+alsoTriggerAction: quotePayment

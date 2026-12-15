@@ -1,0 +1,12 @@
+# 独占范围是整个队伍。仅限制相邻建筑时，把搜索距离换成有限值。
+[core]
+isBuilding: true
+tags: signalHub
+
+[placementRule_oneHubPerOwner]
+searchTeam: own
+searchDistance: Infinity
+searchTags: signalHub
+maxCount: 0
+blocksPlacement: true
+cannotPlaceMessage: 本队已经有一座中继站

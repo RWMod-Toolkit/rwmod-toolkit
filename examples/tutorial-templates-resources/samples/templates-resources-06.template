@@ -1,0 +1,20 @@
+# 新版示例编写：shark
+# 船坞公共模板的作用域
+# 练习目录继承时仅在独立船坞目录中改名。
+[core]
+mass: 930
+price: 216
+maxHp: 285
+radius: 10
+fogOfWarSightRange: 17
+
+[movement]
+movementType: WATER
+moveSpeed: 0.64
+maxTurnSpeed: 2
+
+[graphics]
+image: SHARED:icon_build.png
+
+[attack]
+canAttack: false

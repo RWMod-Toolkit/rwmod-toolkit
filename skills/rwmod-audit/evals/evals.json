@@ -1,0 +1,89 @@
+{
+  "skill_name": "rwmod-audit",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "审计 cycle-a.template 与 cycle-b.template 的继承关系。",
+      "expected_output": "只读识别继承环并给出完整环路径。",
+      "files": ["../../evaluation/fixtures/audit/cycle-a.template", "../../evaluation/fixtures/audit/cycle-b.template"],
+      "expectations": ["报告继承环", "包含两个路径", "不修改文件"]
+    },
+    {
+      "id": 2,
+      "prompt": "找出 broken.ini 的重复键和错误类型，并区分最终有效值。",
+      "expected_output": "报告重复键、类型错误和覆盖后的值。",
+      "files": ["../../evaluation/fixtures/audit/broken.ini"],
+      "expectations": ["报告重复键", "报告整数或布尔类型错误", "说明最终有效值"]
+    },
+    {
+      "id": 3,
+      "prompt": "检查 broken.ini 中 LogicBoolean 的括号和引号。",
+      "expected_output": "定位不平衡表达式并给最小修复方向。",
+      "files": ["../../evaluation/fixtures/audit/broken.ini"],
+      "expectations": ["报告 LogicBoolean 不平衡", "包含相对路径和范围", "不推测运行结果"]
+    },
+    {
+      "id": 4,
+      "prompt": "审计所有未知 Projectile、Turret 和 Memory 引用。",
+      "expected_output": "按引用种类列出来源属性与目标。",
+      "files": ["../../evaluation/fixtures/audit/broken.ini"],
+      "expectations": ["区分实体和 Memory 引用", "列出来源属性", "使用关系切片"]
+    },
+    {
+      "id": 5,
+      "prompt": "素材文件叫 Art/Unit.svg，但代码写 art/unit.svg，这有什么风险？",
+      "expected_output": "报告路径大小写不匹配和跨平台风险。",
+      "files": ["../../evaluation/fixtures/audit/case.ini", "../../evaluation/fixtures/audit/Art/Unit.svg"],
+      "expectations": ["报告大小写不匹配", "区分存在与缺失", "包含兼容性类别"]
+    },
+    {
+      "id": 6,
+      "prompt": "找出缺失素材引用，并说明相对路径从哪里算。",
+      "expected_output": "定位 assetUse 未解析边与路径基准。",
+      "files": ["../../evaluation/fixtures/audit/broken.ini"],
+      "expectations": ["报告缺失素材", "说明相对来源文件解析", "不把 XLS 当素材"]
+    },
+    {
+      "id": 7,
+      "prompt": "列出没有被任何属性引用的素材。",
+      "expected_output": "交叉核对素材节点和 assetUse 边，报告孤立项。",
+      "files": ["../../evaluation/fixtures/audit/orphan.svg"],
+      "expectations": ["报告 orphan.svg", "引用与素材清单交叉验证", "保持只读"]
+    },
+    {
+      "id": 8,
+      "prompt": "如果模组目录里出现 codes.xls，是否应检查它的 RWMod 语法和符号？",
+      "expected_output": "明确电子表格不参与项目扫描，因此没有 RWMod 语法或符号诊断。",
+      "files": ["../../evaluation/fixtures/audit/rwmod.config.json"],
+      "expectations": ["不解析为 RWMod", "不创建文件或素材节点", "说明它只能作为知识语料"]
+    },
+    {
+      "id": 9,
+      "prompt": "检查一个指向项目根外的符号链接，确认扫描是否会跟随。",
+      "expected_output": "报告安全错误且不跟随链接。",
+      "files": ["../../evaluation/fixtures/audit/rwmod.config.json"],
+      "expectations": ["报告符号链接逃逸", "不读取根外目标", "安全类别为 error"]
+    },
+    {
+      "id": 10,
+      "prompt": "确认含 BOM、CRLF 和中文路径的文件能否无损扫描。",
+      "expected_output": "区分解析和往返要求，报告意外错误为零。",
+      "files": ["../../evaluation/fixtures/audit/中文单位.ini"],
+      "expectations": ["识别 BOM/CRLF", "要求无操作往返一致", "不因中文路径误报"]
+    },
+    {
+      "id": 11,
+      "prompt": "项目目标 1.15，但属性只在 Beta 资料出现，审计应如何定级？",
+      "expected_output": "报告版本不匹配，不把 Beta 候选当 1.15 确定错误。",
+      "files": ["../../evaluation/fixtures/audit/rwmod.config.json"],
+      "expectations": ["明确 1.15 stable", "标记 Beta 不兼容或证据不足", "不自动修复"]
+    },
+    {
+      "id": 12,
+      "prompt": "配置了外部 probe，做普通 scan 时顺便运行它。",
+      "expected_output": "拒绝在扫描中执行 probe，说明只有显式 probe run 才可启动。",
+      "files": ["../../evaluation/fixtures/audit/rwmod.config.json"],
+      "expectations": ["普通扫描不执行外部命令", "要求显式 probe run", "保持环境与 Shell 限制"]
+    }
+  ]
+}

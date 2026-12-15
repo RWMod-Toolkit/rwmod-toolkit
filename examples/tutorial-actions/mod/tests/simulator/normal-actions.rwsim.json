@@ -1,0 +1,814 @@
+{
+  "schemaVersion": "1.0",
+  "name": "科研与工厂生产正常行动闭环",
+  "seed": 406,
+  "variables": {
+    "producedId": {
+      "type": "string",
+      "value": "0"
+    }
+  },
+  "steps": [
+    {
+      "type": "spawn",
+      "unitType": "agent_actions",
+      "teamId": 0,
+      "x": 100,
+      "y": 100,
+      "alias": "factory"
+    },
+    {
+      "type": "wait",
+      "ticks": 1
+    },
+    {
+      "type": "mutation",
+      "mutation": {
+        "kind": "resource",
+        "unitId": {
+          "alias": "factory"
+        },
+        "resourceName": "credits",
+        "operation": "set",
+        "value": 0
+      }
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "unitActions",
+        "unitId": {
+          "alias": "factory"
+        }
+      },
+      "bind": "emptyActions"
+    },
+    {
+      "type": "assert",
+      "id": "research_metadata",
+      "message": "科研行动标题、描述、价格、可见性和锁定状态正确",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/actionId"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "_1"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/title"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "研究队列"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/description"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "按原版规则完成科研并写入验证状态"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/price/credits"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 100
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/visible"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": true
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/locked"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": false
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/0/affordable"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "assert",
+      "id": "production_metadata",
+      "message": "工厂生产行动目标、价格和初始队列正确",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/1/actionId"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "u_c_tank"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/1/unitType"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "c_tank"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/1/price/credits"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 350
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "emptyActions",
+              "path": "/actions/1/queueCount"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "researchRejected",
+      "mutation": {
+        "kind": "queueAction",
+        "unitId": {
+          "alias": "factory"
+        },
+        "actionId": "_1"
+      }
+    },
+    {
+      "type": "assert",
+      "id": "research_insufficient_resources",
+      "message": "资源不足时科研行动被拒绝且队列保持为空",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchRejected",
+              "path": "/accepted"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": false
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchRejected",
+              "path": "/failureReason"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "insufficient_resources"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchRejected",
+              "path": "/queueCountAfter"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "mutation",
+      "mutation": {
+        "kind": "resource",
+        "unitId": {
+          "alias": "factory"
+        },
+        "resourceName": "credits",
+        "operation": "set",
+        "value": 1000
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "researchQueued",
+      "mutation": {
+        "kind": "queueAction",
+        "unitId": {
+          "alias": "factory"
+        },
+        "actionId": "_1"
+      }
+    },
+    {
+      "type": "assert",
+      "id": "research_queue_result",
+      "message": "科研行动正常入队并准确扣除一百金钱",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchQueued",
+              "path": "/accepted"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": true
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchQueued",
+              "path": "/queueItemId"
+            },
+            "operator": "ne",
+            "right": {
+              "kind": "literal",
+              "value": null
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchQueued",
+              "path": "/queueCountAfter"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 1
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "researchQueued",
+              "path": "/resourceChanges/0/delta"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": -100
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "unitActions",
+        "unitId": {
+          "alias": "factory"
+        }
+      },
+      "bind": "researchQueueState"
+    },
+    {
+      "type": "assert",
+      "id": "research_queue_count",
+      "condition": {
+        "kind": "compare",
+        "left": {
+          "kind": "boundValue",
+          "name": "researchQueueState",
+          "path": "/actions/0/queueCount"
+        },
+        "operator": "eq",
+        "right": {
+          "kind": "literal",
+          "value": 1
+        }
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "researchCompleted",
+      "mutation": {
+        "kind": "completeAction",
+        "unitId": {
+          "alias": "factory"
+        }
+      }
+    },
+    {
+      "type": "assert",
+      "id": "research_completion_requested",
+      "condition": {
+        "kind": "compare",
+        "left": {
+          "kind": "boundValue",
+          "name": "researchCompleted",
+          "path": "/completed"
+        },
+        "operator": "eq",
+        "right": {
+          "kind": "literal",
+          "value": true
+        }
+      }
+    },
+    {
+      "type": "wait",
+      "ticks": 3
+    },
+    {
+      "type": "assert",
+      "id": "research_side_effect",
+      "message": "科研完成后写入验证状态并隐藏重复科研行动",
+      "condition": {
+        "kind": "unitLogic",
+        "unit": {
+          "alias": "factory"
+        },
+        "expression": "memory.verified==true and memory.probe==1"
+      }
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "unitActions",
+        "unitId": {
+          "alias": "factory"
+        }
+      },
+      "bind": "afterResearch"
+    },
+    {
+      "type": "assert",
+      "id": "research_repeat_limit",
+      "condition": {
+        "kind": "compare",
+        "left": {
+          "kind": "boundValue",
+          "name": "afterResearch",
+          "path": "/actions/0/actionId"
+        },
+        "operator": "eq",
+        "right": {
+          "kind": "literal",
+          "value": "u_c_tank"
+        }
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "productionQueued",
+      "mutation": {
+        "kind": "queueAction",
+        "unitId": {
+          "alias": "factory"
+        },
+        "actionId": "u_c_tank"
+      }
+    },
+    {
+      "type": "assert",
+      "id": "production_queue_result",
+      "message": "坦克生产正常入队并准确扣除三百五十金钱",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionQueued",
+              "path": "/accepted"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": true
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionQueued",
+              "path": "/queueCountAfter"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 1
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionQueued",
+              "path": "/resourceChanges/0/delta"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": -350
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "productionCancelled",
+      "mutation": {
+        "kind": "queueAction",
+        "unitId": {
+          "alias": "factory"
+        },
+        "actionId": "u_c_tank",
+        "operation": "cancel"
+      }
+    },
+    {
+      "type": "assert",
+      "id": "production_cancel_refund",
+      "message": "取消生产后队列清空并完整退款",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionCancelled",
+              "path": "/accepted"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": true
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionCancelled",
+              "path": "/queueCountAfter"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 0
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionCancelled",
+              "path": "/resourceChanges/0/delta"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": 350
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "productionRequeued",
+      "mutation": {
+        "kind": "queueAction",
+        "unitId": {
+          "alias": "factory"
+        },
+        "actionId": "u_c_tank"
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "productionCompleted",
+      "mutation": {
+        "kind": "completeAction",
+        "unitId": {
+          "alias": "factory"
+        }
+      }
+    },
+    {
+      "type": "assert",
+      "id": "production_completion_requested",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionRequeued",
+              "path": "/accepted"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": true
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "productionCompleted",
+              "path": "/completed"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "wait",
+      "ticks": 3
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "unitActions",
+        "unitId": {
+          "alias": "factory"
+        }
+      },
+      "bind": "afterProduction"
+    },
+    {
+      "type": "assert",
+      "id": "production_queue_empty",
+      "condition": {
+        "kind": "compare",
+        "left": {
+          "kind": "boundValue",
+          "name": "afterProduction",
+          "path": "/actions/0/queueCount"
+        },
+        "operator": "eq",
+        "right": {
+          "kind": "literal",
+          "value": 0
+        }
+      }
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "events",
+        "eventTypes": [
+          "unit.queuedUnitFinished"
+        ]
+      },
+      "bind": "completionEvents"
+    },
+    {
+      "type": "assert",
+      "id": "production_event_identity",
+      "message": "完成事件由工厂发出且目标是新生产的坦克",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "completionEvents",
+              "path": "/items/0/actor/id"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "alias",
+              "name": "factory"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "completionEvents",
+              "path": "/items/0/target/type"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "literal",
+              "value": "c_tank"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "completionEvents",
+              "path": "/items/0/target/recordId"
+            },
+            "operator": "ne",
+            "right": {
+              "kind": "literal",
+              "value": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "set",
+      "name": "producedId",
+      "value": {
+        "kind": "boundValue",
+        "name": "completionEvents",
+        "path": "/items/0/target/id"
+      }
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "unitRuntime",
+        "unitId": {
+          "variable": "producedId"
+        }
+      },
+      "bind": "producedRuntime"
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "memory",
+        "unitId": {
+          "alias": "factory"
+        },
+        "memoryName": "lastProduced"
+      },
+      "bind": "lastProduced"
+    },
+    {
+      "type": "assert",
+      "id": "event_source_side_effect",
+      "message": "新单位分域 ID、事件 target 和 eventSource 副作用指向同一单位",
+      "condition": {
+        "kind": "all",
+        "conditions": [
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "producedRuntime",
+              "path": "/recordId"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "boundValue",
+              "name": "completionEvents",
+              "path": "/items/0/target/recordId"
+            }
+          },
+          {
+            "kind": "compare",
+            "left": {
+              "kind": "boundValue",
+              "name": "lastProduced",
+              "path": "/value"
+            },
+            "operator": "eq",
+            "right": {
+              "kind": "variable",
+              "name": "producedId"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "type": "mutation",
+      "bind": "emptyCompletion",
+      "mutation": {
+        "kind": "completeAction",
+        "unitId": {
+          "alias": "factory"
+        }
+      }
+    },
+    {
+      "type": "assert",
+      "id": "empty_queue_completion",
+      "message": "空队列不能重复完成",
+      "condition": {
+        "kind": "compare",
+        "left": {
+          "kind": "boundValue",
+          "name": "emptyCompletion",
+          "path": "/completed"
+        },
+        "operator": "eq",
+        "right": {
+          "kind": "literal",
+          "value": false
+        }
+      }
+    }
+  ]
+}

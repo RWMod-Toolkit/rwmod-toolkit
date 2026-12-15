@@ -1,0 +1,10 @@
+[core]
+displayDescription:目录模板说明
+maxHp:80
+
+[global_resource_token]
+displayName:合成代币
+
+[action_exchange]
+text:兑换
+price:token=2

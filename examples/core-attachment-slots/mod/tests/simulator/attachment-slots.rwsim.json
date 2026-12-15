@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "1.0",
+  "name": "附件槽位最小案例",
+  "seed": 37,
+  "steps": [
+    { "type": "spawn", "unitType": "attachment_host", "teamId": 0, "x": 100, "y": 100, "alias": "host" },
+    { "type": "wait", "ticks": 1 },
+    { "type": "mutation", "mutation": { "kind": "triggerAction", "unitId": { "alias": "host" }, "actionName": "mount" } },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "host" }, "expression": "memory.slotsReady==true and self.numberOfAttachedUnits(withTag='attachment_module',greaterThan=1)" }, "message": "两个自动附件均已挂载" }
+  ]
+}

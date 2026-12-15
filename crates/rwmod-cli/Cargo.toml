@@ -1,0 +1,19 @@
+[package]
+name = "rwmod-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rwmod"
+path = "src/main.rs"
+
+[dependencies]
+rwmod-core.workspace = true
+rwmod-kb.workspace = true
+rwmod-mcp.workspace = true
+rwmod-parser.workspace = true
+rwmod-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

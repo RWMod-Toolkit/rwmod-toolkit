@@ -1,0 +1,3 @@
+[core]
+copyFrom: cycle-a.template
+name: CycleB

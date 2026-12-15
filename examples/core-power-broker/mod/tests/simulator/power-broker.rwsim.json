@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0",
+  "name": "停电中介单实例",
+  "seed": 11,
+  "steps": [
+    { "type": "spawn", "unitType": "power_mobile", "teamId": 0, "x": 100, "y": 100, "alias": "mobile" },
+    { "type": "spawn", "unitType": "power_structure", "teamId": 0, "x": 112, "y": 100, "alias": "structure" },
+    { "type": "wait", "ticks": 1 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "mobile" }, "expression": "memory.powerLocked==true and self.tags(includes='power_off') and self.numberOfUnitsInTeam(withTag='power_marker',greaterThan=0,lessThan=2,withinRange=30)" }, "message": "移动单位锁定且局部中介不重复" },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "structure" }, "expression": "memory.powerLocked==true and self.tags(includes='power_off')" }, "message": "建筑只记录停电状态" },
+    { "type": "mutation", "mutation": { "kind": "resource", "unitId": { "alias": "mobile" }, "resourceName": "charge", "operation": "set", "value": 1 } },
+    { "type": "mutation", "mutation": { "kind": "resource", "unitId": { "alias": "structure" }, "resourceName": "charge", "operation": "set", "value": 1 } },
+    { "type": "wait", "ticks": 65 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "mobile" }, "expression": "memory.powerLocked==false and not self.tags(includes='power_off') and self.numberOfUnitsInTeam(withTag='power_marker',lessThan=1,withinRange=30)" }, "message": "供电恢复后解锁并清理中介" }
+  ]
+}

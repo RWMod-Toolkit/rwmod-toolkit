@@ -1,0 +1,168 @@
+name: 验证并发布
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: rwmod-toolkit-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: 验证
+    runs-on: ubuntu-latest
+    outputs:
+      public_extensions: ${{ steps.extensions.outputs.ready }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: 验证解析、事务及工具接口
+        run: |
+          pnpm --filter @rwmod/parser exec vitest run src/parser.test.ts
+          pnpm --filter @rwmod/schema exec vitest run src/schema.test.ts
+          pnpm --filter @rwmod/core exec vitest run src/project-lock.test.ts src/artifacts.test.ts src/config-move.test.ts src/simulator-operation.test.ts
+          pnpm --filter @rwmod/core exec vitest run src/core.test.ts -t "事务历史恢复|自动回滚|历史恢复拒绝|binaryOverwrite"
+          pnpm --filter @rwmod/visual exec vitest run src/operations.test.ts src/pixels.test.ts src/history.test.ts
+          pnpm --filter @rwmod/mcp exec vitest run src/visual-session.test.ts -t listTools
+          pnpm --filter @rwmod/cli exec vitest run src/cli.test.ts -t "稳定 JSON 信封|哈希计划"
+      - run: pnpm check:examples
+      - run: node ./rwmod.mjs --help
+      - name: 核对聚合所需的公开仓库
+        id: extensions
+        if: github.event_name != 'pull_request' && !github.event.repository.fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_ONLY: ${{ vars.RWMOD_CHECK_ONLY }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$CHECK_ONLY" == true ]]; then
+            echo "::notice::已启用 RWMOD_CHECK_ONLY，仅校验当前提交。"
+            exit 0
+          fi
+          for repo in $(jq -er '.extensions[].repository' release/extensions.lock.json); do
+            if [[ "$(gh api "repos/$repo" --jq '.visibility' || true)" != public ]]; then
+              if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+                echo "::warning::无法确认扩展仓库 $repo 已公开，本次仅校验源码，未生成测试发行版。"
+                exit 0
+              fi
+              echo "::error::正式发布要求扩展仓库 $repo 已公开。"
+              exit 1
+            fi
+          done
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+  build:
+    name: 构建发行包
+    if: needs.check.outputs.public_extensions == 'true'
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+          path: rwmod-toolkit
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: rwmod-toolkit/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: rwmod-toolkit
+      - name: 生成知识扩展发布
+        run: |
+          npm test
+          npm run release
+        working-directory: rwmod-toolkit/knowledge
+      - name: 生成模式扩展发布
+        run: npm run release
+        working-directory: rwmod-toolkit/knowledge/extensions/rwmod-pattern-library
+      - name: 下载并锁定外部扩展正式发布
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node rwmod-toolkit/scripts/download-extension-releases.mjs
+      - run: pnpm release
+        env:
+          RWMOD_VERIFIED_SHA: ${{ github.sha }}
+        working-directory: rwmod-toolkit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.run_id }}
+          path: rwmod-toolkit/artifacts/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  release:
+    name: 发布已验收的资产
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-${{ github.run_id }}
+          path: artifacts
+      - name: 校验发行文件
+        working-directory: artifacts
+        run: sha256sum --check SHA256SUMS.txt
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er --arg commit "$GITHUB_SHA" 'select(.commit == $commit and .dirty == false) | .version' artifacts/release.json)
+          assets=(artifacts/*.tar.gz artifacts/*.zip artifacts/*.skill artifacts/release.json artifacts/SHA256SUMS.txt)
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="v$version"
+            if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "$tag" ]]; then
+              echo "标签 $GITHUB_REF_NAME 与项目版本 $tag 不一致" >&2
+              exit 1
+            fi
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              tag_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+              if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+                echo "$tag 已指向其他提交，请先提升项目版本" >&2
+                exit 1
+              fi
+              has_manifest=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name == "release.json"] | any')
+              if [[ "$has_manifest" == "true" ]]; then
+                echo "$tag 已存在同提交的正式发布资产，跳过覆盖"
+              else
+                gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+              fi
+            else
+              gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "rwmod-toolkit $tag" --generate-notes --latest
+            fi
+          else
+            gh release delete test --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes >/dev/null 2>&1 || true
+            gh release create test "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "rwmod-toolkit 测试发行版" --notes "由 main 分支提交 $GITHUB_SHA 的 CI 自动构建。" --prerelease
+          fi

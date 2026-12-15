@@ -1,0 +1,491 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
+import { SimulatorSessionIdSchema, type SimulatorSessionRegistration, type SimulatorAiDifficulty } from "@rwmod/schema";
+import { loadProjectConfig } from "./config.js";
+import { readSimulatorInputs } from "./simulator-inputs.js";
+import { acquireLockFile } from "./project-lock.js";
+import { resolveWritableInsideRoot } from "./paths.js";
+import { openSimulatorSession, type SimulatorExecuteOptions } from "./simulator-operation.js";
+import { scanProject } from "./scan.js";
+import {
+  defaultSimulatorLocalConfigPath,
+  loadSimulatorLocalConfig,
+  resolveSimulatorSources,
+  resolveSimulatorMap,
+} from "./simulator-local.js";
+import {
+  readSimulatorSessionSummary,
+  readSimulatorSession,
+  simulatorSessionDirectory,
+} from "./simulator-session.js";
+
+export interface StartSimulatorOptions {
+  readonly localConfigPath?: string;
+  readonly map?: string;
+  readonly seed?: number;
+  readonly timeoutMs?: number;
+  readonly startPaused?: boolean;
+  readonly unsafeDev?: boolean;
+  readonly eventLimitBytes?: number;
+  readonly recordingDirectory?: string;
+  readonly aiDifficulty?: SimulatorAiDifficulty;
+  readonly noNukes?: boolean;
+  readonly projectHash?: string;
+  readonly preparation?: Awaited<ReturnType<typeof prepareSimulatorSession>>;
+  readonly onExit?: (code: number | null) => void;
+}
+
+function inputSummary(inputs: Awaited<ReturnType<typeof resolveSimulatorSources>>) {
+  return { verification: "host-isolated", dependencyHash: inputs.dependencyHash,
+    sources: inputs.dependencies.map(({ sourcePath: _, ...rest }) => rest) };
+}
+
+export interface StartedSimulatorSession {
+  readonly inputs?: ReturnType<typeof inputSummary>;
+  readonly sessionId: string;
+  readonly pid: number;
+  readonly registrationPath: string;
+  readonly logPath: string;
+  readonly map?: string;
+  readonly seed?: number;
+  readonly noNukes?: boolean;
+  readonly aiDifficulty?: number;
+  readonly recordingDirectory?: string;
+}
+
+export interface StartSimulatorGuiOptions {
+  readonly localConfigPath?: string;
+  readonly map?: string;
+  readonly modIds?: readonly string[];
+  readonly seed?: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly timeoutMs?: number;
+  readonly aiDifficulty?: SimulatorAiDifficulty;
+  readonly noNukes?: boolean;
+  readonly projectHash?: string;
+}
+
+export interface StartedSimulatorGui {
+  readonly inputs?: ReturnType<typeof inputSummary>;
+  readonly sessionId: string;
+  readonly pid: number;
+  readonly registrationPath: string;
+  readonly logPath: string;
+  readonly map?: string;
+  readonly seed?: number;
+  readonly noNukes?: boolean;
+  readonly aiDifficulty?: number;
+  readonly projectId: string;
+  readonly mods: readonly string[];
+}
+
+function checkSnapshotHash(actual: string | undefined, expected: string) {
+  if (actual !== undefined && actual !== expected) throw Object.assign(
+    new Error("隔离输入与预检项目指纹不一致，请检查已变化的源码、被排除的配置或素材后重试"),
+    { code: "simulator_input_mismatch" });
+}
+
+async function findLauncher(home: string): Promise<string> {
+  const names = process.platform === "win32"
+    ? ["rwmod-simulator.exe"]
+    : ["rwmod-simulator", join("bin", "rwmod-simulator")];
+  for (const name of names) {
+    const candidate = join(home, name);
+    try {
+      if ((await stat(candidate)).isFile()) return candidate;
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? String(error.code) : "";
+      if (code !== "ENOENT") throw error;
+    }
+  }
+  throw new Error(`仿真器目录中找不到启动器：${home}`);
+}
+
+async function delay(milliseconds: number): Promise<void> {
+  await new Promise<void>((resolveDelay) => setTimeout(resolveDelay, milliseconds));
+}
+
+async function requireGuiNatives(home: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  const directory = join(home, "app", "natives");
+  const missing: string[] = [];
+  for (const name of ["rocketConnector64.dll", "RocketCore.dll"]) {
+    try {
+      if (!(await stat(join(directory, name))).isFile()) missing.push(name);
+    } catch (error) {
+      const code = error instanceof Error && "code" in error ? String(error.code) : "";
+      if (code !== "ENOENT") throw error;
+      missing.push(name);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(`仿真器镜像缺少 GUI 原生依赖：${missing.join(", ")}`);
+  }
+}
+
+export function createSimulatorGuiEnvironment(
+  home: string,
+  environment: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const result = { ...environment };
+  if (process.platform !== "win32") return result;
+  const pathKey = Object.keys(result).find((key) => key.toLowerCase() === "path") ?? "Path";
+  const nativeDirectory = join(home, "app", "natives");
+  const inheritedPath = result[pathKey];
+  result[pathKey] = inheritedPath === undefined || inheritedPath.length === 0
+    ? nativeDirectory
+    : `${nativeDirectory}${delimiter}${inheritedPath}`;
+  return result;
+}
+
+const GUI_READY_MARKER = "RWMOD_SIMULATOR_GUI_READY";
+const GUI_CRASH_MARKER = "uncaughtException start";
+
+async function readGuiLog(logPath: string): Promise<string> {
+  try {
+    return await readFile(logPath, "utf8");
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? String(error.code) : "";
+    if (code === "ENOENT") return "";
+    throw error;
+  }
+}
+
+export class SimulatorStartupError extends Error {
+  readonly code = "simulator_startup_failed";
+
+  constructor(message: string, readonly logPath: string, logText: string) {
+    const lines = logText.trim().split(/\r?\n/u);
+    const firstError = lines.find((line) => /mod_load_failed|map_load_failed|startup_failed|Error loading|Exception:/u.test(line));
+    const tail = logText.trim().slice(-4_000);
+    super(`${message}，日志：${logPath}${firstError === undefined ? "" : `\n首次加载错误：${firstError}`}${tail.length === 0 ? "" : `\n日志尾部：\n${tail}`}`);
+  }
+}
+
+async function terminateGuiProcess(child: ChildProcess): Promise<void> {
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === "win32") {
+    await new Promise<void>((resolveTermination) => {
+      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.once("error", () => {
+        child.kill();
+        resolveTermination();
+      });
+      killer.once("exit", () => resolveTermination());
+    });
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    child.kill();
+  }
+}
+
+async function waitForGuiReady(
+  child: ChildProcess,
+  logPath: string,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const logText = await readGuiLog(logPath);
+    if (logText.includes(GUI_READY_MARKER)) return;
+    if (logText.includes(GUI_CRASH_MARKER)) {
+      await terminateGuiProcess(child);
+      throw new SimulatorStartupError("有头仿真器在就绪前崩溃", logPath, logText);
+    }
+    if (child.exitCode !== null || child.signalCode !== null) {
+      throw new SimulatorStartupError("有头仿真器在就绪前退出", logPath, logText);
+    }
+    await delay(100);
+  }
+  const logText = await readGuiLog(logPath);
+  await terminateGuiProcess(child);
+  throw new SimulatorStartupError(`等待有头仿真器就绪超时（${timeoutMs}ms）`, logPath, logText);
+}
+
+export async function startSimulatorGui(
+  project: string,
+  options: StartSimulatorGuiOptions = {},
+): Promise<StartedSimulatorGui> {
+  const width = options.width ?? 1280;
+  const height = options.height ?? 720;
+  if (!Number.isInteger(width) || width < 640 || width > 7680) {
+    throw new Error("width 必须是 640 到 7680 之间的整数");
+  }
+  if (!Number.isInteger(height) || height < 480 || height > 4320) {
+    throw new Error("height 必须是 480 到 4320 之间的整数");
+  }
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 500 || timeoutMs > 120_000) {
+    throw new Error("timeoutMs 必须是 500 到 120000 之间的整数");
+  }
+  const loaded = await loadProjectConfig(project);
+  const local = await loadSimulatorLocalConfig(
+    options.localConfigPath ?? defaultSimulatorLocalConfigPath(),
+  );
+  if (local.simulatorHome === undefined) {
+    throw new Error("尚未执行 rwmod sim link 注册仿真器目录");
+  }
+  const inputs = await resolveSimulatorSources(loaded, local, options.modIds);
+  try {
+    return await launchGui(loaded, local.simulatorHome, inputs, options, width, height, timeoutMs);
+  } catch (error) {
+    await inputs.dispose();
+    throw error;
+  }
+}
+
+async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, home: string,
+  inputs: Awaited<ReturnType<typeof resolveSimulatorSources>>, options: StartSimulatorGuiOptions,
+  width: number, height: number, timeoutMs: number) {
+  const { sources, dependencyHash, id: sessionId } = inputs;
+  const project = loaded.configPath;
+  const requestedMap = options.map ?? loaded.config.simulator.defaultMap;
+  const map = await resolveSimulatorMap(requestedMap, loaded.config.projectId, sources);
+  const seed = options.seed ?? loaded.config.simulator.seed;
+  const aiDifficulty = options.aiDifficulty ?? loaded.config.simulator.aiDifficulty;
+  const noNukes = options.noNukes ?? loaded.config.simulator.noNukes;
+  const projectHash = options.projectHash ?? (await scanProject(loaded.configPath)).projectHash;
+  checkSnapshotHash(inputs.snapshotProjectHash, projectHash);
+  const launcher = await findLauncher(home);
+  await requireGuiNatives(home);
+  const sessionDirectory = await simulatorSessionDirectory(project);
+  const runDirectory = join(dirname(sessionDirectory), "runs");
+  await mkdir(runDirectory, { recursive: true });
+  const logPath = join(
+    runDirectory,
+    `gui-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}.log`,
+  );
+  const log = await open(logPath, "a");
+  const arguments_ = [
+    "--gui",
+    "--project-id",
+    loaded.config.projectId,
+    "--seed",
+    String(seed),
+    "--map",
+    map,
+    "--session-directory",
+    sessionDirectory,
+    "--session-id",
+    sessionId,
+    "--width",
+    String(width),
+    "--height",
+    String(height),
+  ];
+  arguments_.push("--ai-difficulty", aiDifficulty, "--no-nukes", String(noNukes),
+    "--requested-map", requestedMap, "--project-hash", projectHash, "--dependency-hash", dependencyHash);
+  for (const [id, path] of Object.entries(sources)) arguments_.push("--mod-source", `${id}=${path}`);
+  const child = spawn(launcher, arguments_, {
+    cwd: home,
+    detached: true,
+    env: createSimulatorGuiEnvironment(home),
+    windowsHide: false,
+    stdio: ["ignore", log.fd, log.fd],
+  });
+  try {
+    await new Promise<void>((resolveSpawn, rejectSpawn) => {
+      child.once("spawn", resolveSpawn);
+      child.once("error", rejectSpawn);
+    });
+  } catch (error) {
+    throw new SimulatorStartupError(`无法启动仿真器：${error instanceof Error ? error.message : String(error)}`, logPath, await readGuiLog(logPath));
+  } finally {
+    await log.close();
+  }
+  if (child.pid === undefined) throw new Error("有头仿真器进程未返回 PID");
+  let registration;
+  try {
+    await inputs.retain(child.pid, false);
+    await waitForGuiReady(child, logPath, timeoutMs);
+    registration = await readSimulatorSession(project, sessionId);
+  } catch (error) {
+    await terminateGuiProcess(child);
+    throw error;
+  }
+  child.unref();
+  return {
+    sessionId,
+    pid: registration.pid,
+    registrationPath: join(sessionDirectory, `${sessionId}.json`),
+    logPath,
+    map: registration.map,
+    seed: registration.seed,
+    ...(registration.noNukes === undefined ? {} : { noNukes: registration.noNukes }),
+    ...(registration.aiDifficulty === undefined ? {} : { aiDifficulty: registration.aiDifficulty }),
+    projectId: loaded.config.projectId,
+    mods: Object.keys(sources),
+    inputs: inputSummary(inputs),
+  };
+}
+
+export async function prepareSimulatorSession(
+  project: string,
+  localConfigPath = defaultSimulatorLocalConfigPath(),
+  source?: Awaited<ReturnType<typeof loadProjectConfig>> & { overlay?: ReadonlyMap<string, Uint8Array | null> },
+) {
+  const loaded = source ?? await loadProjectConfig(project);
+  const local = await loadSimulatorLocalConfig(localConfigPath);
+  const simulatorHome = local.simulatorHome;
+  if (simulatorHome === undefined) throw new Error("尚未执行 rwmod sim link 注册仿真器目录");
+  const launcher = await findLauncher(simulatorHome);
+  const resolved = await resolveSimulatorSources(loaded, local);
+  return { loaded, simulatorHome, launcher, ...resolved };
+}
+
+export async function startSimulatorSession(
+  project: string,
+  options: StartSimulatorOptions = {},
+): Promise<StartedSimulatorSession> {
+  if (options.recordingDirectory !== undefined && !isAbsolute(options.recordingDirectory)) {
+    throw new Error("recordingDirectory 必须是绝对路径");
+  }
+  if (options.eventLimitBytes !== undefined
+    && (!Number.isSafeInteger(options.eventLimitBytes)
+      || options.eventLimitBytes < 1_024
+      || options.eventLimitBytes > 1_073_741_824)) {
+    throw new Error("eventLimitBytes 必须是 1024 到 1073741824 之间的整数");
+  }
+  const preparation = options.preparation ?? await prepareSimulatorSession(project, options.localConfigPath);
+  try {
+    return await launchServer(preparation, options);
+  } catch (error) {
+    if (!options.preparation) await preparation.dispose();
+    throw error;
+  }
+}
+
+async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimulatorSession>>, options: StartSimulatorOptions) {
+  const { loaded, simulatorHome, launcher, sources, dependencyHash } = preparation;
+  const requestedMap = options.map ?? loaded.config.simulator.defaultMap;
+  const map = await resolveSimulatorMap(requestedMap, loaded.config.projectId, sources);
+  const seed = options.seed ?? loaded.config.simulator.seed;
+  const aiDifficulty = options.aiDifficulty ?? loaded.config.simulator.aiDifficulty;
+  const noNukes = options.noNukes ?? loaded.config.simulator.noNukes;
+  const projectHash = options.projectHash ?? (await scanProject(loaded.configPath)).projectHash;
+  checkSnapshotHash(preparation.snapshotProjectHash, projectHash);
+  const sessionDirectory = await simulatorSessionDirectory(loaded.configPath);
+  const stateRoot = dirname(sessionDirectory);
+  const runDirectory = join(stateRoot, "runs");
+  await mkdir(runDirectory, { recursive: true });
+  const logDirectory = options.recordingDirectory ?? runDirectory;
+  await mkdir(logDirectory, { recursive: true });
+  const logPath = join(
+    logDirectory,
+    `start-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}.log`,
+  );
+  const log = await open(logPath, "a");
+  const sessionId = options.preparation ? randomBytes(16).toString("hex") : preparation.id;
+  const arguments_ = [
+    "--server",
+    "--project-id",
+    loaded.config.projectId,
+    "--map",
+    map,
+    "--seed",
+    String(seed),
+    "--session-directory",
+    sessionDirectory,
+    "--session-id",
+    sessionId,
+  ];
+  arguments_.push("--ai-difficulty", aiDifficulty, "--no-nukes", String(noNukes),
+    "--requested-map", requestedMap, "--project-hash", projectHash, "--dependency-hash", dependencyHash);
+  for (const [id, path] of Object.entries(sources)) arguments_.push("--mod-source", `${id}=${path}`);
+  if (options.eventLimitBytes !== undefined) {
+    arguments_.push("--event-limit-bytes", String(options.eventLimitBytes));
+  }
+  if (options.recordingDirectory !== undefined) {
+    arguments_.push("--recording-directory", options.recordingDirectory);
+  }
+  if (options.startPaused === true) arguments_.push("--start-paused");
+  if (options.unsafeDev === true) arguments_.push("--unsafe-dev");
+  const child = spawn(launcher, arguments_, {
+    cwd: simulatorHome,
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", log.fd, log.fd],
+  });
+  try {
+    await new Promise<void>((resolveSpawn, rejectSpawn) => {
+      child.once("spawn", resolveSpawn);
+      child.once("error", rejectSpawn);
+    });
+  } catch (error) {
+    throw new SimulatorStartupError(`无法启动仿真器：${error instanceof Error ? error.message : String(error)}`, logPath, await readGuiLog(logPath));
+  } finally {
+    await log.close();
+  }
+  if (child.pid === undefined) throw new Error("仿真器进程未返回 PID");
+  try { await preparation.retain(child.pid, !!options.preparation); }
+  catch (error) { await terminateGuiProcess(child); throw error; }
+  let exited = false;
+  child.once("exit", (code) => { exited = true; options.onExit?.(code); });
+  child.unref();
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const session = await readSimulatorSessionSummary(loaded.configPath, sessionId);
+    if (session?.compatible === true) {
+      return {
+        sessionId: session.sessionId,
+        inputs: inputSummary(preparation),
+        pid: session.pid,
+        registrationPath: join(sessionDirectory, `${session.sessionId}.json`),
+        logPath,
+        map: session.map,
+        seed: session.seed,
+        ...(session.noNukes === undefined ? {} : { noNukes: session.noNukes }),
+        ...(session.aiDifficulty === undefined ? {} : { aiDifficulty: session.aiDifficulty }),
+        ...(options.recordingDirectory === undefined
+          ? {}
+          : { recordingDirectory: options.recordingDirectory }),
+      };
+    }
+    if (exited || child.exitCode !== null) throw new SimulatorStartupError("仿真器在登记会话前退出", logPath, await readGuiLog(logPath));
+    await delay(200);
+  }
+  await terminateGuiProcess(child);
+  throw new SimulatorStartupError("等待仿真器登记超时", logPath, await readGuiLog(logPath));
+}
+
+export async function acquireSimulatorInputLock(root: string, sessionId: string, operation: string) {
+  const name = SimulatorSessionIdSchema.parse(sessionId);
+  const path = await resolveWritableInsideRoot(root, ".rwmod/simulator/inputs/" + name + ".lock");
+  return acquireLockFile(path, operation, true);
+}
+
+/** 刷新与引擎读入在同一会话锁内完成，保持稳定根路径以支持快速热加载。 */
+export async function refreshSimulatorSession(project: string, localConfigPath: string,
+  registration: SimulatorSessionRegistration, operation: "sync" | "reload_units" | "quick_reload", options?: SimulatorExecuteOptions) {
+  const loaded = await loadProjectConfig(project);
+  const id = SimulatorSessionIdSchema.parse(registration.sessionId);
+  const path = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/inputs/" + id);
+  const lock = await acquireSimulatorInputLock(loaded.root, id, operation);
+  try {
+    const backup = path + ".old";
+    if (await stat(backup).then(() => true, () => false)) {
+      if (await stat(path).then(() => true, () => false)) await rm(backup, { recursive: true });
+      else await rename(backup, path);
+    }
+    const previous = await readSimulatorInputs(loaded.root, id);
+    await rm(path + ".next", { recursive: true, force: true });
+    const local = await loadSimulatorLocalConfig(localConfigPath);
+    const mods = operation === "sync" ? undefined : previous.dependencies.map(dep => dep.id);
+    const next = await resolveSimulatorSources(loaded, local, mods, registration);
+    const session = openSimulatorSession(registration);
+    if (operation !== "sync") return await session.execute(operation, {}, options);
+    return await session.execute("sync", { mods: Object.entries(next.sources).map(([id, path]) => ({ id, path })) }, options);
+  } finally {
+    await lock.release();
+  }
+}

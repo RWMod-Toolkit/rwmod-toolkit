@@ -1,0 +1,15 @@
+{
+  "schemaVersion": "1.0",
+  "name": "动作动画弹丸效果链",
+  "seed": 31,
+  "steps": [
+    { "type": "spawn", "unitType": "action_chain", "teamId": 0, "x": 100, "y": 100, "alias": "chain" },
+    { "type": "mutation", "mutation": { "kind": "triggerAction", "unitId": { "alias": "chain" }, "actionName": "chain" } },
+    { "type": "wait", "ticks": 2 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "chain" }, "expression": "memory.chainFired==true" }, "message": "动作已驱动动画、弹丸与效果链入口" },
+    { "type": "mutation", "mutation": { "kind": "memory", "unitId": { "alias": "chain" }, "memoryName": "chainFired", "operation": "set", "value": false } },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "chain" }, "expression": "memory.chainFired==false" }, "message": "Memory mutation 正向写入成功" },
+    { "type": "mutation", "mutation": { "kind": "unitTag", "unitId": { "alias": "chain" }, "operation": "add", "tag": "scenario_verified" } },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "chain" }, "expression": "self.tags(includes='scenario_verified')" }, "message": "Unit Tag mutation 正向写入成功" }
+  ]
+}

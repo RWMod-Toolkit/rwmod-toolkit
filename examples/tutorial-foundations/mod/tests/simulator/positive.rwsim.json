@@ -1,0 +1,35 @@
+{
+  "schemaVersion": "1.0",
+  "name": "agent_foundations 正向机制",
+  "seed": 404,
+  "steps": [
+    {
+      "type": "spawn",
+      "unitType": "agent_foundations",
+      "teamId": 0,
+      "x": 100,
+      "y": 100,
+      "alias": "host"
+    },
+    {
+      "type": "mutation",
+      "mutation": {
+        "kind": "triggerAction",
+        "unitId": {
+          "alias": "host"
+        },
+        "actionName": "verify"
+      }
+    },
+    {
+      "type": "assert",
+      "condition": {
+        "kind": "unitLogic",
+        "unit": {
+          "alias": "host"
+        },
+        "expression": "memory.verified==true and memory.probe==1"
+      }
+    }
+  ]
+}

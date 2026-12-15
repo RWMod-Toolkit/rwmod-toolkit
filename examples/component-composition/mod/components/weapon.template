@@ -1,0 +1,35 @@
+[core]
+maxHp: 180
+@memory moduleFired:bool
+
+[attack]
+canAttack: true
+canAttackFlyingUnits: false
+canAttackLandUnits: true
+canAttackUnderwaterUnits: false
+maxAttackRange: 140
+shootDelay: 60
+
+[turret_main]
+x: 0
+y: 0
+projectile: main
+
+[projectile_main]
+directDamage: 25
+life: 60
+speed: 4
+explodeEffect: CUSTOM:component_hit
+
+[effect_component_hit]
+priority: high
+
+[animation_component_fire]
+
+blendIn:0.05s
+blendOut:0.05s
+[action_fire_module]
+text: 组件开火
+fireTurretXAtGround: main
+whenBuilding_playAnimation: component_fire
+setUnitMemory:moduleFired=true

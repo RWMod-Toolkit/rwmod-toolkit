@@ -1,0 +1,20 @@
+{
+  "schemaVersion": "1.0.0",
+  "projectId": "skill-basic-mod",
+  "projectType": "mod",
+  "target": {
+    "primary": { "version": "1.15", "channel": "stable" },
+    "compatibility": [{ "version": "1.14", "channel": "legacy" }]
+  },
+  "modRoot": ".",
+  "configExtensions": [".ini", ".template"],
+  "customExtensions": [],
+  "assetExtensions": [".svg", ".png", ".ogg"],
+  "permissions": { "write": false },
+  "packing": {
+    "include": ["**/*"],
+    "exclude": [".rwmod/**", ".git/**", "**/*.bak", "**/*.xls", "**/*.xlsx", "**/*.xlsm", "**/*.xlsb"],
+    "fixedTimestamp": "1980-01-01T00:00:00.000Z",
+    "outputName": "skill-basic-mod.zip"
+  }
+}

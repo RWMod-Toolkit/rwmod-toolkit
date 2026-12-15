@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "name": "组件武器动作链",
+  "seed": 23,
+  "variables": {
+    "assaultSpawn": { "type": "json", "value": null },
+    "fireResult": { "type": "json", "value": null }
+  },
+  "steps": [
+    { "type": "spawn", "unitType": "component_assault", "teamId": 0, "x": 90, "y": 90, "alias": "assault", "bind": "assaultSpawn" },
+    { "type": "spawn", "unitType": "component_scout", "teamId": 1, "x": 180, "y": 90, "alias": "target" },
+    { "type": "mutation", "bind": "fireResult", "mutation": { "kind": "triggerAction", "unitId": { "alias": "assault" }, "actionName": "fire_module" } },
+    { "type": "command", "command": { "kind": "attack", "teamId": 0, "unitIds": [{ "alias": "assault" }], "targetUnitId": { "alias": "target" } } },
+    { "type": "wait", "ticks": 2 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "assault" }, "expression": "memory.moduleFired==true" }, "message": "组合后的武器模块行动已生效" }
+  ]
+}

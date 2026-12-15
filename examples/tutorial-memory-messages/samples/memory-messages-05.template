@@ -1,0 +1,26 @@
+# 双方都需要接入。每帧采样有成本，只在需要精确差额的单位上启用。
+[core]
+defineUnitMemory: number baselineHp, number lostHp
+updateUnitMemoryRate: 0
+updateUnitMemory: baselineHp=self.hp
+
+[hiddenAction_beginSample]
+autoTriggerOnEvent: created
+setUnitMemory: baselineHp=self.hp
+
+[hiddenAction_measureLoss]
+autoTriggerOnEvent: tookDamage
+setUnitMemory: lostHp=max(0, memory.baselineHp - self.hp), baselineHp=self.hp
+alsoTriggerAction: notifySource
+
+[hiddenAction_notifySource]
+requireConditional: if memory.lostHp > 0 and lastDamagedBy != null
+sendMessageTo: lastDamagedBy
+sendMessageWithTags: hpReceipt
+sendMessageWithData: loss=memory.lostHp
+
+[hiddenAction_acceptReceipt]
+@define loss: eventData(name='loss', type='number', default=0)
+autoTriggerOnEvent: newMessage(withTag='hpReceipt')
+requireConditional: if ${loss} > 0
+setResourcesWithLogic: hp=max(0, self.hp - ${loss} / 2)

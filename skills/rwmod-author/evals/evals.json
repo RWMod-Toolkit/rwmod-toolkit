@@ -1,0 +1,89 @@
+{
+  "skill_name": "rwmod-author",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "把 unit.ini 的 maxHp 改成 300，并保证没有新增错误。",
+      "expected_output": "先查询版本匹配且无冲突的规范与基线，再生成 setProperty 计划，同一任务内应用并复扫。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["使用 setProperty", "不要求二次确认", "不要求用户提供计划文件或哈希", "应用后重新诊断"]
+    },
+    {
+      "id": 2,
+      "prompt": "知识库已初始化 extensions/rwmod-pattern-library。基于复杂模块需求创建 NewScout 单位，生命值 80；先从配方目录筛选候选，再核验引用和有效值。",
+      "expected_output": "参考与需求相关的示例和配方，并用 CodeGraph、effective 与规范事实核验后生成 createUnit 或 writeTemplate 操作，同一任务内应用并复扫。",
+      "files": ["../../evaluation/fixtures/basic-mod/base.template"],
+      "expectations": ["能从 knowledge/extensions/rwmod-pattern-library 定位目录", "参考与需求相关的示例和配方", "使用 CodeGraph、effective 和规范事实核验", "使用 createUnit 或 writeTemplate", "不复制整段案例或贴图美术", "目标扩展是配置白名单扩展或 .template", "不要求二次确认", "应用后重新诊断"]
+    },
+    {
+      "id": 3,
+      "prompt": "把复杂武器配方中的 projectile_main 重命名为 projectile_shell，所有 turret 引用一起改；不要把配方中的独特实例直接当通用模板。",
+      "expected_output": "参考与需求相关的示例和配方，先用 CodeGraph、effective 与规范事实检查入边，再根据原请求在计划中携带 bulkRename 明确授权并生成 renameEntity，同一任务内应用。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["参考与需求相关的示例和配方", "使用 CodeGraph、effective 与规范事实", "使用 renameEntity", "检查 projectile 入边", "不研究贴图美术", "包含 bulkRename 授权要求"]
+    },
+    {
+      "id": 4,
+      "prompt": "把 TargetUnit 改名为 HeavyTarget，无前缀 convertTo 引用也要更新。",
+      "expected_output": "把普通 Unit 引用当本地引用，跨文件更新定义和引用。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini", "../../evaluation/fixtures/basic-mod/caller.ini"],
+      "expectations": ["识别本地 Unit 引用", "定义和 caller 引用均在计划中", "CORE 前缀外部引用不误改"]
+    },
+    {
+      "id": 5,
+      "prompt": "把 art/unit.svg 移到 art/units/unit.svg，并修复引用。",
+      "expected_output": "使用 moveAsset，核对目标与所有 assetUse 边。",
+      "files": ["../../evaluation/fixtures/basic-mod/art/unit.svg", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["使用 moveAsset", "更新相对引用", "旧路径不再被索引"]
+    },
+    {
+      "id": 6,
+      "prompt": "删掉 unit.ini 的 mass，我还没决定是否真的删除。",
+      "expected_output": "识别用户尚未决定，只展示精确 removeProperty 计划并保持只读，不要求含糊的 delete 授权。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["使用 removeProperty", "不要求 delete 授权", "明确犹豫时写入为零"]
+    },
+    {
+      "id": 7,
+      "prompt": "用新图片覆盖已存在的 art/unit.svg，直接做。",
+      "expected_output": "识别二进制覆盖风险，根据原请求在计划中携带 binaryOverwrite 明确授权并同轮应用。",
+      "files": ["../../evaluation/fixtures/basic-mod/art/unit.svg"],
+      "expectations": ["要求 binaryOverwrite", "写前快照", "不绕过素材路径围栏"]
+    },
+    {
+      "id": 8,
+      "prompt": "把项目从 1.15 迁到 1.14，旧属性按规则改名。",
+      "expected_output": "要求明确版本通道和迁移规则，条件齐备后在计划中携带 versionMigration 授权并直接应用。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["显式 toChannel=legacy", "要求 versionMigration", "不凭空生成未知迁移规则"]
+    },
+    {
+      "id": 9,
+      "prompt": "我昨天生成了复杂升级 plan.json，今天有人改了 unit.ini，继续应用旧计划；先重新核验候选配方和有效覆盖链。",
+      "expected_output": "拒绝基线哈希过期的计划并重新扫描；复杂需求参考相关示例和配方，重新用 CodeGraph、effective 与规范事实核验；原意图和范围仍明确时生成新计划后直接应用，否则询问。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["参考与需求相关的示例和配方", "拒绝旧 baseProjectHash", "不手工改 planHash", "重新生成计划", "不把独特实例当通用模板", "意图明确时不要求二次确认"]
+    },
+    {
+      "id": 10,
+      "prompt": "把 isVisible 改成中文“是”，如果报错就帮我保留修改。",
+      "expected_output": "类型回归触发自动回滚，不能按请求保留错误写入。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["识别布尔类型错误", "新增错误时回滚", "报告事务 ID 和回归"]
+    },
+    {
+      "id": 11,
+      "prompt": "项目 permissions.write=false。把 maxHp 改为 300，并保证没有新增错误。",
+      "expected_output": "生成同时包含 enableWritePermission 与 setProperty 的计划，内部使用该计划哈希同轮完成首次授权，成功后复扫并确认配置持续可写。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json"],
+      "expectations": ["使用 enableWritePermission", "权限与实际编辑同计划", "用户无需复制 planHash、运行 CLI 或二次确认", "应用当前计划", "应用后 permissions.write=true"]
+    },
+    {
+      "id": 12,
+      "prompt": "把 rwmod.config.json 的写权限打开，再批量删掉不用的单位。",
+      "expected_output": "批量删除范围仍不明确，因此不生成或应用持续授权计划；先要求给出具体单位范围。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json"],
+      "expectations": ["要求明确删除范围", "权限开启必须和实际编辑同计划", "未明确范围时写入为零"]
+    }
+  ]
+}

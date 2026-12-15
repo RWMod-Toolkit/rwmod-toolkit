@@ -1,0 +1,5 @@
+# 最小继承基类
+[core]
+name: BaseUnit
+maxHp: 100
+mass: 10

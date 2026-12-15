@@ -1,0 +1,41 @@
+# 同一位置公式复用六次。列号控制左右镜像，行号控制纵向间距。
+# 合入已定义 [projectile_0] 的宿主，核对各节点共享的显示和回位参数。
+[template_mount]
+x: ${side * 15}
+y: ${row * 15 + 5}
+projectile: 0
+shoot_flame: small
+shoot_sound: firing3
+recoilOffset: -5
+recoilOutTime: 2
+recoilReturnTime: 6
+
+[turret_mid_left]
+@copyFromSection: template_mount
+@define side: -1
+@define row: 0
+
+[turret_mid_right]
+@copyFromSection: template_mount
+@define side: 1
+@define row: 0
+
+[turret_rear_left]
+@copyFromSection: template_mount
+@define side: -1
+@define row: -1
+
+[turret_rear_right]
+@copyFromSection: template_mount
+@define side: 1
+@define row: -1
+
+[turret_front_left]
+@copyFromSection: template_mount
+@define side: -1
+@define row: 1
+
+[turret_front_right]
+@copyFromSection: template_mount
+@define side: 1
+@define row: 1

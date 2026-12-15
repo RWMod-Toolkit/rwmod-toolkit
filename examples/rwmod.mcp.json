@@ -1,0 +1,9 @@
+{
+  "schemaVersion": "1.0.0",
+  "projects": [
+    {
+      "projectId": "example-mod",
+      "configPath": "rwmod.config.json"
+    }
+  ]
+}

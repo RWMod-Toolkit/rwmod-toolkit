@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0",
+  "name": "队伍标签状态同步",
+  "seed": 71,
+  "steps": [
+    { "type": "spawn", "unitType": "team_state", "teamId": 0, "x": 100, "y": 100, "alias": "state" },
+    { "type": "mutation", "mutation": { "kind": "triggerAction", "unitId": { "alias": "state" }, "actionName": "enableTeamState" } },
+    { "type": "wait", "ticks": 2 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "state" }, "expression": "memory.unlocked==true and self.tags(includes='shared_ready') and self.globalTeamTags(includes='shared_upgrade')" }, "message": "全局队伍标签已同步为单位局部状态" },
+    { "type": "mutation", "mutation": { "kind": "triggerAction", "unitId": { "alias": "state" }, "actionName": "disableTeamState" } },
+    { "type": "wait", "ticks": 300 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "state" }, "expression": "not self.globalTeamTags(includes='shared_upgrade')" }, "message": "队伍全局标签已移除" },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "state" }, "expression": "not self.tags(includes='shared_ready')" }, "message": "单位局部标签已清理" },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "state" }, "expression": "memory.unlocked==false" }, "message": "局部 Memory 已同步为停用" }
+  ]
+}

@@ -1,0 +1,1567 @@
+{
+  "schemaVersion": "2.0",
+  "catalogId": "rwmod-agent-examples",
+  "projects": [
+    {
+      "id": "component-composition",
+      "path": "examples/component-composition",
+      "configPath": "examples/component-composition/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "component_assault",
+        "component_scout"
+      ],
+      "scenarios": [
+        "examples/component-composition/mod/tests/simulator/component-weapon.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-action-chain",
+      "path": "examples/core-action-chain",
+      "configPath": "examples/core-action-chain/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "action_chain"
+      ],
+      "scenarios": [
+        "examples/core-action-chain/mod/tests/simulator/action-chain.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-attachment-slots",
+      "path": "examples/core-attachment-slots",
+      "configPath": "examples/core-attachment-slots/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "attachment_host",
+        "attachment_shield_module",
+        "attachment_speed_module"
+      ],
+      "scenarios": [
+        "examples/core-attachment-slots/mod/tests/simulator/attachment-slots.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-collection-transport",
+      "path": "examples/core-collection-transport",
+      "configPath": "examples/core-collection-transport/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "ore_collector",
+        "ore_crate",
+        "ore_hauler"
+      ],
+      "scenarios": [
+        "examples/core-collection-transport/mod/tests/simulator/collection-transport.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-conditional-projectile-state",
+      "path": "examples/core-conditional-projectile-state",
+      "configPath": "examples/core-conditional-projectile-state/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "conditional_launcher",
+        "conditional_target_armour",
+        "conditional_target_light"
+      ],
+      "scenarios": [
+        "examples/core-conditional-projectile-state/mod/tests/simulator/conditional-projectile-state.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-power-broker",
+      "path": "examples/core-power-broker",
+      "configPath": "examples/core-power-broker/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "power_structure",
+        "power_mobile",
+        "power_marker"
+      ],
+      "scenarios": [
+        "examples/core-power-broker/mod/tests/simulator/power-broker.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-projectile-relay",
+      "path": "examples/core-projectile-relay",
+      "configPath": "examples/core-projectile-relay/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "projectile_relay",
+        "relay_target"
+      ],
+      "scenarios": [
+        "examples/core-projectile-relay/mod/tests/simulator/projectile-relay.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-repair-reclaim",
+      "path": "examples/core-repair-reclaim",
+      "configPath": "examples/core-repair-reclaim/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "service_host",
+        "service_target"
+      ],
+      "scenarios": [
+        "examples/core-repair-reclaim/mod/tests/simulator/repair-reclaim.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-team-tag-state",
+      "path": "examples/core-team-tag-state",
+      "configPath": "examples/core-team-tag-state/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "team_state"
+      ],
+      "scenarios": [
+        "examples/core-team-tag-state/mod/tests/simulator/team-tag-state.rwsim.json"
+      ]
+    },
+    {
+      "id": "core-upgrade-state",
+      "path": "examples/core-upgrade-state",
+      "configPath": "examples/core-upgrade-state/rwmod.config.json",
+      "kind": "existing",
+      "version": "1.15",
+      "entryUnits": [
+        "upgrade_core"
+      ],
+      "scenarios": [
+        "examples/core-upgrade-state/mod/tests/simulator/upgrade-state.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-actions",
+      "path": "examples/tutorial-actions",
+      "configPath": "examples/tutorial-actions/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_actions"
+      ],
+      "scenarios": [
+        "examples/tutorial-actions/mod/tests/simulator/normal-actions.rwsim.json",
+        "examples/tutorial-actions/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-actions/mod/tests/simulator/positive.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-attachments-transport",
+      "path": "examples/tutorial-attachments-transport",
+      "configPath": "examples/tutorial-attachments-transport/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_attachments_transport"
+      ],
+      "scenarios": [
+        "examples/tutorial-attachments-transport/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-attachments-transport/mod/tests/simulator/positive.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-complex-systems",
+      "path": "examples/tutorial-complex-systems",
+      "configPath": "examples/tutorial-complex-systems/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_complex_systems"
+      ],
+      "scenarios": [
+        "examples/tutorial-complex-systems/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-complex-systems/mod/tests/simulator/positive.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-foundations",
+      "path": "examples/tutorial-foundations",
+      "configPath": "examples/tutorial-foundations/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_foundations"
+      ],
+      "scenarios": [
+        "examples/tutorial-foundations/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-foundations/mod/tests/simulator/positive.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-memory-messages",
+      "path": "examples/tutorial-memory-messages",
+      "configPath": "examples/tutorial-memory-messages/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_memory_messages"
+      ],
+      "scenarios": [
+        "examples/tutorial-memory-messages/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-memory-messages/mod/tests/simulator/positive.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-templates-resources",
+      "path": "examples/tutorial-templates-resources",
+      "configPath": "examples/tutorial-templates-resources/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_templates_resources"
+      ],
+      "scenarios": [
+        "examples/tutorial-templates-resources/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-templates-resources/mod/tests/simulator/positive.rwsim.json"
+      ]
+    },
+    {
+      "id": "tutorial-visual-effects",
+      "path": "examples/tutorial-visual-effects",
+      "configPath": "examples/tutorial-visual-effects/rwmod.config.json",
+      "kind": "host",
+      "version": "1.15",
+      "entryUnits": [
+        "agent_visual_effects"
+      ],
+      "scenarios": [
+        "examples/tutorial-visual-effects/mod/tests/simulator/negative.rwsim.json",
+        "examples/tutorial-visual-effects/mod/tests/simulator/positive.rwsim.json"
+      ]
+    }
+  ],
+  "lessons": [
+    {
+      "id": "actions-01",
+      "projectId": "tutorial-actions",
+      "title": "创建时随机充能",
+      "concepts": [
+        "spawn",
+        "random",
+        "resource"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "创建事件只抽取一次增量。局部常量给出上下界，能源上限决定实际增加量。",
+      "check": "空能量生成，观察初值落在 1 到 10 之间。等待数帧，确认没有重复充能。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "experience-random-skill"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-01.ini",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-02",
+      "projectId": "tutorial-actions",
+      "title": "浮标首次校时",
+      "concepts": [
+        "event",
+        "visibility",
+        "state-transition"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "创建时将相位设为 2。校时只在相位 2 接受，完成后切换到读数入口。",
+      "check": "新建后校时两次，确认第二次不能入队，读数入口出现。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "action-keypad-state-machine"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-02.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-03",
+      "projectId": "tutorial-actions",
+      "title": "巡线车复核测点",
+      "concepts": [
+        "unit-reference",
+        "condition",
+        "tag"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "登记最近的同队测点。读取时同时核对引用、存活状态和剩余耐久。",
+      "check": "先空车登记，再在 180 范围内放置 foundations-01。降低测点耐久到 60 或移除它，确认不能读数。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "neighborhood-message"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-03.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-04",
+      "projectId": "tutorial-actions",
+      "title": "苗圃车停车布设",
+      "concepts": [
+        "deployment",
+        "movement",
+        "build"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "移动形态只有停车入口。转换后继承新形态的移动类型与建造列表。",
+      "check": "与 actions-10、foundations-01 同时加载，开至空地后停车，确认移动指令消失且出现建造入口。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "mobile-deploy-blink"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-04.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-05",
+      "projectId": "tutorial-actions",
+      "title": "样本压制与回执",
+      "concepts": [
+        "action",
+        "energy",
+        "memory"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "手动压制消耗 2 点能量，由派生行动登记一枚样本并显示回执。",
+      "check": "从 6 点能量开始，压制一次后剩 4 点，计数为 1。耗尽后入口不可用。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "resource-lifecycle-economy"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-05.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-06",
+      "projectId": "tutorial-actions",
+      "title": "按当前等级结算升级",
+      "concepts": [
+        "upgrade",
+        "condition",
+        "price"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "用同一个费用表达式控制显示和支付。先保存本级增量，再扣费、提高生命上限和当前生命，最后提升等级。",
+      "check": "从 1 级、1000 生命上限开始。两次费用应为 100、400，对应生命增量为 10、20.2。余额不足时不得升级。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "resource-tech-tree"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-06.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-07",
+      "projectId": "tutorial-actions",
+      "title": "同队唯一的中继站",
+      "concepts": [
+        "placement",
+        "global-scan",
+        "tag"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "按所有者在全图搜索唯一标签。没有匹配对象时允许建造，别的队伍不占用本队名额。",
+      "check": "本队首次放置应通过，再放一座应被拒绝。切换队伍或移除旧站后再试。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "bounded-grid-safe-placement"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-07.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": [
+        "RWMOD_GLOBAL_RANGE_SCAN"
+      ]
+    },
+    {
+      "id": "actions-08",
+      "projectId": "tutorial-actions",
+      "title": "两列三行复用同一位置公式",
+      "concepts": [
+        "template",
+        "section",
+        "variable",
+        "layout"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "把六个节点的共同字段放在一个模板节。各节点只声明列方向和行号，展开后形成左右对称的三行。",
+      "check": "检查横坐标为 ±15，纵坐标为 -10、5、20。只改模板里的行距即可调整整个布局。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "correlated-module-install"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-08.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-09",
+      "projectId": "tutorial-actions",
+      "title": "气象站加装雨量计",
+      "concepts": [
+        "upgrade",
+        "queue",
+        "price"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "安装费由队列扣除。限制同一行动同时排队的次数，完成后只展示采集入口。",
+      "check": "准备 170 资金，首次入队后立即核对余额 85，避免混入被动收入。重复入队应被拒绝，安装后只显示采集。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "resource-tech-tree"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-09.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "actions-10",
+      "projectId": "tutorial-actions",
+      "title": "苗圃的施工与撤收",
+      "concepts": [
+        "build",
+        "condition",
+        "deployment"
+      ],
+      "intentTags": [
+        "actions"
+      ],
+      "mechanism": "展开形态建造测点。检查当前施工状态，避免施工中撤收。",
+      "check": "同时加载 actions-04 和 foundations-01。建造测点时检查撤收按钮，完工后撤收并复核移动能力。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-upgrade-state"
+      ],
+      "relatedRecipes": [
+        "mobile-deploy-blink"
+      ],
+      "samplePath": "examples/tutorial-actions/samples/actions-10.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "attachments-transport-01",
+      "projectId": "tutorial-attachments-transport",
+      "title": "码头分配两个装卸位",
+      "concepts": [
+        "attachment",
+        "target-selection",
+        "message"
+      ],
+      "intentTags": [
+        "attachments-transport"
+      ],
+      "mechanism": "先按标签和所属队伍查找两类运输工具，按左、右顺序发送到各自的泊位。每次重算都会清空失效引用。",
+      "check": "同目录加载 02、03、04，只放一辆同队拖车后分配。左泊位登记拖车，右泊位空闲。再加入 templates-resources-05 货艇并重新分配。",
+      "relatedExamples": [
+        "core-attachment-slots",
+        "core-collection-transport"
+      ],
+      "relatedRecipes": [
+        "attachment-lifecycle",
+        "neighborhood-message"
+      ],
+      "samplePath": "examples/tutorial-attachments-transport/samples/attachments-transport-01.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "attachments-transport-02",
+      "projectId": "tutorial-attachments-transport",
+      "title": "泊位边缘的定位灯",
+      "concepts": [
+        "attachment",
+        "rotation",
+        "decal"
+      ],
+      "intentTags": [
+        "attachments-transport"
+      ],
+      "mechanism": "泊位由父级挂点定位，灯只沿泊位前向偏移 5。用消息记录靠泊对象，不自行旋转偏移量。",
+      "check": "与 01 一起加载，比较四个正交朝向下的定位灯。重新分配后读取 vessel，空泊位应为空引用。",
+      "relatedExamples": [
+        "core-attachment-slots",
+        "core-collection-transport"
+      ],
+      "relatedRecipes": [
+        "attachment-lifecycle"
+      ],
+      "samplePath": "examples/tutorial-attachments-transport/samples/attachments-transport-02.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "attachments-transport-03",
+      "projectId": "tutorial-attachments-transport",
+      "title": "测绘拖车展开支架",
+      "concepts": [
+        "deployment",
+        "attachment"
+      ],
+      "intentTags": [
+        "attachments-transport"
+      ],
+      "mechanism": "展开后创建前后定位灯，收回时换回左右灯。两个形态都重新生成挂载对象。",
+      "check": "与 02、04 一起加载。连续展开和收回两轮，记录每轮定位灯的数量和对象 ID。",
+      "relatedExamples": [
+        "core-attachment-slots",
+        "core-collection-transport"
+      ],
+      "relatedRecipes": [
+        "attachment-lifecycle",
+        "mobile-deploy-blink"
+      ],
+      "samplePath": "examples/tutorial-attachments-transport/samples/attachments-transport-03.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "attachments-transport-04",
+      "projectId": "tutorial-attachments-transport",
+      "title": "拖车上的两种跟随方式",
+      "concepts": [
+        "attachment",
+        "movement",
+        "rotation"
+      ],
+      "intentTags": [
+        "attachments-transport"
+      ],
+      "mechanism": "左灯跟随拖车转向，右灯保持自身方向。两者的位置均由拖车局部坐标计算。",
+      "check": "并排放置 02、03、04。转弯时比较两灯朝向，停车展开后检查旧灯是否移除。",
+      "relatedExamples": [
+        "core-attachment-slots",
+        "core-collection-transport"
+      ],
+      "relatedRecipes": [
+        "attachment-lifecycle"
+      ],
+      "samplePath": "examples/tutorial-attachments-transport/samples/attachments-transport-04.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "attachments-transport-05",
+      "projectId": "tutorial-attachments-transport",
+      "title": "双座渡船按实载放行",
+      "concepts": [
+        "transport",
+        "slot"
+      ],
+      "intentTags": [
+        "attachments-transport"
+      ],
+      "mechanism": "容量由引擎维护，按当前载客数开放卸载入口。乘客类型由标签限定。",
+      "check": "把本模板挂在可移动的水陆宿主上，配合 06 让三名旅客登船，卸下一名后重试第三名。",
+      "relatedExamples": [
+        "core-attachment-slots",
+        "core-collection-transport"
+      ],
+      "relatedRecipes": [
+        "transport-slot-feedback"
+      ],
+      "samplePath": "examples/tutorial-attachments-transport/samples/attachments-transport-05.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "attachments-transport-06",
+      "projectId": "tutorial-attachments-transport",
+      "title": "旅客认船后返航",
+      "concepts": [
+        "transport",
+        "unit-reference",
+        "waypoint"
+      ],
+      "intentTags": [
+        "attachments-transport"
+      ],
+      "mechanism": "在岸上登记最近的同队渡船。返回时只使用已登记的引用，重新核对标签、队伍、存活与容量。",
+      "check": "在两艘渡船之间更换距离，确认仍返回登记船。满载或原船消失时禁止返航。",
+      "relatedExamples": [
+        "core-attachment-slots",
+        "core-collection-transport"
+      ],
+      "relatedRecipes": [
+        "autonomous-sortie-loop",
+        "transport-slot-feedback"
+      ],
+      "samplePath": "examples/tutorial-attachments-transport/samples/attachments-transport-06.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "templates-resources-01",
+      "projectId": "tutorial-templates-resources",
+      "title": "告诉 AI 哪个单位是前置形态",
+      "concepts": [
+        "ai",
+        "upgrade",
+        "unit-reference"
+      ],
+      "intentTags": [
+        "templates-resources"
+      ],
+      "mechanism": "在升级后的单位声明前置内部名。这个关系用于 AI 识别升级来源，真正的升级入口仍放在前置单位上。",
+      "check": "将字段替换为项目内的前置单位名，检查升级入口和 AI 引用是否指向同一组形态。",
+      "relatedExamples": [
+        "component-composition",
+        "core-power-broker"
+      ],
+      "relatedRecipes": [
+        "resource-tech-tree"
+      ],
+      "samplePath": "examples/tutorial-templates-resources/samples/templates-resources-01.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "templates-resources-02",
+      "projectId": "tutorial-templates-resources",
+      "title": "包裹计件器的个位",
+      "concepts": [
+        "template",
+        "decal",
+        "frame",
+        "counter"
+      ],
+      "intentTags": [
+        "templates-resources"
+      ],
+      "mechanism": "将整数计数限制在 0 至 99，使用除法和取整计算个位图集帧。",
+      "check": "让宿主引用本模板并使用随附的 digits.png（0 至 9 横排，每帧 7 × 13），连续计件，检查 9、10、99、0 对应的个位。",
+      "relatedExamples": [
+        "component-composition",
+        "core-power-broker"
+      ],
+      "relatedRecipes": [
+        "action-keypad-state-machine"
+      ],
+      "samplePath": "examples/tutorial-templates-resources/samples/templates-resources-02.template",
+      "resourceSlots": [
+        "digits.png"
+      ],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "templates-resources-03",
+      "projectId": "tutorial-templates-resources",
+      "title": "十位继承个位的显示节",
+      "concepts": [
+        "template",
+        "section",
+        "inheritance",
+        "decal"
+      ],
+      "intentTags": [
+        "templates-resources"
+      ],
+      "mechanism": "从个位模板继承图集、层级和纵向偏移，只改变横向位置及取帧表达式。",
+      "check": "宿主引用本模板，在 09→10 与 99→00 时核对两位显示。调整 02 的纵向偏移检查传播。",
+      "relatedExamples": [
+        "component-composition",
+        "core-power-broker"
+      ],
+      "relatedRecipes": [
+        "correlated-module-install"
+      ],
+      "samplePath": "examples/tutorial-templates-resources/samples/templates-resources-03.template",
+      "resourceSlots": [
+        "templates-resources-02.template",
+        "digits.png"
+      ],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "templates-resources-04",
+      "projectId": "tutorial-templates-resources",
+      "title": "共享默认值的巡河艇",
+      "concepts": [
+        "template",
+        "inheritance",
+        "movement"
+      ],
+      "intentTags": [
+        "templates-resources"
+      ],
+      "mechanism": "与 05 同时引用 06，保留公共视野并覆盖移动速度。",
+      "check": "对照 06，确认视野继承为 17，速度由本地设置为 1.15。",
+      "relatedExamples": [
+        "component-composition",
+        "core-power-broker"
+      ],
+      "relatedRecipes": [
+        "mobile-deploy-blink"
+      ],
+      "samplePath": "examples/tutorial-templates-resources/samples/templates-resources-04.ini",
+      "resourceSlots": [
+        "templates-resources-06.template"
+      ],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "templates-resources-05",
+      "projectId": "tutorial-templates-resources",
+      "title": "同一船坞的货艇",
+      "concepts": [
+        "template",
+        "inheritance",
+        "tag"
+      ],
+      "intentTags": [
+        "templates-resources"
+      ],
+      "mechanism": "货艇沿用船坞默认速度，单独覆盖视野和质量，添加可供码头分配的标签。",
+      "check": "与 04 对照。货艇质量 1680、视野 12，移动速度取自 06。",
+      "relatedExamples": [
+        "component-composition",
+        "core-power-broker"
+      ],
+      "relatedRecipes": [
+        "resource-transfer-network"
+      ],
+      "samplePath": "examples/tutorial-templates-resources/samples/templates-resources-05.ini",
+      "resourceSlots": [
+        "templates-resources-06.template"
+      ],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "templates-resources-06",
+      "projectId": "tutorial-templates-resources",
+      "title": "船坞公共模板的作用域",
+      "concepts": [
+        "template",
+        "directory",
+        "scope"
+      ],
+      "intentTags": [
+        "templates-resources"
+      ],
+      "mechanism": "显式引用限定共享范围。比较目录模板模式时，将本文件改名为 all-units.template，并移除两艘船的 copyFrom。",
+      "check": "在隔离目录切换两种模式，把 05 移到子目录。改变视野 17→21，核对 04 跟随、05 保留 12，再给子目录另设模板检查遮蔽。",
+      "relatedExamples": [
+        "component-composition",
+        "core-power-broker"
+      ],
+      "relatedRecipes": [
+        "correlated-module-install"
+      ],
+      "samplePath": "examples/tutorial-templates-resources/samples/templates-resources-06.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-01",
+      "projectId": "tutorial-foundations",
+      "title": "测线起点桩",
+      "concepts": [
+        "core",
+        "unit",
+        "tag"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "用唯一名称标识测点，标签供巡线车检索，单独设置耐久和建造时间。",
+      "check": "生成起点桩，检查初始耐久 126 和 surveyPin 标签。与 actions-03 联用验证登记。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "bounded-unit-chain"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-01.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-02",
+      "projectId": "tutorial-foundations",
+      "title": "浮空采样器的分区",
+      "concepts": [
+        "core",
+        "section",
+        "movement"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "主体半径属于 core，图形缩放属于 graphics，升空高度属于 movement。",
+      "check": "分别查询 radius、imageScale、targetHeight，核对半径 7、图像比例 0.6 和高度 24。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "mobile-deploy-blink"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-02.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-03",
+      "projectId": "tutorial-foundations",
+      "title": "温室的互斥调温",
+      "concepts": [
+        "energy",
+        "cooldown",
+        "condition"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "加热与降温各有消耗，使用同一冷却组锁定彼此。温室持续恢复能量。",
+      "check": "加热后立即尝试降温，须等待 4 秒。恢复后比较两种模式的能量开销。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "energy-gated-sustained-beam"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-03.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-04",
+      "projectId": "tutorial-foundations",
+      "title": "静态界标",
+      "concepts": [
+        "movement",
+        "core"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "只声明静态界标需要的四个分区。移动类型 NONE 允许省略速度。",
+      "check": "查看有效属性，验证界标不能移动且没有手动操作入口。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "bounded-grid-safe-placement"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-04.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-05",
+      "projectId": "tutorial-foundations",
+      "title": "站牌改名",
+      "concepts": [
+        "core",
+        "identifier",
+        "display"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "内部名称用于查找，显示名称和说明用于界面。",
+      "check": "只修改 displayText，确认 shark_platform 仍能被生成指令找到。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "correlated-module-install"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-05.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-06",
+      "projectId": "tutorial-foundations",
+      "title": "转动的风速杯",
+      "concepts": [
+        "animation",
+        "turret",
+        "reference"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "手动观测触发指定动画，动画通过编号引用第一个转轴。",
+      "check": "执行观测，确认动画名与转轴序号分别指向 vane 和首个活动部件。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "module-spider"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-06.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-07",
+      "projectId": "tutorial-foundations",
+      "title": "轻载滑橇的数值",
+      "concepts": [
+        "core",
+        "variable",
+        "price"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "区分价格、质量、生命值与移动速率。局部常量只参与价格计算。",
+      "check": "核对计算后的价格 78、质量 405、耐久 172 和速度 0.82。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "resource-tech-tree"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-07.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "foundations-08",
+      "projectId": "tutorial-foundations",
+      "title": "信号灯的局部引用",
+      "concepts": [
+        "action",
+        "effect",
+        "reference"
+      ],
+      "intentTags": [
+        "foundations"
+      ],
+      "mechanism": "开关调用同文件中的隐藏行动，再沿效果名称找到灯光定义。",
+      "check": "顺着 blink、lamp 和 flash 查询两次引用，单次点亮只产生一次闪光。",
+      "relatedExamples": [
+        "component-composition",
+        "core-repair-reclaim"
+      ],
+      "relatedRecipes": [
+        "staged-strike-effects"
+      ],
+      "samplePath": "examples/tutorial-foundations/samples/foundations-08.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "complex-systems-01",
+      "projectId": "tutorial-complex-systems",
+      "title": "检查三条巡检线路",
+      "concepts": [
+        "array",
+        "bounded-loop",
+        "unit-reference"
+      ],
+      "intentTags": [
+        "complex-systems"
+      ],
+      "mechanism": "只检查前三个槽，跳过空引用及已失效的测点。每轮开始清零命中数。",
+      "check": "先检查空表，再放置 foundations-01 后登记。第 2 槽有效、第 3 槽超出上限，命中数应为 1。",
+      "relatedExamples": [
+        "core-power-broker",
+        "core-team-tag-state"
+      ],
+      "relatedRecipes": [
+        "bounded-array-processing"
+      ],
+      "samplePath": "examples/tutorial-complex-systems/samples/complex-systems-01.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "complex-systems-02",
+      "projectId": "tutorial-complex-systems",
+      "title": "双操作数计算面板",
+      "concepts": [
+        "state-machine",
+        "memory",
+        "input",
+        "template"
+      ],
+      "intentTags": [
+        "complex-systems"
+      ],
+      "mechanism": "用运算编号切换左右输入，十个数字键共用模板。支持退位、四则运算、除零保护、存入、减存、读出及分开清零。",
+      "check": "输入 12，存入，选择乘法，输入 34 再退位，计算应得 36。清除输入并读出 12，再验证除以 0 不会改写两个操作数。",
+      "relatedExamples": [
+        "core-power-broker",
+        "core-team-tag-state"
+      ],
+      "relatedRecipes": [
+        "action-keypad-state-machine"
+      ],
+      "samplePath": "examples/tutorial-complex-systems/samples/complex-systems-02.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "complex-systems-03",
+      "projectId": "tutorial-complex-systems",
+      "title": "分账存取与定期结算",
+      "concepts": [
+        "resource",
+        "timer",
+        "economy",
+        "state-machine"
+      ],
+      "intentTags": [
+        "complex-systems"
+      ],
+      "mechanism": "用两套面板展示定额和全额转账、限额借款。30 秒结一次复利，欠款满 300 次检查后调高借息并自动偿还。手动和自动路径共用同一结算链。",
+      "check": "分别测试存款足够、还需队伍资金、合计仍不足。存款 40、队伍资金 20、欠款 90 时应余欠 30。结息后核对两项过渡资源都已归零。",
+      "relatedExamples": [
+        "core-power-broker",
+        "core-team-tag-state"
+      ],
+      "relatedRecipes": [
+        "resource-lifecycle-economy",
+        "resource-transfer-network"
+      ],
+      "samplePath": "examples/tutorial-complex-systems/samples/complex-systems-03.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "complex-systems-04",
+      "projectId": "tutorial-complex-systems",
+      "title": "分拣三批种子",
+      "concepts": [
+        "array",
+        "sort",
+        "iteration"
+      ],
+      "intentTags": [
+        "complex-systems"
+      ],
+      "mechanism": "只处理长度为 3 的批次。依次比较 01、12、01 三对槽位，借助临时变量交换。",
+      "check": "空表排序不执行。装入 9、4、2 后应得到 2、4、9，再试 4、4、2 检查重复值。",
+      "relatedExamples": [
+        "core-power-broker",
+        "core-team-tag-state"
+      ],
+      "relatedRecipes": [
+        "bounded-array-processing"
+      ],
+      "samplePath": "examples/tutorial-complex-systems/samples/complex-systems-04.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "complex-systems-05",
+      "projectId": "tutorial-complex-systems",
+      "title": "读取最近的水位",
+      "concepts": [
+        "array",
+        "memory",
+        "index"
+      ],
+      "intentTags": [
+        "complex-systems"
+      ],
+      "mechanism": "写入两次水位，非空时读取末项。清空时先置零再压缩，仅适用于零表示空槽的记录。",
+      "check": "空表不读取。写入后末值为 31，清空后确认长度及读数都归零。",
+      "relatedExamples": [
+        "core-power-broker",
+        "core-team-tag-state"
+      ],
+      "relatedRecipes": [
+        "bounded-array-processing"
+      ],
+      "samplePath": "examples/tutorial-complex-systems/samples/complex-systems-05.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-01",
+      "projectId": "tutorial-visual-effects",
+      "title": "航标共用灯架",
+      "concepts": [
+        "template",
+        "graphics",
+        "inheritance"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "禁止灯架基类单独载入，派生航标只需指定名称和控制灯色的入口。",
+      "check": "与 02 放在同一目录，确认只有派生航标可生成，半径 11 和灯架图像均来自本文件。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "correlated-module-install"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-01.ini",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-02",
+      "projectId": "tutorial-visual-effects",
+      "title": "航标选装两种镜片",
+      "concepts": [
+        "upgrade",
+        "decal",
+        "visibility"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "继承灯架，两个互斥入口各自写入镜片编号。由独立贴花控制对应图形。",
+      "check": "分别在两座新航标上安装镜片。观察左右灯位与颜色，检查安装后两个入口同时退出。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "correlated-module-install"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-02.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-03",
+      "projectId": "tutorial-visual-effects",
+      "title": "脚下采样点的扩散圈",
+      "concepts": [
+        "animation",
+        "effect",
+        "target"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "把采样瞬间的宿主位置作为固定原点。通过缩放和淡出表现扩散，离开后光圈不再跟随。",
+      "check": "挂在移动单位上边走边采样。对照起始帧与第 36 帧，圆心应停在采样点，宿主已离开。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "staged-strike-effects"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-03.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-04",
+      "projectId": "tutorial-visual-effects",
+      "title": "短促的到站提示",
+      "concepts": [
+        "effect",
+        "timing",
+        "cooldown"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "手动报到产生一个上浮光点。持续 30 个逻辑帧，冷却 1 秒以分开两次提示。",
+      "check": "比较刚生成、第 15 帧和第 31 帧。检查光点上浮并消失，冷却结束前不能再报到。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "staged-strike-effects"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-04.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-05",
+      "projectId": "tutorial-visual-effects",
+      "title": "仓门的开放标志",
+      "concepts": [
+        "decal",
+        "visibility",
+        "memory"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "以开放状态控制贴花可见性，在主体绘制后把标记置于门前。",
+      "check": "切换两次仓门，核对标记从隐藏到出现再隐藏，主体位置不变。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "contested-capture-point"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-05.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-06",
+      "projectId": "tutorial-visual-effects",
+      "title": "罗盘上的航向与北向",
+      "concepts": [
+        "rotation",
+        "decal",
+        "movement"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "一个标记沿宿主前向偏移，另一个固定在世界坐标的上方并从零角开始。",
+      "check": "向东再向南移动。观察绿点随方向旋转，上方的白点保持固定。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "mobile-deploy-blink"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-06.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-07",
+      "projectId": "tutorial-visual-effects",
+      "title": "两段式发芽提示",
+      "concepts": [
+        "effect",
+        "lifecycle"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "种子效果结束时只生成一次嫩芽。第二段没有后继，整条链有明确终点。",
+      "check": "执行一次发芽。第 18 帧附近查看交接，第 48 帧后确认两个效果均已消失。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "finite-impact-chain"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-07.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-08",
+      "projectId": "tutorial-visual-effects",
+      "title": "保留站区边线的签到反馈",
+      "concepts": [
+        "decal",
+        "state",
+        "timer"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "站区轮廓在主体下方常驻。签到重置计时器，前景只在签到后短暂显示。",
+      "check": "初始仅见边线。签到后观察上层绿光，超过 1 秒后再次检查边线仍在。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "contested-capture-point"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-08.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "visual-effects-09",
+      "projectId": "tutorial-visual-effects",
+      "title": "双臂取样架",
+      "concepts": [
+        "animation",
+        "frame",
+        "arm"
+      ],
+      "intentTags": [
+        "visual-effects"
+      ],
+      "mechanism": "两个机械臂在局部坐标系内朝中心收拢，再回到各自起点。主体随动作轻微缩放。",
+      "check": "在 0、0.4、0.8 秒比较两臂间距及主体比例。转向后重复，确认左右位置没有互换。",
+      "relatedExamples": [
+        "core-action-chain",
+        "core-projectile-relay"
+      ],
+      "relatedRecipes": [
+        "module-spider"
+      ],
+      "samplePath": "examples/tutorial-visual-effects/samples/visual-effects-09.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "memory-messages-01",
+      "projectId": "tutorial-memory-messages",
+      "title": "给消息接收者登记代次",
+      "concepts": [
+        "memory",
+        "message",
+        "tag"
+      ],
+      "intentTags": [
+        "memory-messages"
+      ],
+      "mechanism": "用标签筛选接收端，以数值记忆保存代次。示例只接受带指定标签的消息，缺少数值时保持原值。",
+      "check": "发送带代次 3 的消息，再发送错误标签或没有代次的消息，最终读数仍应为 3。",
+      "relatedExamples": [
+        "core-team-tag-state",
+        "core-conditional-projectile-state"
+      ],
+      "relatedRecipes": [
+        "squad-message-protocol"
+      ],
+      "samplePath": "examples/tutorial-memory-messages/samples/memory-messages-01.ini",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "memory-messages-02",
+      "projectId": "tutorial-memory-messages",
+      "title": "冷库的盘点快照",
+      "concepts": [
+        "memory",
+        "energy",
+        "display"
+      ],
+      "intentTags": [
+        "memory-messages"
+      ],
+      "mechanism": "将当前能量写入单独的盘点字段，之后用动态文本并列展示库存与快照。",
+      "check": "满载时盘点，再出库两格，检查账面 8 和现存 6，重新盘点后两数相等。",
+      "relatedExamples": [
+        "core-team-tag-state",
+        "core-conditional-projectile-state"
+      ],
+      "relatedRecipes": [
+        "resource-lifecycle-economy"
+      ],
+      "samplePath": "examples/tutorial-memory-messages/samples/memory-messages-02.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "memory-messages-03",
+      "projectId": "tutorial-memory-messages",
+      "title": "恢复创建时的队伍",
+      "concepts": [
+        "event",
+        "team",
+        "memory"
+      ],
+      "intentTags": [
+        "memory-messages"
+      ],
+      "mechanism": "在创建时保存所属队伍，发生队伍变化后按保存值恢复。恢复动作也会产生事件，因此必须检查是否已回到原队。",
+      "check": "从队伍 0 切换到队伍 1，验证最终回到 0。再检查恢复产生的事件没有重复执行切换。",
+      "relatedExamples": [
+        "core-team-tag-state",
+        "core-conditional-projectile-state"
+      ],
+      "relatedRecipes": [
+        "team-control-transfer"
+      ],
+      "samplePath": "examples/tutorial-memory-messages/samples/memory-messages-03.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": []
+    },
+    {
+      "id": "memory-messages-04",
+      "projectId": "tutorial-memory-messages",
+      "title": "传递测点工单",
+      "concepts": [
+        "message",
+        "event",
+        "unit-reference"
+      ],
+      "intentTags": [
+        "memory-messages"
+      ],
+      "mechanism": "同队两台调度器互发工单。接收端分别保存事件来源、本机和消息携带的测点。",
+      "check": "放两台调度器和一座 foundations-01，交替发送。观察 sender 与 receiver 互换，site 保持为同一测点。",
+      "relatedExamples": [
+        "core-team-tag-state",
+        "core-conditional-projectile-state"
+      ],
+      "relatedRecipes": [
+        "neighborhood-message",
+        "squad-message-protocol"
+      ],
+      "samplePath": "examples/tutorial-memory-messages/samples/memory-messages-04.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    },
+    {
+      "id": "memory-messages-05",
+      "projectId": "tutorial-memory-messages",
+      "title": "通过消息按实际损失反馈",
+      "concepts": [
+        "message",
+        "event",
+        "memory"
+      ],
+      "intentTags": [
+        "memory-messages"
+      ],
+      "mechanism": "每帧保存生命值，受损时先更新快照，再向事件来源传递损失。接收端只处理带专用标签的正数，按一半扣减。",
+      "check": "一次实际损失 20 时，接收端应减少 10。连续受损时检查差额没有重复累计，再核对无来源事件和空消息。",
+      "relatedExamples": [
+        "core-team-tag-state",
+        "core-conditional-projectile-state"
+      ],
+      "relatedRecipes": [
+        "typed-damage-event-bus"
+      ],
+      "samplePath": "examples/tutorial-memory-messages/samples/memory-messages-05.template",
+      "resourceSlots": [],
+      "sampleType": "fragment",
+      "riskCodes": [
+        "RWMOD_HIGH_FREQUENCY_LOGIC"
+      ]
+    },
+    {
+      "id": "memory-messages-06",
+      "projectId": "tutorial-memory-messages",
+      "title": "用状态字段驱动值班牌",
+      "concepts": [
+        "memory",
+        "condition",
+        "display"
+      ],
+      "intentTags": [
+        "memory-messages"
+      ],
+      "mechanism": "同一布尔字段控制显示文本和签收权限。改名、翻译或调整文本长度不会改变业务判定。",
+      "check": "交接前后分别尝试签收，再替换值班文案，核对权限仍然只随 onDuty 改变。",
+      "relatedExamples": [
+        "core-team-tag-state",
+        "core-conditional-projectile-state"
+      ],
+      "relatedRecipes": [
+        "action-keypad-state-machine"
+      ],
+      "samplePath": "examples/tutorial-memory-messages/samples/memory-messages-06.ini",
+      "resourceSlots": [],
+      "sampleType": "unit",
+      "riskCodes": []
+    }
+  ]
+}

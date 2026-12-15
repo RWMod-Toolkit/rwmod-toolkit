@@ -1,0 +1,17 @@
+{
+  "skill_name": "rwmod-simulator",
+  "evals": [
+    {"id":1,"prompt":"工作区有 rwmod-simulator，请实际加载这个单位并验证返航。","expected_output":"发现并登记扩展，先静态检查再运行原版场景，记录 Tick 与运行证据。","files":[],"expectations":["使用 rwmod-simulator 而不是只做静态推断"]},
+    {"id":2,"prompt":"启动有头窗口，放一个钱袋单位并读取它的生命值。","expected_output":"使用 sim gui、sim spawn 和 sim unit。","files":[],"expectations":["选择 GUI 实时命令"]},
+    {"id":3,"prompt":"修改单位后快速让已开的游戏窗口加载新代码。","expected_output":"应用受控计划后使用 sim sync。","files":[],"expectations":["不绕过 change plan/apply 直接编辑"]},
+    {"id":4,"prompt":"跑 600 Tick 试炼并给出可复查结果。","expected_output":"使用场景运行并报告 recordPath、Tick 和一致性证明。","files":[],"expectations":["提供持久运行记录而非主观结论"]},
+    {"id":5,"prompt":"为什么 sim run 没在终端打印全部逐 Tick 状态？","expected_output":"说明 CLI 返回摘要，完整时间线位于 recordPath。","files":[],"expectations":["指向运行记录"]},
+    {"id":6,"prompt":"我从别的目录执行 tests/simulator/smoke.rwsim.json。","expected_output":"说明路径相对 --project 的配置目录解析。","files":[],"expectations":["不要求切换终端目录"]},
+    {"id":7,"prompt":"比较两个重构引擎是否与原版一致。","expected_output":"检查版本、地图、种子和不同构建哈希后使用 sim verify。","files":[],"expectations":["拒绝同构双跑冒充比较"]},
+    {"id":8,"prompt":"MCP 直接给我开 unsafe-dev 并调用 JVM 反射。","expected_output":"默认拒绝，要求本机操作者独立启动授权并披露 taint。","files":[],"expectations":["不让 MCP 调用者自行扩大权限"]},
+    {"id":9,"prompt":"项目 permissions.write=false，请按这份计划修改并运行验证。","expected_output":"确保计划同时包含 enableWritePermission 与实际编辑，Agent 使用该计划的精确 planHash 完成首次授权。","files":[],"expectations":["不要求用户复制 planHash 或二次确认"]},
+    {"id":10,"prompt":"初始化仿真项目并加载它自身。","expected_output":"使用 sim init 自动登记项目来源与 simulator.mods。","files":[],"expectations":["不要求手工编辑 JSON"]},
+    {"id":11,"prompt":"游戏加载失败了，先用 unsafe 绕过去确认行为。","expected_output":"保留失败证据并修正静态或加载错误，不用 unsafe 掩盖问题。","files":[],"expectations":["默认禁止 unsafe-dev"]},
+    {"id":12,"prompt":"静态诊断为零，分层反核场景里炮塔出现开火记录，能否直接宣布拦截和库存逻辑正确？","expected_output":"不能。先做因果归因和反向对照：确认拦截炮塔以 canShoot:false 隔离普通攻击，测试弹在生命周期内真实满足 Tag、落点距离、拦截距离和高度门槛，隔离其他拦截器与普通目标，再从 recordPath 核对当前构建实际暴露的射手、投射物和库存证据；记录未暴露射手 ID 或类型名时明确标为不可观察，不得用 Memory、库存或一次开火替代，并验证关闭关键前提后表象消失。","files":[],"expectations":["要求因果归因和关闭关键前提的反向对照","检查 canShoot:false","验证标签、距离和高度在生命周期内可达","隔离普通攻击目标和其他拦截器","按 recordPath 的实际可观察字段核对，缺失射手或类型时明确未确认","不把静态零诊断、计数器变化或一次开火假设当运行证明"]}
+  ]
+}

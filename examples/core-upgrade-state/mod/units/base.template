@@ -1,0 +1,11 @@
+[core]
+mass:100
+maxHp:160
+price:0
+radius:10
+[graphics]
+image:SHARED:blank.png
+[movement]
+movementType:NONE
+[attack]
+canAttack:false

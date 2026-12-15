@@ -1,0 +1,13 @@
+packages:
+  - "packages/*"
+  - "extensions/*"
+
+allowBuilds:
+  esbuild: true
+  sharp: true
+  tree-sitter-cli: set this to true or false
+
+minimumReleaseAgeExclude:
+  - '@modelcontextprotocol/client@2.0.0'
+  - '@modelcontextprotocol/core@2.0.0'
+  - '@modelcontextprotocol/server@2.0.0'

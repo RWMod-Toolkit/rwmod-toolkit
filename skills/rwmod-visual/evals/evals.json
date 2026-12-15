@@ -1,0 +1,17 @@
+{
+  "skill_name": "rwmod-visual",
+  "evals": [
+    {"id":1,"prompt":"列出项目贴图并查看尺寸","expected_output":"调用 project assets --visual 或 visual_assets","files":[],"expectations":["不会直接修改素材"]},
+    {"id":2,"prompt":"把精灵图分割成帧","expected_output":"调用 visual segment 并返回 frames/artifacts","files":[],"expectations":["记录 alpha 与 merge 参数"]},
+    {"id":3,"prompt":"提取截图中的多个区域","expected_output":"调用 visual extract 批量处理","files":[],"expectations":["失败时不生成可应用计划"]},
+    {"id":4,"prompt":"把绿色像素转成队伍色","expected_output":"调用 visual team-color","files":[],"expectations":["保留 Alpha"]},
+    {"id":5,"prompt":"旋转并缩放贴图","expected_output":"调用 visual transform 有序管线","files":[],"expectations":["记录每一步参数"]},
+    {"id":6,"prompt":"读取单位动画 JSON","expected_output":"调用 visual animate 校验 schemaVersion","files":[],"expectations":["保留未知字段"]},
+    {"id":7,"prompt":"从 INI 导入旧式关键帧","expected_output":"解析 animation/arm/body 等关键帧","files":[],"expectations":["时间规范到毫秒"]},
+    {"id":8,"prompt":"生成贴图变更计划","expected_output":"生成 replaceAsset 计划产物引用","files":[],"expectations":["包含 artifactHash 与 bytes"]},
+    {"id":9,"prompt":"覆盖现有 PNG","expected_output":"要求 binaryOverwrite 与 expectedHash","files":[],"expectations":["不绕过 change apply"]},
+    {"id":10,"prompt":"预览动态 LogicBoolean","expected_output":"标记未知并请求手动覆盖","files":[],"expectations":["不猜测运行时值"]},
+    {"id":11,"prompt":"启动视觉编辑器","expected_output":"调用 visual serve 并返回本地 URL","files":[],"expectations":["仅绑定回环地址"]},
+    {"id":12,"prompt":"视觉扩展缺失","expected_output":"返回 RWMOD_VISUAL_EXTENSION_MISSING","files":[],"expectations":["不自动联网安装"]}
+  ]
+}

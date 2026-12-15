@@ -1,0 +1,14 @@
+# 新版示例编写：shark
+# 脚下采样点的扩散圈
+[action_mark]
+text: 标记采样点
+buildSpeed: 0
+spawnEffects: CUSTOM:surveyCircle
+
+[effect_surveyCircle]
+image: SHARED:ripple.png
+attachedToUnit: false
+life: 48
+scaleFrom: 0.15
+scaleTo: 1.2
+fadeOut: true

@@ -1,0 +1,18 @@
+# 新版示例编写：shark
+# 包裹计件器的个位
+# digits.png 从左到右排列 0 至 9。与 03 同目录。
+[core]
+defineUnitMemory: number parcels
+
+[action_count]
+text: 计入包裹
+buildSpeed: 0
+setUnitMemory: parcels=select(memory.parcels >= 99,0,memory.parcels+1)
+
+[decal_ones]
+image: digits.png
+total_frames: 10
+frame: memory.parcels - 10 * int(memory.parcels / 10)
+xOffsetRelative: 4
+yOffsetRelative: 8
+layer: afterBody

@@ -1,0 +1,5 @@
+[mod]
+title: Component Composition
+description: 使用 copyFrom 组合底盘、武器和超载能力
+minVersion: v1.15
+tags: units

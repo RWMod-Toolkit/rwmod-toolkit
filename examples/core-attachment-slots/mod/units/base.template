@@ -1,0 +1,11 @@
+[core]
+mass:100
+maxHp:180
+price:0
+radius:12
+[graphics]
+image:SHARED:blank.png
+[movement]
+movementType:LAND
+[attack]
+canAttack:false

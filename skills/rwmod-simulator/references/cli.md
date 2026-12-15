@@ -1,0 +1,98 @@
+# 仿真 CLI
+
+优先直接运行主题帮助，帮助内容与当前 CLI 同源：
+
+```powershell
+node .\rwmod.mjs sim --help
+node .\rwmod.mjs sim init --help
+node .\rwmod.mjs sim gui --help
+node .\rwmod.mjs sim spawn --help
+node .\rwmod.mjs sim unit --help
+node .\rwmod.mjs sim units --help
+node .\rwmod.mjs sim unit-actions --help
+node .\rwmod.mjs sim select-unit --help
+node .\rwmod.mjs sim center-camera --help
+node .\rwmod.mjs sim position-action --help
+node .\rwmod.mjs sim complete-action --help
+node .\rwmod.mjs sim kill --help
+node .\rwmod.mjs sim set-unit --help
+node .\rwmod.mjs sim trigger-action --help
+node .\rwmod.mjs sim resource --help
+node .\rwmod.mjs sim memory --help
+node .\rwmod.mjs sim team-tag --help
+node .\rwmod.mjs sim unit-tag --help
+node .\rwmod.mjs sim freeze-ai --help
+node .\rwmod.mjs sim reload-units --help
+node .\rwmod.mjs sim quick-reload --help
+node .\rwmod.mjs sim sync --help
+node .\rwmod.mjs sim run --help
+node .\rwmod.mjs sim verify --help
+```
+
+`sim units` 的 `--id/--name/--type/--tag/--team` 可重复并混用：不同类别为 AND，同类多个值为 OR，但多个标签要求全部命中；名称、类型和标签不区分大小写。`sim unit-actions <unitId>` 返回引擎当前判定可见的行动、锁定/支付状态和可建造单位。`select-unit` 按对象 ID 清空现有选择并模拟单选，`center-camera` 把镜头居中到存活单位。`position-action <unitId> action <actionId> <x> <y>` 执行位置行动；把 `action` 换成 `build` 后，目标可用 `unitType` 或无歧义的 `actionId`。`trigger-action` 使用 `action_` 或 `hiddenAction_` 后面的节名。`resource` 和 `memory` 省略操作时读取，分别用 `add|subtract|set` 和 `set` 写入；两类标签支持 `add|remove|set`。
+
+`sim start/gui/run` 均接受 `--ai-difficulty very-easy|easy|medium|hard|very-hard|impossible`、`--no-nukes true|false`、`--map <地图>` 和 `--seed <整数>`。项目 `simulator` 的 `aiDifficulty/noNukes/defaultMap/seed` 为默认值，场景的 `aiDifficulty/noNukes/map/seed` 覆盖配置，显式 CLI 参数最高优先级。原版地图使用 `maps/...tmx`，模组地图可使用项目内相对路径或 `MOD|<id>/<path>.tmx`。新会话仍默认冻结 AI，需要继续出兵时显式运行 `sim freeze-ai off`，解除后所选强度生效。
+
+`sim reload-units` 完整重载全部自定义单位数据；`sim quick-reload` 只更新地图上的活动单位，速度更快但不完整。两者分别等效 Advanced 沙盒中的同名按钮，修改单位配置后可再用 `sim unit` 或 `sim unit-actions` 检查实时结果。
+
+最短的项目闭环：
+
+```powershell
+node .\rwmod.mjs sim link F:\path\to\rwmod-simulator --json
+node .\rwmod.mjs sim init --project F:\path\to\mod --json
+node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\mod --json
+```
+
+`sim run` 的相对场景路径以 `modRoot` 实际根目录解析，允许 `tests/simulator/` 和 `.rwmod/simulator/scenarios/` 下的子目录。使用 `--jobs 1..4` 批量执行，所有逐场结果位于 JSON `data.runs`，任一场失败时退出码为非零。`assertionCount` 是实际执行的断言数，`observationOnly: true` 表示场景执行结束且未执行断言。`map`、`seed`、`aiDifficulty` 和 `noNukes` 记录实际会话配置。`--plan` 关联当前项目哈希与实际应用后哈希一致的成功事务。`--candidate-plan .rwmod/plans/<计划>.json` 将通过预检的候选物化到隔离目录，记录计划、基线和候选哈希。`recordPath` 是摘要，`evidencePath` 是完整压缩证据，`sim run-read <run-*.json> --full --project <项目>` 获取完整时间线。MCP `sim_get_artifact` 按 runs 目录内相对路径分页读取 gzip 文件。
+
+场景中的 `bindUnit` 用 `selector: {unitType, teamId, tags}` 唯一选择存活单位；普通行动 `queueAction` 支持 `actionSection: "action_名称"`，坐标行动 `executePositionAction` 使用同一节选择器或运行期目标 ID。断言操作数可用 `{ "kind":"eventIntervals", "eventType":"projectile.created", "sourceUnit":{"alias":"unit"}, "projectileName":"弹种" }` 返回相邻事件 Tick 间隔数组。
+
+若旧场景位于 `.rwmod/refactor/`，用 `sim scenario-import .rwmod/refactor/<路径>.rwsim.json --project <项目>` 导入。命令保留相对目录和源文件，重复导入相同内容会复用目标。用 `sim run-list [--phase load|startup|run|stop|evidence|record]` 查看每个场景最新结果，`sim run --scenario-id <id>` 用当前场景文件再跑一次，结果带旧运行 `previousRun` 和新运行 `runId`。
+
+场景的 `query` 可使用 `{ "kind":"unit", "unitId":{"alias":"archer"} }` 读取实际面板。也可直接比较操作数 `{ "kind":"unitField", "unitId":{"alias":"archer"}, "field":"attackRange" }`。数值 `compare` 的 `eq`、`ne` 支持非负绝对 `tolerance`。`state` 操作数用 `/aiFrozen` 核对 AI 冻结。
+
+`eventCount`、`eventIntervals` 和 `events` 场景查询都支持 `sourceUnit`、`targetUnit`、`targetTeamId`、`fromTick` 和 `toTick`。对 `message.sent` 和 `message.received`，来源和目标统一为发送者和接收者。原始事件中的 `actor` 与 `target` 保持引擎记录的角色。用相同发送者与接收者核对两种消息事件，可同时核对接收队伍和时间窗。
+
+`sim run --measure-engine-ticks` 将无头引擎的采样汇总写入 `engineTickMetrics`。已有无头会话可用 `sim tick-metrics start|read|stop` 或 MCP `sim_control` 的 `tick-metrics-start|tick-metrics-read|tick-metrics-stop`。该数据只计原版引擎更新，录像、外层事件提交和可靠状态仍按普通场景记录。`updateWallNanos` 是累计墙钟时间，`updateCpuNanos` 取决于 JVM 线程 CPU 计时能力和平台粒度。跨 epoch 样本需核对 `startEpoch`、`endEpoch`。
+
+以下场景使用 `examples/tutorial-actions` 的 `agent_actions` 工厂。将 JSON 保存到项目 `modRoot` 下的 `.rwmod/simulator/scenarios/queue.rwsim.json`，再用 `sim run .rwmod/simulator/scenarios/queue.rwsim.json --project examples/tutorial-actions --json` 运行。
+
+```json
+{
+  "schemaVersion": "1.0",
+  "name": "科研扣费与坦克生产",
+  "map": "maps/skirmish/[p2]Small_Island (2p).tmx",
+  "aiDifficulty": "medium",
+  "seed": 406,
+  "steps": [
+    {"type":"spawn","unitType":"agent_actions","teamId":0,"x":100,"y":100},
+    {"type":"wait","ticks":1},
+    {"type":"bindUnit","alias":"factory","selector":{"unitType":"agent_actions","teamId":0,"tags":["agent_tutorial_host"]}},
+    {"type":"mutation","mutation":{"kind":"resource","unitId":{"alias":"factory"},"resourceName":"credits","operation":"set","value":1000}},
+    {"type":"mutation","bind":"research","mutation":{"kind":"queueAction","unitId":{"alias":"factory"},"actionSection":"action_verify"}},
+    {"type":"assert","id":"research_cost","condition":{"kind":"compare","left":{"kind":"boundValue","name":"research","path":"/resourceChanges/0/delta"},"operator":"eq","right":{"kind":"literal","value":-100}}},
+    {"type":"waitUntil","deadlineTick":120,"condition":{"kind":"unitLogic","unit":{"alias":"factory"},"expression":"memory.verified"}},
+    {"type":"mutation","mutation":{"kind":"queueAction","unitId":{"alias":"factory"},"actionId":"u_c_tank"}},
+    {"type":"wait","ticks":2},
+    {"type":"mutation","mutation":{"kind":"completeAction","unitId":{"alias":"factory"}}},
+    {"type":"wait","ticks":3},
+    {"type":"query","query":{"kind":"events","eventTypes":["unit.queuedUnitFinished"]},"bind":"finished"},
+    {"type":"assert","id":"production_event","condition":{"kind":"compare","left":{"kind":"boundValue","name":"finished","path":"/items/0/actor/id"},"operator":"eq","right":{"kind":"alias","name":"factory"}}}
+  ]
+}
+```
+
+`completeAction` 用于推进坦克生产到完成事件。验证实际耗时时，等待完成事件并为等待设置 Tick 上限。
+
+会话控制使用 `sim control <pause|resume|step|stop> [count]`、`sim state`、`sim query <unitId> <LogicBoolean>`。三个命令都接受 `--project`、`--session` 和 `--timeout-ms`。`sim verify` 可附带 `--local-config` 核对当前依赖的内容哈希与实际会话登记。
+
+用户要求清理时，运行 `sim run-clean --project <项目>` 返回清理、固定和保留字节数；用 `sim run-pin <run-*.json> --pinned true|false --project <项目>` 控制证据保留。先用 `sim list` 停止活动会话，再按需清理精确的失效会话登记或构建产物。不要删除 `.rwmod/history`、模组源码、素材或配置；废弃目录只有在确认不含这些内容后才可移除。
+
+## 平衡复核
+
+先用 `sim scenario-check <场景路径>... --project <项目> --json` 核对合法目录、JSON 和字段。该命令不启动引擎，不写运行记录。房间参数按 CLI、场景、项目默认值的顺序取值。基线取证和正式回归分目录管理。
+
+- `sim run <场景路径>... --compact --progress --json` 将进度写到 stderr，stdout 仅有一份 JSON。失败按 `failureGroups` 查看首个原版错误，同一组的日志和完整错误按 runId 回查。`counts.passed` 包含零断言的观察场景，`assertedPassed` 只计有断言且整场成功的场景。分开核对 `assertionsPassed`、`evidenceWritten` 与 `stop`。断连后仍核对进程退出状态，停止失败不会撤销场景已产生的效果。
+- `sim run-list --project-hash <完整哈希>` 先按有效项目筛选，再按路径取最新，最后筛 `--phase`。加 `--history` 查全部匹配记录。`scenarioState` 只比较当前页的场景文件，`hashConflict` 标记旧记录的哈希矛盾，`issueCount` 提示损坏或占用。重跑使用当前文件，需明确重传计划和房间覆盖参数。`inputChanges` 列出与前次输入的差异，旧候选不会自动继承。
+- `sim run-read <记录名> --binding panels` 读取绑定。`--alias main --field healthBits --from-tick 31 --to-tick 31` 查询指定 Tick 的变化。`--team 0 --field customResources/g_energy` 查询队伍资源。`before/after` 保留原值，`beforeValue/afterValue` 是已知字段的解码值。`lastChange` 取筛选区间内最后一条，独立于分页。`fieldObserved` 表示录制中出现过该字段，`removedAt` 为对象移除时间。没有变化记录时不能推断数值为零。筛选仍需在本地解压整份证据，`--limit` 仅裁剪返回结果。请求完整证据时检查 `content` 和 `missingReason`。
+- `sim run-clean --dry-run` 只预览过期、配额和孤立录制的拟回收量。`usage` 按类别计量，`overQuotaBytes` 为预计缺口，`issues` 中未识别的文件不计入回收。先检查 `sim list`、固定要保留的证据，再执行清理。自定义录制目录和计划不在清理范围。

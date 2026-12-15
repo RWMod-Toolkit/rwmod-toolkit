@@ -1,0 +1,21 @@
+[core]
+price: 300
+maxHp: 100
+mass: 1000
+radius: 10
+isBio: false
+
+[graphics]
+total_frames: 1
+image: SHARED:blank.png
+
+[attack]
+canAttack: false
+
+[movement]
+movementType: LAND
+moveSpeed: 1
+moveAccelerationSpeed: 0.05
+moveDecelerationSpeed: 0.1
+maxTurnSpeed: 3
+turnAcceleration: 0.2

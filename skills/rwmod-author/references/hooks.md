@@ -1,0 +1,84 @@
+# 条件同步钩子
+
+适合维护重复配置、模板映射和项目自己的规则。规则包放在模组根内的 `.rwmod/hooks/<包>/`，只在开发期使用。成品和仿真输入只带实际配置与游戏资源。规则清单随项目分享，本机登记单独保存。
+
+## 从一条费用规则开始
+
+例如 `units/unit.ini` 继承了 `[core] price:energy=58`，`shared.template` 已有 `[template_show] @define tier:中`。将下面的内容保存为 `.rwmod/hooks/cost/manifest.json`。
+
+```json
+{
+  "apiVersion": 1,
+  "id": "cost.tier",
+  "version": "1",
+  "kind": "derive",
+  "events": ["plan", "sync"],
+  "reads": [{
+    "as": "price", "mode": "effective", "path": "units/unit.ini",
+    "section": "core", "key": "price",
+    "decode": {"type": "number", "resource": "energy"}
+  }],
+  "when": {"changedAny": ["price", "$rule", "$target"]},
+  "compute": {"op": "bucket", "input": "price", "upperInclusive": [30, 60], "values": ["低", "中", "高"]},
+  "writes": [{"ownership": "key", "path": "shared.template", "section": "template_show", "key": "@define tier"}]
+}
+```
+
+先核实目标内容。安装把现有目标摘要作为首次接管的基线，不修改游戏源码。安装、升级和重启后使用相同的 `RWMOD_HOOKS_HOME`。默认位置为用户主目录下的 `.rwmod-toolkit/hooks`。在 Windows 上如果主目录位于 C 盘，请为 CLI、MCP 和编辑器设置同一个非系统盘绝对目录。目录必须位于项目之外，不提交登记和签名密钥。
+
+```powershell
+$env:RWMOD_HOOKS_HOME = 'F:\RWModLocal\hooks'
+rwmod hooks install --manifest .rwmod/hooks/cost/manifest.json --auto plan,sync --project . --json
+rwmod hooks list --project . --json
+rwmod hooks explain --id cost.tier --project . --json
+rwmod hooks check --project . --json
+rwmod hooks sync --preview-only --project . --json
+rwmod hooks sync --apply --project . --json
+```
+
+- `plan` 为安装默认模式。普通编辑、MCP 计划和视觉草稿先暂存用户修改，再按层计算派生内容。最终一次预检、一次 `change apply`、一份历史。无需第二次确认。`metadata.hooks` 提供输入摘要、命中原因、诊断和自动差异。数值从 58 到 59 只改原价，到 65 才改分档。
+- `sync` 命令对账已登记的同步规则。未授权自动应用时返回 `planned`，计划保存在 `.rwmod/plans`。可指定 `--output` 或 `--full-plan`。显式 `--apply` 或所有参与派生写入的包都登记 `sync` 时按现有权限应用。`--preview-only` 总是优先，不保存计划或写入。无差异返回 `noChange`，不生成空历史。实际写入返回 `applied` 和事务 ID。同步产生派生修改时仍须通过自动计划的检查，缺少执行授权会阻止写入。
+- `check` 只读检查声明式规则，发现漂移时非零退出并报告 `RWMOD_HOOK_DRIFT`。`blocked` 表示规则或权限阻止了计划，`failed` 表示执行失败。通过 `error.details` 定位规则和目标。只读检查不会执行外部程序，有这类规则时用可信环境中的 `sync --preview-only` 复核。
+- 可选 `--auto plan,sync,watch,sim-sync`。`watch` 还需启动前台 `rwmod hooks watch --project .`。事件写入 stderr，Ctrl+C 停止。按项目合并保存事件，仅跟踪配置、资源和登记的规则输入。规则包更新后重启监听以刷新文件清单。恢复历史后先复核，再显式同步。`sim-sync` 在 CLI 和 MCP 热同步前核对并应用，失败会阻止同步。工具包的普通查询、索引、打包和内存 watcher 不自动写源。
+- `hooks disable --id <包>` 保留登记，重新 `install` 启用。`hooks uninstall --id <包>` 移除登记，保留清单、源码、生成结果和历史。规则来源、授权范围或可执行依赖更新后用同一个 `install` 重新登记。数据文件内容变化只需重新预演。
+- MCP 可用 `hooks_list`、`hooks_explain`、`hooks_check`。可申请变更的项目另有 `hooks_sync`，支持 `previewOnly` 和 `apply`。启用写权限仍需项目原有的首次授权流程。Rust 原生端遇到启用的规则或带规则证据的计划会报 `RWMOD_HOOK_UNSUPPORTED`，请使用 Node CLI/MCP。
+
+## 输入、条件和输出
+
+单个规则即可作为清单。多条规则使用 `{"apiVersion":1,"id":"cost","version":"1","rules":[...]}`。各规则带独立的 `apiVersion`、`id`、`kind`、`reads` 和 `compute`。`events` 默认是 `plan` 和 `sync`，启用 watch 或 sim-sync 的包可复用 sync 规则。用 `dependsOn` 声明额外的前置规则 ID。默认根据读写位置和继承推断依赖，同层按 ID 排序，检查规则读取最终候选。循环、写入范围重叠、手改受管内容和同位置不同值均阻止提交。
+
+| 读取模式 | 选择方式 |
+| --- | --- |
+| `raw` | `path,section,key` 选字面值。`sources` 另有原文、分隔符、行号和字节范围。重复节或键用从 1 开始的 `sectionOccurrence,occurrence` |
+| `effective` | 按消费单位的 `path,section,key` 读取宏展开和继承后的值，并提供来源、覆盖链。写入必须另选实际文件 |
+| `line` | `path,line,endLine?` 为含两端的行区间。可加 `expectedHash` 或精确匹配的唯一 `anchor`。用 `anchorOffset:1` 从锚点下一行开始，避免改掉锚点或截断多行属性 |
+| `block` | `path,start,end` 指定两行唯一的完整注释。只读写中间正文 |
+| `collection` | 对配置路径、节和键使用受限 glob，如 `path:"units/**/*.ini",section:"core",key:"name"`。可用 `effective:true` 或 `targetKind:"unit"` 收集继承值或引用 |
+| `data` | `path` 为清单目录内单独登记的 JSON，相对路径用正斜杠。内容摘要也参与计划有效性判断 |
+
+字段通过 `as` 命名。普通选择器可用 `optional:true`，派生规则遇到缺失项跳过。`decode.type` 取 `number`、`text` 或 `list`。指定 `resource` 时必须能唯一提取。`when.changedAny` 允许普通计划在全部输入、规则和目标都未变时跳过派生。清单里未列入该数组的输入发生变化也会复核。业务条件用 `when.input` 和 `when.equals`，不匹配默认保留，`otherwise:report` 发提示，`otherwise:clear` 只允许清理受管块。
+
+`writes` 只选受管文本，`ownership` 为 `key`、`line`、`block` 或整份 `file` 模板。缺失默认报错，可选 `missing:"skip"` 或为新键、独立模板指定 `"create"`。整行写入保持行数，块保留标记。手改冲突时核对旧值与规则结果，不能通过重装直接吞掉人工修改。
+
+### 计算示例
+
+- 复制并拼接展示行可用 `{"op":"copy","input":"price","prefix":"费用 ","suffix":" 点"}`。
+- `map` 使用 `values` 对象映射，未声明的值报错。`list` 可取 `field`、按 `values` 映射、`unique` 去重、排序并按 `separator` 拼接。
+- 检查重复标签用 `kind:"check"`，读取 `decode:{"type":"list"}` 后用 `{"op":"assert","input":"tags","test":"unique","severity":"warning"}`。还支持 `exists`、带 `min/max` 的 `range` 和指定 `expected` 或 `other` 的 `equals`。检查不声明写目标。`error` 阻止提交，`info` 和 `warning` 随计划报告。
+
+## 可信外部工具
+
+只有显式 `hooks install --trust-tool` 才登记外部程序。程序拥有当前用户的系统权限，JSON 接口与临时目录不构成沙箱。仅运行已审查的本机程序。不要在共享清单中存放凭据。工具入口和列出的依赖会复制到本次临时目录，输入来自标准输入，日志写标准错误，标准输出只能有一个 UTF-8 JSON 对象。总输出上限 4 MiB，默认超时 5 秒，最长 60 秒。
+
+将 `compute` 设为 `{"op":"tool","entry":"derive.mjs","interpreter":"node","dependencies":[],"args":[],"timeoutMs":5000}`。也可指定本机解释器绝对路径或省略解释器直接执行已登记入口。写目标用 `as` 命名，单一输出默认 `value`。
+
+```js
+let body = "";
+for await (const chunk of process.stdin.setEncoding("utf8")) body += chunk;
+const { inputs, targets } = JSON.parse(body);
+const value = inputs.price <= 30 ? "低" : inputs.price <= 60 ? "中" : "高";
+const edits = targets.value.value === value ? [] : [{ target: "value", value }];
+process.stdout.write(JSON.stringify({ edits, diagnostics: [] }));
+```
+
+协议类型由 `@rwmod/schema` 的 `HookManifestSchema`、`HookToolInputSchema`、`HookToolResultSchema` 提供。输入包含 `apiVersion,ruleId,inputs,sources,targets`，可通过 `sources` 查看投影来源。诊断包含 `code,severity,message`，可附 `location,related,expected,actual`。核心标注项目规则来源与规则 ID。输出至少包含 `edits` 或 `diagnostics` 数组，无变化时可返回 `{"edits":[]}`。输出不能指定任意路径、ChangeOperation 或授权。应用时复核签名和输入摘要，不重新执行程序。

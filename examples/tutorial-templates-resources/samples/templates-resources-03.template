@@ -1,0 +1,9 @@
+# 新版示例编写：shark
+# 十位继承个位的显示节
+[core]
+copyFrom: templates-resources-02.template
+
+[decal_tens]
+@copyFromSection: decal_ones
+xOffsetRelative: -4
+frame: int(memory.parcels / 10)

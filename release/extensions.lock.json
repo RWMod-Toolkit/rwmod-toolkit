@@ -1,0 +1,29 @@
+{
+  "schemaVersion": "1.0.0",
+  "extensions": [
+    {
+      "name": "rwmod-simulator",
+      "repository": "RWMod-Toolkit/rwmod-simulator",
+      "tag": "v0.6.0",
+      "commit": "c9fa541cd2895f2f36b289853865533628be2f4c",
+      "role": "windows-x64-desktop",
+      "destination": "../rwmod-simulator/release"
+    },
+    {
+      "name": "codegraph-rwmod",
+      "repository": "RWMod-Toolkit/codegraph-rwmod",
+      "tag": "v0.8.0",
+      "commit": "087f4e795d255487f812f4466a8c7477d182ad2b",
+      "role": "install-ready",
+      "destination": "../codegraph-rwmod/dist"
+    },
+    {
+      "name": "rwmod-visual",
+      "repository": "RWMod-Toolkit/rwmod-visual",
+      "tag": "v0.4.0",
+      "commit": "539b0bc14c4a006a66d90f88de803f885ac04039",
+      "role": "windows-x64",
+      "destination": "extensions/rwmod-visual/release"
+    }
+  ]
+}

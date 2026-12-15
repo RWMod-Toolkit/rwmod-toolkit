@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0",
+  "name": "二次投射物与重定向",
+  "seed": 73,
+  "steps": [
+    { "type": "spawn", "unitType": "projectile_relay", "teamId": 0, "x": 100, "y": 100, "alias": "relay" },
+    { "type": "spawn", "unitType": "relay_target", "teamId": 1, "x": 150, "y": 100, "alias": "target" },
+    { "type": "mutation", "mutation": { "kind": "triggerAction", "unitId": { "alias": "relay" }, "actionName": "launchRelay" } },
+    { "type": "command", "command": { "kind": "attack", "teamId": 0, "unitIds": [{ "alias": "relay" }], "targetUnitId": { "alias": "target" } } },
+    { "type": "wait", "ticks": 30 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "relay" }, "expression": "memory.relayFired==true" }, "message": "动作已进入主弹丸到二次弹丸链" },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "target" }, "expression": "self.hp(lessThan=80)" }, "message": "二次弹丸已重定向并命中目标" }
+  ]
+}

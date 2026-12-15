@@ -1,0 +1,23 @@
+{
+  "name": "@rwmod/parser",
+  "version": "0.1.0",
+  "description": "Skill、MCP 与 CLI 共用的独立无损 RWMod CST 解析器",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=22" },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  }
+}

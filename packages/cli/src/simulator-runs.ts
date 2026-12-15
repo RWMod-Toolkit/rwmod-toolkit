@@ -1,0 +1,423 @@
+import { randomUUID } from "node:crypto";
+import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { isAbsolute, sep, dirname, join, relative, resolve } from "node:path";
+import { CliUsageError } from "./args.js";
+import { listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
+import { SIMULATOR_RUN_RECORD_VERSION, SimulatorRunProjectionSchema, type SimulatorRunProjection, type SimulatorScenarioRunRecord, sha256, SimulatorScenarioLoadFailureRecordSchema, SimulatorScenarioRunRecordSchema, SimulatorScenarioSchema } from "@rwmod/schema";
+
+export const scenarioId = (projectId: string, path: string): string => sha256(`${projectId}\0${path.normalize("NFC")}`);
+
+export async function writeJsonFile(path: string, value: unknown): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    await rename(temporaryPath, path);
+  } catch (error) {
+    await rm(temporaryPath, { force: true });
+    throw error;
+  }
+}
+
+const SIMULATOR_RUN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
+const SIMULATOR_RUN_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+async function runPathSize(path: string): Promise<number> {
+  let info;
+  try {
+    info = await lstat(path);
+    if (info.isSymbolicLink()) throw new Error("拒绝统计链接产物：" + path);
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? String(error.code) : "";
+    if (code === "ENOENT") return 0;
+    throw error;
+  }
+  if (!info.isDirectory()) return info.size;
+  let total = 0;
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    total += await runPathSize(join(path, entry.name));
+  }
+  return total;
+}
+
+function safeRunArtifactPath(runsDirectory: string, input: string): string | undefined {
+  const root = resolve(runsDirectory);
+  const target = resolve(input);
+  const child = relative(root, target);
+  if (
+    child.length === 0
+    || child === ".."
+    || child.startsWith(`..${sep}`)
+    || child.startsWith("../")
+    || isAbsolute(child)
+  ) {
+    return undefined;
+  }
+  return target;
+}
+
+interface SimulatorRunCleanupOptions {
+  readonly dryRun?: boolean;
+  readonly project?: string;
+  readonly now?: number;
+  readonly maxAgeMs?: number;
+  readonly maxBytes?: number;
+}
+
+type RunRecord = SimulatorScenarioRunRecord | ReturnType<typeof SimulatorScenarioLoadFailureRecordSchema.parse>;
+
+export function projectIdentity(record: RunRecord, fullHash?: unknown) {
+  const recordedProjectHash = record.project.hash;
+  const result = record.phase === "load" ? null : record.result;
+  const resultHash = result && typeof result === "object" && !Array.isArray(result) ? result["projectHash"] : null;
+  const observed = [record.plan?.afterProjectHash, resultHash, fullHash].filter((h): h is string => typeof h === "string");
+  const hashConflict = observed.some(hash => hash !== recordedProjectHash);
+  // 旧版候选记录误写了基线。只有结果和计划一致时才据此归档，其他矛盾保留为未知。
+  const confirmed = record.plan?.afterProjectHash === (resultHash ?? fullHash) && new Set(observed).size === 1;
+  return { recordedProjectHash, hashConflict, projectHash: !hashConflict ? recordedProjectHash : confirmed ? observed[0]! : null };
+}
+
+function projectRun(record: RunRecord): SimulatorRunProjection {
+  const loaded = record.phase === "load" ? null : record;
+  const result = loaded?.result;
+  const assertions = result && typeof result === "object" && !Array.isArray(result) ? result["assertions"] : undefined;
+  return {
+    ...projectIdentity(record), projectId: record.project.id, plan: record.plan ?? null,
+    scenarioId: scenarioId(record.project.id, record.scenario.path), scenario: record.scenario.path,
+    scenarioHash: loaded?.scenario.hash ?? null, name: loaded?.scenario.name ?? null, previousRun: record.previousRun ?? null,
+    phase: record.phase ?? (record.status === "success" ? null : loaded?.engine ? "run" : "startup"),
+    assertionCount: Array.isArray(assertions) ? assertions.length : loaded?.evidence?.assertions.length ?? 0,
+    engineBuildHash: loaded?.engine?.engineBuildHash ?? null, toolkitBuildHash: record.toolkit.buildHash,
+    requestedNoNukes: loaded?.requestedNoNukes ?? null, requestedAiDifficulty: loaded?.requestedAiDifficulty ?? null,
+    room: loaded?.engine ? { map: loaded.map, seed: loaded.seed, noNukes: loaded.noNukes ?? null, aiDifficulty: loaded.aiDifficulty ?? null } : null,
+  };
+}
+
+export function parseRun(value: unknown) {
+  return value && typeof value === "object" && "phase" in value && value.phase === "load"
+    ? SimulatorScenarioLoadFailureRecordSchema.safeParse(value) : SimulatorScenarioRunRecordSchema.safeParse(value);
+}
+
+interface SimulatorRunIndex {
+  status: "success" | "failed";
+  pinned: boolean;
+  finishedAt: string;
+  bytes: number;
+  hasRecording: boolean;
+  deleting?: boolean;
+  stamp?: string;
+  projection?: SimulatorRunProjection;
+  issue?: string;
+}
+
+async function fileStamp(path: string) {
+  const info = await lstat(path).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
+  if (!info) return undefined;
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error("运行记录或索引必须是普通文件");
+  return [info.ino, info.size, info.mtimeMs, info.ctimeMs].join("/");
+}
+
+export async function cachedIndex(root: string, name: string) {
+  const path = join(root, name + ".index.json");
+  if (!await fileStamp(path)) return undefined;
+  const index = JSON.parse(await readFile(path, "utf8")) as SimulatorRunIndex;
+  if (typeof index?.pinned !== "boolean" || typeof index.hasRecording !== "boolean"
+    || !Number.isSafeInteger(index.bytes) || index.bytes < 0 || !["success", "failed"].includes(index.status)
+    || !Number.isFinite(Date.parse(index.finishedAt)) || (index.deleting !== undefined && typeof index.deleting !== "boolean")) {
+    throw new Error("运行索引无效：" + name);
+  }
+  return index;
+}
+
+async function buildIndex(root: string, name: string, previous?: SimulatorRunIndex, record?: RunRecord) {
+  const path = join(root, name + ".json");
+  const stamp = await fileStamp(path);
+  if (!stamp) return undefined;
+  const value = record ?? JSON.parse(await readFile(path, "utf8"));
+  if (typeof value?.pinned !== "boolean" || !["success", "failed"].includes(value.status) || !Number.isFinite(Date.parse(value.finishedAt))) return undefined;
+  const unsupported = value.schemaVersion !== undefined && value.schemaVersion !== SIMULATOR_RUN_RECORD_VERSION;
+  const parsed = record ?? (unsupported ? undefined : parseRun(value).data);
+  const recording = join(root, name + "-recording");
+  const hasRecording = typeof value.recordingDirectory === "string" && safeRunArtifactPath(root, value.recordingDirectory) === recording;
+  const index: SimulatorRunIndex = {
+    status: value.status, pinned: previous?.pinned ?? value.pinned, finishedAt: value.finishedAt, stamp, hasRecording,
+    bytes: await runPathSize(path) + (hasRecording ? await runPathSize(recording) : 0),
+    ...(parsed ? { projection: projectRun(parsed) } : value.schemaVersion === undefined ? {} : {
+      issue: unsupported ? "运行记录版本不匹配：" + String(value.schemaVersion).slice(0, 16) : "无法校验运行记录",
+    }),
+  };
+  return index;
+}
+
+async function saveIndex(root: string, name: string, index: SimulatorRunIndex) {
+  if (index.stamp !== await fileStamp(join(root, name + ".json"))) throw new Error("运行记录已变化：" + name);
+  await writeJsonFile(join(root, name + ".index.json"), index);
+}
+
+export async function publishRun(root: string, name: string, record: RunRecord) {
+  const lock = await lockSimulatorRun(root, name);
+  try {
+    await writeJsonFile(join(root, name + ".json"), record);
+    await saveIndex(root, name, (await buildIndex(root, name, undefined, record))!);
+  } finally { await lock.release(); }
+}
+
+export async function pinRun(root: string, name: string, pinned: boolean) {
+  const lock = await lockSimulatorRun(root, name);
+  try {
+    const existing = await cachedIndex(root, name);
+    if (existing?.deleting) throw new CliUsageError("记录正在删除");
+    const index = await buildIndex(root, name, existing);
+    if (!index) throw new CliUsageError("运行记录不存在：" + name);
+    index.pinned = pinned;
+    await saveIndex(root, name, index);
+    return { path: name + ".json", ...index };
+  } finally { await lock.release(); }
+}
+
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  task: (item: T) => Promise<R>,
+): Promise<readonly R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    for (; ;) {
+      const index = next;
+      next += 1;
+      const item = items[index];
+      if (item === undefined) return;
+      results[index] = await task(item);
+    }
+  }));
+  return results;
+}
+
+async function listIndex(root: string, name: string, readOnly: boolean) {
+  const index = await cachedIndex(root, name);
+  if (index?.deleting) return;
+  if (index?.stamp && index.stamp === await fileStamp(join(root, name + ".json"))
+    && (typeof index.issue === "string" || SimulatorRunProjectionSchema.safeParse(index.projection).success)) return index;
+  if (readOnly) {
+    const rebuilt = await buildIndex(root, name, index);
+    if (!rebuilt) throw new Error("无法解析运行记录");
+    return rebuilt;
+  }
+  const lock = await lockSimulatorRun(root, name);
+  try {
+    const current = await cachedIndex(root, name);
+    if (current?.deleting) return;
+    const rebuilt = await buildIndex(root, name, current);
+    if (!rebuilt) throw new Error("运行记录损坏或缺失");
+    await saveIndex(root, name, rebuilt);
+    return rebuilt;
+  } finally { await lock.release(); }
+}
+
+export async function latestScenarioRuns(root: string, projectId: string, hash?: string, history = false, readOnly = false) {
+  const directory = await resolveWritableInsideRoot(root, ".rwmod/simulator/runs");
+  const entries = await readdir(directory, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return [];
+  });
+  const issues: { path: string; reason: string }[] = [];
+  const results = await mapWithConcurrency(entries, 6, async entry => {
+    if (!entry.isFile() || !/^run-.+\.json$/u.test(entry.name) || entry.name.endsWith(".index.json")) return;
+    try {
+      const index = await listIndex(directory, entry.name.slice(0, -5), readOnly);
+      if (index?.issue) throw new Error(index.issue);
+      const p = index?.projection;
+      if (index && !p) throw new Error("缺少可校验的场景记录");
+      if (!index || !p || p.projectId !== projectId || (hash && p.projectHash !== hash)) return;
+      return { ...p, runId: entry.name, finishedAt: index.finishedAt, ok: index.status === "success", pinned: index.pinned };
+    } catch (e) {
+      issues.push({ path: entry.name, reason: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+  });
+  const rows = results.filter(row => row !== undefined);
+  const latest = new Map<string, typeof rows[number]>();
+  for (const row of rows) {
+    const previous = latest.get(row.scenarioId);
+    if (!previous || Date.parse(row.finishedAt) > Date.parse(previous.finishedAt)
+      || (Date.parse(row.finishedAt) === Date.parse(previous.finishedAt) && row.runId > previous.runId)) latest.set(row.scenarioId, row);
+  }
+  return {
+    issueCount: issues.length, issues: issues.slice(0, 10), runs: (history ? rows : [...latest.values()])
+      .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt) || b.runId.localeCompare(a.runId, "en"))
+  };
+}
+
+export async function scenarioState(root: string, run: Awaited<ReturnType<typeof latestScenarioRuns>>["runs"][number]) {
+  try {
+    const current = await loadSimulatorScenarioFile(root, run.scenario);
+    return { scenarioState: run.scenarioHash === null ? "unverified" : current.hash === run.scenarioHash ? "unchanged" : "changed", currentScenarioHash: current.hash };
+  } catch (e) {
+    return { scenarioState: e instanceof SimulatorScenarioError && e.code === "scenario_missing" ? "missing" : "invalid", currentScenarioHash: null };
+  }
+}
+
+async function removeManagedRunPath(root: string, path: string): Promise<void> {
+  if (safeRunArtifactPath(root, path) === undefined) throw new Error(`运行产物越界：${path}`);
+  try {
+    const info = await lstat(path);
+    if (info.isSymbolicLink()) throw new Error("拒绝清理链接");
+    if (info.isDirectory() !== path.endsWith("-recording")) throw new Error("运行产物类型发生变化");
+    if (info.isDirectory() && safeRunArtifactPath(await realpath(root), await realpath(path)) === undefined) {
+      throw new Error(`运行产物实际路径越界：${path}`);
+    }
+    await rm(path, { recursive: info.isDirectory(), force: true });
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+}
+
+export async function cleanupSimulatorRuns(runsDirectory: string, options: SimulatorRunCleanupOptions = {}) {
+  const root = resolve(runsDirectory);
+  const dryRun = options.dryRun === true;
+  if (!dryRun) await mkdir(root, { recursive: true });
+  const entries = await readdir(root, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return [];
+  });
+  const names = new Set(entries.flatMap(entry => {
+    const match = /^(run-.+?)(?:\.index)?\.json$/u.exec(entry.name);
+    return match ? [match[1]!] : [];
+  }));
+  const candidates: { name: string; index: SimulatorRunIndex }[] = [];
+  const issues: { path: string; reason: string }[] = [];
+  const issue = (path: string, e: unknown) => issues.push({ path, reason: e instanceof Error ? e.message : String(e) });
+  const usage = { success: 0, failed: 0, pinned: 0, orphan: 0 };
+  for (const name of names) {
+    try {
+      let index = await cachedIndex(root, name);
+      if (!index) index = await buildIndex(root, name);
+      if (!index) { issue(name, "无法识别记录"); continue; }
+      if (index.issue) issue(name,index.issue);
+      if (index.stamp && !index.deleting && index.stamp !== await fileStamp(join(root, name + ".json"))) {
+        issue(name, "记录身份变化，保留待复核"); continue;
+      }
+      candidates.push({ name, index });
+      usage[index.pinned ? "pinned" : index.status] += index.bytes;
+    } catch (e) { issue(name, e); }
+  }
+  candidates.sort((a, b) => Date.parse(a.index.finishedAt) - Date.parse(b.index.finishedAt) || a.name.localeCompare(b.name, "en"));
+  let totalBytes = candidates.reduce((sum, c) => sum + c.index.bytes, 0);
+  const cutoff = (options.now ?? Date.now()) - (options.maxAgeMs ?? SIMULATOR_RUN_MAX_AGE_MS);
+  const limit = options.maxBytes ?? SIMULATOR_RUN_MAX_BYTES;
+  const selected = new Map<string, { path: string; reason: string; bytes: number }>();
+  const active = async () => options.project !== undefined && (await listSimulatorSessions(options.project)).some(s => s.running);
+  const remove = async (name: string, index: SimulatorRunIndex, reason: string) => {
+    if (index.pinned || index.issue) return;
+    const path = name + ".json";
+    try {
+      if (dryRun && !index.deleting) {
+        const current = await buildIndex(root, name, index);
+        if (!current || current.issue || current.bytes !== index.bytes || current.finishedAt !== index.finishedAt
+          || current.status !== index.status || current.hasRecording !== index.hasRecording) {
+          throw new Error(current?.issue ?? "记录发生变化，保留待复核");
+        }
+      }
+      if (!dryRun) {
+        const lock = await lockSimulatorRun(root, name);
+        try {
+          const latest = await cachedIndex(root, name);
+          if (latest?.pinned) { index.pinned = true; return; }
+          const stamp = await fileStamp(join(root, path));
+          if (Boolean(index.deleting) !== Boolean(latest?.deleting)) throw new Error("清理状态已变化");
+          if (latest?.deleting && index.deleting) {
+            if (stamp && latest.stamp && stamp !== latest.stamp) throw new Error("删除中断后记录已被替换");
+            if (latest.hasRecording !== index.hasRecording) throw new Error("录制状态已变化");
+          } else {
+            const current = await buildIndex(root, name, latest);
+            if (!current || current.issue || current.pinned || current.bytes !== index.bytes || current.status !== index.status
+              || current.finishedAt !== index.finishedAt || current.hasRecording !== index.hasRecording
+              || (index.projection && current.projection?.plan?.planHash !== index.projection.plan?.planHash)
+              || (index.stamp && current.stamp !== index.stamp)) throw new Error("记录发生变化，保留待复核");
+            await saveIndex(root, name, { ...current, deleting: true });
+          }
+          if (index.hasRecording) await removeManagedRunPath(root, join(root, name + "-recording"));
+          await removeManagedRunPath(root, join(root, path));
+          await removeManagedRunPath(root, join(root, name + ".index.json"));
+        } finally { await lock.release(); }
+      }
+      selected.set(path, { path, reason, bytes: index.bytes });
+      totalBytes -= index.bytes;
+    } catch (e) { issue(path, e); }
+  };
+  for (const { name, index } of candidates) {
+    if (index.deleting || Date.parse(index.finishedAt) < cutoff) await remove(name, index, index.deleting ? "interrupted" : "expired");
+  }
+  const retainedOrphans: { path: string; bytes: number }[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^run-.+-recording$/u.test(entry.name)) continue;
+    const name = entry.name.slice(0, -"-recording".length);
+    if (names.has(name)) continue;
+    const path = join(root, entry.name);
+    try {
+      const info = await lstat(path);
+      const bytes = await runPathSize(path);
+      usage.orphan += bytes;
+      if (info.mtimeMs < cutoff && !await active()) {
+        if (!dryRun) {
+          const lock = await lockSimulatorRun(root, name);
+          try {
+            const current = await lstat(path);
+            if (!current.isDirectory() || current.ino !== info.ino || current.mtimeMs !== info.mtimeMs
+              || await fileStamp(join(root, name + ".json")) || await cachedIndex(root, name)) throw new Error("孤立录制已变化");
+            await removeManagedRunPath(root, path);
+          } finally { await lock.release(); }
+        }
+        selected.set(entry.name, { path: entry.name, bytes, reason: "orphan" });
+      } else {
+        retainedOrphans.push({ path: entry.name, bytes });
+        totalBytes += bytes;
+      }
+    } catch (e) { issue(entry.name, e); }
+  }
+  for (const { name, index } of candidates) {
+    if (totalBytes <= limit) break;
+    if (index.status === "success" && !selected.has(name + ".json")) await remove(name, index, "quota");
+  }
+  const planned = [...selected.values()];
+  return {
+    dryRun, usage, issues, planned, reclaimableBytes: planned.reduce((n, item) => n + item.bytes, 0), overQuotaBytes: Math.max(0, totalBytes - limit),
+    removed: dryRun ? [] : [...selected.keys()], retainedOrphans, retainedBytes: totalBytes,
+    retained: candidates.filter(({ name }) => !selected.has(name + ".json")).map(({ name, index: { projection, stamp, ...index } }) => ({
+      path: name + ".json", ...index, reason: index.pinned ? "pinned" : index.issue ? "unverified" : index.status === "failed" ? "failed" : "recent",
+      ...(projection?.plan ? { planId: projection.plan.planId, transactionId: projection.plan.transactionId } : {}),
+    }))
+  };
+}
+
+export async function importLocalSimulatorScenario(root: string, input: string) {
+  const projectRoot = await realpath(root);
+  const legacyRoot = ".rwmod/refactor/";
+  const projectPath = normalizeRelativePath(input);
+  if (!projectPath.startsWith(legacyRoot) || !/\.rwsim\.json$/iu.test(projectPath)) {
+    throw new Error(`来源须是 ${legacyRoot} 下的 .rwsim.json：${input}`);
+  }
+  const source = await realpath(resolve(projectRoot, projectPath));
+  const sourcePath = relative(projectRoot, source).replaceAll("\\", "/");
+  if (!sourcePath.startsWith(legacyRoot) || !/\.rwsim\.json$/iu.test(sourcePath)) throw new Error(`旧版场景实际路径越界：${input}`);
+  const content = await readFile(source);
+  SimulatorScenarioSchema.parse(JSON.parse(content.toString("utf8").replace(/^\uFEFF/u, "")));
+  const path = `.rwmod/simulator/scenarios/${projectPath.slice(legacyRoot.length)}`;
+  const target = await resolveWritableInsideRoot(projectRoot, path);
+  await mkdir(dirname(target), { recursive: true });
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { flag: "wx" });
+    try {
+      await link(temporary, target);
+      return { source: projectPath, path, imported: true };
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      if (!(await readFile(await resolveWritableInsideRoot(projectRoot, path))).equals(content)) {
+        throw new Error(`受管场景已存在且内容不同：${path}`);
+      }
+      return { source: projectPath, path, imported: false };
+    }
+  } finally { await rm(temporary, { force: true }); }
+}

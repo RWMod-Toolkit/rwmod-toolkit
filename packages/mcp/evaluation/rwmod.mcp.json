@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0.0",
+  "knowledgeDatabase": "../../../artifacts/evaluation/knowledge.db",
+  "projects": [
+    {
+      "projectId": "skill-basic-mod",
+      "configPath": "../../../skills/evaluation/fixtures/basic-mod/rwmod.config.json"
+    },
+    {
+      "projectId": "skill-audit-mod",
+      "configPath": "../../../skills/evaluation/fixtures/audit/rwmod.config.json"
+    }
+  ]
+}

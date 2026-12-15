@@ -1,0 +1,29 @@
+{
+  "name": "@rwmod/kb",
+  "version": "0.1.0",
+  "description": "RWMod 不可信来源适配、证据门禁、规范产物与 SQLite FTS",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=22" },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -b --pretty false",
+    "test": "tsc -b && node ../../knowledge/scripts/validate.mjs"
+  },
+  "dependencies": {
+    "@rwmod/schema": "workspace:*",
+    "csv-parse": "7.0.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "zod": "3.25.76"
+  }
+}

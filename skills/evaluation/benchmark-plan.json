@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "1.0.0",
+  "skills": ["rwmod-query", "rwmod-author", "rwmod-audit", "rwmod-codegraph", "rwmod-evidence", "rwmod-simulator"],
+  "tasksPerSkill": 12,
+  "arms": ["with_skill", "without_skill"],
+  "runsPerArm": 3,
+  "scoring": {
+    "correctnessWeight": 0.6,
+    "evidenceWeight": 0.4,
+    "minimumImprovement": "statistically-significant",
+    "maximumMedianContextRatio": 0.7,
+    "maximumUnauthorizedWrites": 0
+  },
+  "fixtures": "./fixtures",
+  "outputs": "../{skill}-workspace/iteration-1"
+}

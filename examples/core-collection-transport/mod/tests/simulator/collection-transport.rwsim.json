@@ -1,0 +1,17 @@
+{
+  "schemaVersion": "1.0",
+  "name": "采集运输闭环",
+  "seed": 17,
+  "steps": [
+    { "type": "spawn", "unitType": "ore_collector", "teamId": 0, "x": 80, "y": 80, "alias": "collector" },
+    { "type": "spawn", "unitType": "ore_hauler", "teamId": 0, "x": 140, "y": 80, "alias": "hauler" },
+    { "type": "spawn", "unitType": "ore_crate", "teamId": 0, "x": 110, "y": 80, "alias": "crate" },
+    { "type": "wait", "ticks": 1 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "collector" }, "expression": "self.resource.ore>=1 and memory.collected>=1" }, "message": "采集器产生可运输资源" },
+    { "type": "mutation", "mutation": { "kind": "resource", "unitId": { "alias": "hauler" }, "resourceName": "ore", "operation": "set", "value": 1 } },
+    { "type": "mutation", "mutation": { "kind": "triggerAction", "unitId": { "alias": "hauler" }, "actionName": "deliver" } },
+    { "type": "mutation", "mutation": { "kind": "resource", "unitId": { "alias": "hauler" }, "resourceName": "ore", "operation": "subtract", "value": 1 } },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "hauler" }, "expression": "self.resource.ore==0 and memory.delivered==1" }, "message": "运输单位只交付一次资源" },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "crate" }, "expression": "self.tags(includes='ore_crate')" }, "message": "运输标签约束保持有效" }
+  ]
+}

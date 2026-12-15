@@ -1,0 +1,9 @@
+[core]
+tags: component_overdrive
+@memory overdriveEnabled:boolean
+
+[action_enableOverdrive]
+text: 启动超载
+description: 标记本单位已启用超载
+isVisible: if not memory.overdriveEnabled
+setUnitMemory: overdriveEnabled=true

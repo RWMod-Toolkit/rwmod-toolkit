@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = dirname(fileURLToPath(import.meta.url));
+const cliDirectory = join(root, "packages", "cli");
+const portableCliEntry = join(root, "runtime", "dist", "bin.js");
+const cliEntry = existsSync(portableCliEntry) ? portableCliEntry : join(cliDirectory, "dist", "bin.js");
+const buildStamp = join(cliDirectory, "dist", ".rwmod-build-stamp");
+const portable = cliEntry === portableCliEntry;
+
+function run(command, arguments_, options = {}) {
+  return spawnSync(command, arguments_, {
+    cwd: root,
+    encoding: "utf8",
+    windowsHide: true,
+    ...options,
+  });
+}
+
+function findPnpm() {
+  const npmExecPath = process.env["npm_execpath"];
+  const candidates = [
+    ...(npmExecPath?.toLowerCase().includes("pnpm") === true
+      ? [{ command: process.execPath, prefix: [npmExecPath], shell: false }]
+      : []),
+    { command: "corepack", prefix: ["pnpm"], shell: process.platform === "win32" },
+    { command: "pnpm", prefix: [], shell: process.platform === "win32" },
+  ];
+  for (const candidate of candidates) {
+    const probe = run(candidate.command, [...candidate.prefix, "--version"], { shell: candidate.shell });
+    if (probe.status === 0) return candidate;
+  }
+  throw new Error("找不到 pnpm；请安装 Node.js >=22 并启用 Corepack");
+}
+
+function runPnpm(arguments_) {
+  const pnpm = findPnpm();
+  const result = run(pnpm.command, [...pnpm.prefix, ...arguments_], {
+    shell: pnpm.shell,
+    stdio: "inherit",
+  });
+  if (result.error !== undefined) throw result.error;
+  if (result.status !== 0) throw new Error(`pnpm ${arguments_.join(" ")} 执行失败`);
+}
+
+function cliReady() {
+  return run(process.execPath, [cliEntry, "--help"], { cwd: cliDirectory }).status === 0;
+}
+
+function filesUnder(path) {
+  if (!existsSync(path)) return [];
+  if (statSync(path).isFile()) return [path];
+  return readdirSync(path, { withFileTypes: true })
+    .filter((entry) => (entry.isDirectory() && !entry.name.startsWith(".")) || (entry.isFile() && /\.(?:ts|tsx|json)$/u.test(entry.name) && !entry.name.endsWith(".test.ts")))
+    .flatMap((entry) => filesUnder(join(path, entry.name)));
+}
+
+function fingerprint(paths) {
+  const hash = createHash("sha256");
+  for (const path of paths.flatMap(filesUnder).sort((left, right) => left.localeCompare(right, "en"))) {
+    hash.update(relative(root, path).replaceAll("\\", "/"));
+    hash.update("\0");
+    hash.update(readFileSync(path));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function packageRoots() {
+  const packages = readdirSync(join(root, "packages"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()).map((entry) => join(root, "packages", entry.name));
+  const visual = join(root, "extensions", "rwmod-visual");
+  return existsSync(join(visual, "package.json")) ? [...packages, visual] : packages;
+}
+
+function install(args) {
+  const skillsOption = args.length === 0 ? undefined : args.length === 2 && args[0] === "--skills-dir" ? args[1] : null;
+  if (skillsOption === null) throw new Error("用法：node rwmod.mjs install [--skills-dir <.agents/skills>]");
+  if (!portable) {
+    const packages = packageRoots();
+    const dependencyFingerprint = fingerprint([join(root, "package.json"), join(root, "pnpm-lock.yaml"), join(root, "pnpm-workspace.yaml"), ...packages.map((path) => join(path, "package.json"))]);
+    const dependencyStamp = join(root, "node_modules", ".rwmod-install-stamp");
+    const dependencyReady = [root, ...packages].every((path) => {
+      const manifest = JSON.parse(readFileSync(join(path, "package.json"), "utf8"));
+      return Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).every((name) => existsSync(join(path, "node_modules", name)));
+    });
+    if (!dependencyReady || !existsSync(dependencyStamp) || readFileSync(dependencyStamp, "utf8").trim() !== dependencyFingerprint) {
+      runPnpm(["install", "--frozen-lockfile"]);
+      writeFileSync(dependencyStamp, `${dependencyFingerprint}\n`, "utf8");
+    }
+    const buildFingerprint = fingerprint([join(root, "package.json"), join(root, "pnpm-lock.yaml"), join(root, "pnpm-workspace.yaml"), join(root, "tsconfig.base.json"), join(root, "tsconfig.json"), ...packages.flatMap((path) => [join(path, "package.json"), join(path, "tsconfig.json"), join(path, "src")])]);
+    if (!existsSync(buildStamp) || readFileSync(buildStamp, "utf8").trim() !== buildFingerprint || !cliReady() ||
+        packages.some((path) => !existsSync(join(path, "dist", "index.js")))) {
+      runPnpm(["--filter", "@rwmod/cli...", "build"]);
+      if (packages.some((path) => path.endsWith("rwmod-visual"))) runPnpm(["--filter", "@rwmod/visual", "build"]);
+      if (!cliReady()) throw new Error("CLI 构建后无法启动");
+      writeFileSync(buildStamp, `${buildFingerprint}\n`, "utf8");
+    }
+  } else if (!cliReady()) throw new Error("便携 CLI runtime 损坏或不完整，请重新解压发布包");
+  if (skillsOption !== undefined) {
+    const result = run(process.execPath, [cliEntry, "skill", "install", "--source", join(root, "skills"), "--agents-dir", skillsOption, "--force", "--json"], { cwd: process.cwd(), stdio: "inherit" });
+    if (result.status !== 0) throw new Error("Agent Skill 安装失败");
+  }
+}
+
+const args = process.argv.slice(2);
+if (args[0] === "install") {
+  install(args.slice(1));
+  process.exit(0);
+}
+if (!existsSync(cliEntry) || !existsSync(join(portable ? join(root, "runtime") : cliDirectory, "node_modules"))) throw new Error(portable ? "便携 CLI runtime 缺失，请重新解压发布包" : "缺少 CLI 构建产物，请运行 node rwmod.mjs install");
+
+process.env["RWMOD_TOOLKIT_SOURCE"] = portable ? "portable" : "workspace";
+const { runCli } = await import(pathToFileURL(join(dirname(cliEntry), "index.js")).href);
+process.exitCode = await runCli(args);

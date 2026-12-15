@@ -1,0 +1,14 @@
+[core]
+dont_load:true
+defineUnitMemory:boolean statusActive
+
+[hiddenAction_applyStatus]
+autoTriggerOnEvent:tookDamage(withTag='state_probe')
+setUnitMemory:statusActive=true
+alsoQueueAction:clearStatus
+
+[action_clearStatus]
+text:解除状态
+buildSpeed:5s
+setUnitMemory:statusActive=false
+isVisible:false

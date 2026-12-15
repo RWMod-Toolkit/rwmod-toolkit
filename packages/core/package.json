@@ -1,0 +1,31 @@
+{
+  "name": "@rwmod/core",
+  "version": "0.1.0",
+  "description": "RWMod 项目扫描、诊断、有效值与受控变更核心",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=22" },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "typecheck": "tsc -b --pretty false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@rwmod/kb": "workspace:*",
+    "@rwmod/parser": "workspace:*",
+    "@rwmod/schema": "workspace:*",
+    "fflate": "0.8.2"
+  }
+}

@@ -1,0 +1,4 @@
+# 示例配对：relay_seed 的转换目标为 relay_network。
+# 把下列分区加到 relay_network，填入前置单位的 core.name。
+[ai]
+upgradedFrom: relay_seed

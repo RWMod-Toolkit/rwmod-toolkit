@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rwmod-schema",
+    "crates/rwmod-parser",
+    "crates/rwmod-kb",
+    "crates/rwmod-core",
+    "crates/rwmod-mcp",
+    "crates/rwmod-cli",
+    "crates/rwmod-visual-native",
+]
+
+[workspace.package]
+version = "0.7.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[workspace.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+crc32fast = "1.5"
+flate2 = "1.1"
+globset = "0.4"
+hex = "0.4"
+regex = "1"
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2.5"
+
+rwmod-schema = { path = "crates/rwmod-schema" }
+rwmod-parser = { path = "crates/rwmod-parser" }
+rwmod-kb = { path = "crates/rwmod-kb" }
+rwmod-core = { path = "crates/rwmod-core" }
+rwmod-mcp = { path = "crates/rwmod-mcp" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

@@ -1,0 +1,6 @@
+[submodule "knowledge"]
+	path = knowledge
+	url = https://github.com/RWMod-Toolkit/rwmod-knowledge-base.git
+[submodule "extensions/rwmod-visual"]
+	path = extensions/rwmod-visual
+	url = https://github.com/RWMod-Toolkit/rwmod-visual.git

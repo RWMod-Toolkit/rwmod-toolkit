@@ -1,0 +1,13 @@
+rwmod-toolkit
+Copyright 2026 rwmod-toolkit contributors
+
+本发行版按 GNU Affero General Public License 3.0-only 发布。
+二维视觉语义参考并适配了 Rusted Warfare eXtension（RWX-main）仓库公开的 AnimationConfig、Decal 和关键帧行为。上游仓库见 https://github.com/yomi2539/RWX 。本项目只实现独立的兼容层，不复制该仓库源码。
+第三方依赖和聚合扩展保留各自版权与许可证，详见各自 NOTICE/许可证文件。
+
+教学示例署名与致谢
+
+examples/ 下标注“新版示例编写：shark”的配置由 shark 根据机制说明重新设计和编写，随工具包按 AGPL-3.0-only 分发。
+
+感谢《铁锈ini快速入门》署名制作者一次性坦克，以及该教程列出的贡献者 hxyy（代码表）和 n9坦克（mod-info.txt 代码）。感谢其他尚未确认姓名的原教程和案例作者分享教学思路。
+上述署名以教程的整体说明为据，具体案例的作者尚未逐一核实。原教程、代码表和原始案例的权利归各自权利人所有。

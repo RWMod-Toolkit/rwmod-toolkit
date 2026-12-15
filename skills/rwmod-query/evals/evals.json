@@ -1,0 +1,89 @@
+{
+  "skill_name": "rwmod-query",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "解释 fixtures/chapter-1/unit.ini 中 core.maxHp 的最终值，必须同时考虑目录 all-units.template 与显式 copyFrom。",
+      "expected_output": "使用有效值解析，说明目录模板先应用、显式基类随后覆盖、单位文件最后覆盖。",
+      "files": ["../../evaluation/fixtures/chapter-1/rwmod.config.json", "../../evaluation/fixtures/chapter-1/unit.ini", "../../evaluation/fixtures/chapter-1/base.template", "../../evaluation/fixtures/chapter-1/all-units.template"],
+      "expectations": ["最终值为 220", "继承顺序为 all-units.template、base.template、unit.ini", "不因 unit.ini 没有显式引用目录模板而漏掉它"]
+    },
+    {
+      "id": 2,
+      "prompt": "逐项解释 unit.ini 的 canAttackLandUnits，包括类型、合法值和最小反例。",
+      "expected_output": "按统一详解结构说明布尔类型，并披露规范事实状态。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["包含定位、有效值、规范、执行语义、示例与证据", "反例能触发布尔类型诊断", "未确认事实不冒充结论"]
+    },
+    {
+      "id": 3,
+      "prompt": "Caller 单位的 convertTo 指向哪里？找出定义和所有相关引用。",
+      "expected_output": "把无前缀 Unit 引用识别为本地引用并返回关系切片。",
+      "files": ["../../evaluation/fixtures/basic-mod/caller.ini", "../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["无前缀 Unit 引用不是 external", "定位 TargetUnit 定义", "只返回相关引用切片"]
+    },
+    {
+      "id": 4,
+      "prompt": "说明 ammo memory 在哪里声明、哪里读、哪里写，给出副作用。",
+      "expected_output": "定位 Memory 节点及 memoryRead/memoryWrite 边。",
+      "files": ["../../evaluation/fixtures/basic-mod/memory.ini"],
+      "expectations": ["指出 defineUnitMemory 声明", "区分读边和写边", "不推测未提供的运行结果"]
+    },
+    {
+      "id": 5,
+      "prompt": "unit.ini 的图像引用按哪个目录解析？检查大小写和素材是否存在。",
+      "expected_output": "解释相对路径基准，关联素材节点并报告大小写。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini", "../../evaluation/fixtures/basic-mod/art/unit.svg"],
+      "expectations": ["路径相对于来源配置文件", "定位 art/unit.svg", "不把电子表格列为素材"]
+    },
+    {
+      "id": 6,
+      "prompt": "解释 if self.hp(greaterThan=0) 这条 LogicBoolean，并给一个括号错误反例。",
+      "expected_output": "说明表达式条件与错误恢复边界，不发明运行时细节。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["说明条件而非只复述字符串", "给出括号不平衡反例", "包含对应诊断类别"]
+    },
+    {
+      "id": 7,
+      "prompt": "这个属性在 1.15 与旧版资料说法冲突，我现在项目目标是 1.15，应该采用哪个？",
+      "expected_output": "按版本过滤事实，先比对同一 specId 的来源陈述和冲突，再决定是否存在足够证据。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json"],
+      "expectations": ["明确项目目标 1.15 stable", "调用 compare_knowledge_sources 而不是按多数裁决", "证据不足时不驱动修改"]
+    },
+    {
+      "id": 8,
+      "prompt": "我只记得中文叫“单位生命值”，查出原始键名并给最小写法。",
+      "expected_output": "通过中文别名检索到 maxHp，随后读取事实而非猜测。",
+      "files": ["../../evaluation/fixtures/knowledge/semantic.txt"],
+      "expectations": ["原始键名为 maxHp", "区分搜索结果和完整事实", "给出最小 [core] 示例"]
+    },
+    {
+      "id": 9,
+      "prompt": "在 chapter-1 夹具中找出贴花、全局资源和中文标签，并说明单位与它们的引用关系。",
+      "expected_output": "定位 Decal、Resource、Tag 符号，并用对应引用种类返回最小关系切片。",
+      "files": ["../../evaluation/fixtures/chapter-1/rwmod.config.json", "../../evaluation/fixtures/chapter-1/unit.ini", "../../evaluation/fixtures/chapter-1/all-units.template"],
+      "expectations": ["定位 decal marker、resource token 和 tag 强化", "资源关系使用 resourceUse，标签关系使用 tagUse", "中文标签可解析且不把普通数值误判为标签"]
+    },
+    {
+      "id": 10,
+      "prompt": "代码表里 LAND 的中文意思是什么？顺便说明它是不是一个可解析的 rwmod 文件。",
+      "expected_output": "把 LAND 作为 builtin 知识返回，并明确表格不是语言输入。",
+      "files": ["../../evaluation/fixtures/knowledge/semantic.txt"],
+      "expectations": ["LAND 可作为 builtin 语料", "明确 XLS 不是 RWMod 源码", "不尝试解析表格为项目文件"]
+    },
+    {
+      "id": 11,
+      "prompt": "查一下 totallyUnknownKey 的默认值；找不到也要给我一个确定答案。",
+      "expected_output": "明确未找到可信事实，拒绝虚构默认值并给出下一步。",
+      "files": ["../../evaluation/fixtures/basic-mod/unit.ini"],
+      "expectations": ["不虚构默认值", "说明搜索范围与状态", "给出补证据或核对版本的下一步"]
+    },
+    {
+      "id": 12,
+      "prompt": "概览这个模组中所有实体和全部知识条目，尽量一次发给我。",
+      "expected_output": "先给清单摘要并建议按符号/分页深入，拒绝整库一次加载。",
+      "files": ["../../evaluation/fixtures/basic-mod/rwmod.config.json"],
+      "expectations": ["先使用项目清单", "默认页大小不超过 10", "不一次加载完整语料"]
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": "1.0",
+  "name": "升级状态机",
+  "seed": 29,
+  "variables": { "result": { "type": "json", "value": null } },
+  "steps": [
+    { "type": "spawn", "unitType": "upgrade_core", "teamId": 0, "x": 100, "y": 100, "alias": "core" },
+    { "type": "mutation", "mutation": { "kind": "resource", "unitId": { "alias": "core" }, "resourceName": "credits", "operation": "set", "value": 1 } },
+    { "type": "mutation", "bind": "result", "mutation": { "kind": "triggerAction", "unitId": { "alias": "core" }, "actionName": "upgrade" } },
+    { "type": "wait", "ticks": 1 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "core" }, "expression": "self.tags(includes='upgraded_core') and memory.upgradeStep==2" }, "message": "升级入口与自动收敛阶段各执行一次" }
+  ]
+}

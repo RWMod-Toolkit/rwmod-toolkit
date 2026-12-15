@@ -1,0 +1,18 @@
+[package]
+name = "rwmod-visual-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RWMod visual 扩展的原生 Rust N-API 计算核（像素变换、PNG 编解码、连通域/Sobel 切图、伪 3D 体素化）"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+crc32fast.workspace = true
+flate2.workspace = true
+napi = { version = "3", default-features = false, features = ["napi8"] }
+napi-derive = "3"
+
+[build-dependencies]
+napi-build = "2"

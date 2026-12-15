@@ -1,0 +1,31 @@
+node_modules/
+dist/
+build/
+target/
+coverage/
+*.tsbuildinfo
+
+# 生成与发布产物
+artifacts/
+*.db
+*.db-shm
+*.db-wal
+*.zip
+
+# 外部仓库与本地私有资料只作为缓存或覆盖层
+.cache/
+.local/
+knowledge/local/
+benchmarks/corpus/
+
+# RWMod 项目运行状态
+.rwmod/
+.codegraph/
+.playwright-cli/
+*.bak
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

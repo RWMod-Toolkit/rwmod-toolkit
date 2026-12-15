@@ -1,0 +1,21 @@
+# 新版示例编写：shark
+# 旅客认船后返航
+# 与 05 配对。挂在 LAND 单位上；换船需要重新执行登记。
+[core]
+tags: marshGuest
+defineUnitMemory: unit ferry
+
+[action_register]
+text: 认船
+buildSpeed: 0
+setUnitMemory: ferry=nearestUnit(withTag='marshFerry',withinRange=220,relation='own')
+
+[action_return]
+text: 返回登记船
+@define available: memory.ferry != null and memory.ferry.hp > 0 and memory.ferry.tags(includes='marshFerry') and memory.ferry.teamId == self.teamId and memory.ferry.transportingCount < 2
+isActive: if ${available}
+requireConditional: if ${available}
+buildSpeed: 0
+clearAllWaypoints: true
+addWaypoint_type: loadInto
+addWaypoint_target_fromReference: memory.ferry

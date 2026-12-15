@@ -1,0 +1,21 @@
+[package]
+name = "rwmod-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+crc32fast.workspace = true
+flate2.workspace = true
+globset.workspace = true
+regex.workspace = true
+rwmod-kb.workspace = true
+rwmod-parser.workspace = true
+rwmod-schema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+walkdir.workspace = true

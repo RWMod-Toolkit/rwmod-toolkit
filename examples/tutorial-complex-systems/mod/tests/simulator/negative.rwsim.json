@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "1.0",
+  "name": "agent_complex_systems 边界与清理",
+  "seed": 405,
+  "steps": [
+    {
+      "type": "spawn",
+      "unitType": "agent_complex_systems",
+      "teamId": 1,
+      "x": 120,
+      "y": 100,
+      "alias": "host"
+    },
+    {
+      "type": "mutation",
+      "mutation": {
+        "kind": "memory",
+        "unitId": {
+          "alias": "host"
+        },
+        "memoryName": "targets",
+        "operation": "clear"
+      }
+    },
+    {
+      "type": "query",
+      "query": {
+        "kind": "memory",
+        "unitId": {
+          "alias": "host"
+        },
+        "memoryName": "targets",
+        "limit": 1
+      },
+      "bind": "targets"
+    },
+    {
+      "type": "assert",
+      "condition": {
+        "kind": "compare",
+        "left": {
+          "kind": "boundValue",
+          "name": "targets",
+          "path": "/total"
+        },
+        "operator": "eq",
+        "right": {
+          "kind": "literal",
+          "value": 0
+        }
+      }
+    }
+  ]
+}

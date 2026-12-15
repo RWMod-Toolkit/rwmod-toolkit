@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "1.0",
+  "name": "原生自动修复与回收能力",
+  "seed": 79,
+  "steps": [
+    { "type": "spawn", "unitType": "service_host", "teamId": 0, "x": 100, "y": 100, "alias": "host" },
+    { "type": "spawn", "unitType": "service_target", "teamId": 0, "x": 120, "y": 100, "alias": "target" },
+    { "type": "mutation", "mutation": { "kind": "setUnitProperty", "unitId": { "alias": "target" }, "property": "health", "value": 20 } },
+    { "type": "wait", "ticks": 120 },
+    { "type": "assert", "condition": { "kind": "unitLogic", "unit": { "alias": "target" }, "expression": "self.hp(greaterThan=20)" }, "message": "原生 autoRepair 已修复范围内友军" }
+  ]
+}

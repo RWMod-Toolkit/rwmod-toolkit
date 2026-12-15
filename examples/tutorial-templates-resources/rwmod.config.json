@@ -1,0 +1,54 @@
+{
+  "schemaVersion": "1.0.0",
+  "projectId": "tutorial-templates-resources",
+  "projectType": "mod",
+  "target": {
+    "primary": {
+      "version": "1.15",
+      "channel": "stable"
+    },
+    "compatibility": []
+  },
+  "modRoot": "mod",
+  "configExtensions": [
+    ".ini",
+    ".template"
+  ],
+  "customExtensions": [],
+  "assetExtensions": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".ogg",
+    ".wav",
+    ".mp3"
+  ],
+  "permissions": {
+    "write": false
+  },
+  "simulator": {
+    "mods": [
+      {
+        "id": "tutorial-templates-resources",
+        "enabled": true
+      }
+    ],
+    "defaultMap": "maps/skirmish/[p2]Small_Island (2p).tmx",
+    "seed": 404,
+    "logQuotaBytes": 2147483648
+  },
+  "packing": {
+    "include": [
+      "**/*"
+    ],
+    "exclude": [
+      ".rwmod/**",
+      ".codegraph/**",
+      ".git/**",
+      "**/*.bak"
+    ],
+    "fixedTimestamp": "1980-01-01T00:00:00.000Z",
+    "outputName": "tutorial-templates-resources.zip"
+  }
+}

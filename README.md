@@ -1,0 +1,249 @@
+# RWMod Toolkit
+
+为《铁锈战争》1.15 模组作者和 AI Agent 提供的本地工具。可以查 INI 属性、追踪模板继承、预览单位、分批修改配置，并在基于 RWX 还原的仿真环境中验证行为。命令行（CLI）适合手工查询和自动化，MCP 让 Agent 直接使用项目工具，Skill 提供按任务选用工具的说明。
+
+## 六个模块分别能做什么
+
+| 想解决的问题 | 模块 | 入口与结果 |
+| --- | --- | --- |
+| 改动会影响谁，出错后怎么恢复？ | **rwmod-toolkit 本体** | 扫描源码和素材，查有效属性、引用与诊断。用 ChangePlan 预演、应用、恢复修改，按条件同步派生字段，打包为 `.rwmod` |
+| 某个属性能写在哪里，值该怎么填？ | [基础知识库 rwmod-knowledge-base](https://github.com/RWMod-Toolkit/rwmod-knowledge-base) | 按属性名和稳定标识 `specId` 查询版本、适用分区、值类型与来源，供编辑预检使用 |
+| 怎么把多段配置组合成可运行的机制？ | [进阶知识库 rwmod-pattern-library](https://github.com/RWMod-Toolkit/rwmod-pattern-library) | 通过 `catalog.json` 查找可复用配方，对照单位、模板及配套场景学习组合方式 |
+| 跨文件继承和引用如何串起来？ | [工程图 codegraph-rwmod](https://github.com/RWMod-Toolkit/codegraph-rwmod) | 为 RWMod 建立可复用的项目索引，查询符号和关系，通过 GraphBridge 将证据关联到变更计划 |
+| 单位、动画和特效看起来怎样？ | [视觉扩展 rwmod-visual](https://github.com/RWMod-Toolkit/rwmod-visual) | 查看单位合成、动画和特效，检查图集、队伍色与挂点。新版还可逐帧画像素部件、试装并导出透明 PNG |
+| 行动为什么被拒绝，资源在何时改变？ | [模拟器 rwmod-simulator](https://github.com/RWMod-Toolkit/rwmod-simulator) | 在 1.15 仿真环境中启动沙盒或无窗口场景，追踪条件与行动链，查询队列、资源和事件，保存断言与运行证据 |
+
+**本文描述当前源码。** 模块各自发布，源码与可下载的成品可能处于不同版本。使用发行包时先查同一版本的 `release.json`，再用 `project visual capabilities`、`project graph-status`、`sim status` 确认实际可用的扩展。新版画板等功能需要对应版本的视觉扩展。
+
+## 下载哪一包
+
+v0.7.0 提供 Core、Agent、Pro、Ultimate 和 8 个技能文件。Pro 和 Ultimate 内置模拟器 v0.6.0，Ultimate 另含视觉扩展 v0.4.0 和 CodeGraph-RWMod v0.8.0。下表说明各档的内容。请在[工具包发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases)查看目标版本实际提供的附件。文件名中的 `<版本>` 对应本体版本。下载后可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <文件>` 对照同一发布中的 `SHA256SUMS.txt`。
+
+| 文件后缀 | 适合 | 包含内容 |
+| --- | --- | --- |
+| `-agent.tar.gz` | 用 Agent 查规范、参考配方、编辑配置 | 核心、基础知识库、进阶配方和可单独导入的技能包 |
+| `-core.zip` | 轻量扫描、诊断、引用查询和打包 | 核心 CLI、MCP、技能和预编译产物。使用知识查询或需要知识预检的编辑时，另配基础知识库 |
+| `-pro.zip` | 复现运行问题、验证模组行为 | Core 加基础知识库、Windows x64 模拟器 |
+| `-ultimate.zip` | 同时需要编辑、画面预览、工程图和仿真 | Pro 加进阶配方、视觉扩展和 CodeGraph-RWMod |
+| `-windows-x64-rust.zip`（可选） | 运行独立原生 CLI/MCP | 仅在发布清单含 `rustCli` 时提供。使用条件同步、视觉或仿真时请用 Node.js 入口 |
+
+Agent 包和三档部署 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。`.skill` 文件为 Agent 提供操作指引，执行命令还需可用的工具包。
+
+## 机制索引与示例
+
+[机制索引](examples/catalog.json) 整理了 50 个机制条目，每条有独立的配置样例、检查方法和相关配方。通过 `samplePath` 打开 INI 或模板。`resourceSlots` 列出配套模板或外部素材，`riskCodes` 标出高频逻辑、全局范围扫描等注意事项。可按关键词或标签查找，使用项目 ID 定位到配置目录。
+
+- 10 个独立工程提供可读的配置和场景。目录中的场景路径相对工具包根目录。调用 `sim run` 时从项目的 `modRoot` 起算，如 `tests/simulator/positive.rwsim.json`。
+- 7 个宿主工程用于练习加载、操作和断言。`samples/` 是供阅读的配置片段，位于游戏加载范围之外，部分样例需要上下文或外部资源才能运行。宿主通过检查只说明对应场景成立，不代表关联的每种机制都已运行验证。
+- 完整的组合实现可按配方 ID 查看进阶知识库。属性解释以目标版本的基础知识库为准。
+
+### 组合练习
+
+在独立练习目录中保留样例文件名。使用 `copyFrom` 的文件与其引用的模板放在同一目录。`SHARED:` 指向游戏提供的共享图像，工具包不分发这些素材。
+
+| 练习 | 一起使用的样例 | 观察要点 |
+| --- | --- | --- |
+| 苗圃车 | `actions-04`、`actions-10`、`foundations-01` | 从车辆展开为苗圃，建造测点后撤收 |
+| 码头与拖车 | `attachments-transport-01` 至 `04`、`templates-resources-05` 和 `06` | 分配左右装卸位，观察拖车展开后挂点更换 |
+| 渡船与旅客 | `attachments-transport-05` 和 `06` 分别给水陆两用宿主与陆地单位继承 | 登记渡船后换位，检查返回对象及剩余运力 |
+| 计件器 | 宿主继承 `templates-resources-03.template`，同时放入 `02` 模板和[随附的十帧数字图集](examples/tutorial-templates-resources/samples/digits.png)（每帧 7 × 13） | 比较 09 与 10 的两个取帧表达式 |
+| 航标镜片 | `visual-effects-01` 和 `02` | 只生成派生航标，分别选装左灯或右灯 |
+
+## 先试一次只读检查
+
+建议使用 [Node.js 22.13 或更高的 22.x 版本](https://nodejs.org/api/sqlite.html)，以便直接使用内置 SQLite。解压后进入含 `rwmod.mjs` 的目录，以下 PowerShell 命令读取随包示例。检查自己的项目时请同时替换模组路径与单位文件名。
+
+```powershell
+$project = ".\examples\tutorial-foundations"
+node .\rwmod.mjs project summary --project $project --json
+node .\rwmod.mjs project diagnose --project $project --json
+node .\rwmod.mjs project unit-actions --project $project --path "units/agent_tutorial_host.ini" --json
+```
+
+`--project` 指向配置文件或项目目录。示例配置的 `modRoot` 是 `mod`，所以 `--path` 从 `units/` 开始。未配置的模组目录可先用 `project summary` 查看。需要建立配置时再运行 `project init --project <目录>`。
+
+接入 Agent 时按需选择技能安装或 MCP。下例在工具包目录中安装到指定技能目录，再启动单项目 MCP 标准输入输出服务。实际使用时把 MCP 命令交给客户端，并将入口和配置路径换成绝对路径。
+
+```powershell
+node .\rwmod.mjs install --skills-dir ".\.agents\skills"
+node .\rwmod.mjs mcp stdio --config "$project\rwmod.config.json"
+```
+
+## 查看单位、动画和特效
+
+装好兼容的视觉扩展后，先查看当前动作清单。外部安装可用 `RWMOD_VISUAL_HOME` 指定视觉扩展根目录。
+
+```powershell
+node .\rwmod.mjs project visual capabilities --json
+node .\rwmod.mjs project visual unit --project $project --path "units/agent_tutorial_host.ini" --output ".rwmod/preview/unit.png" --json
+```
+
+- 用 `unit` 看单帧合成，用 `animate` 查动画文档和姿态。选择 `motion-review --kind animation`、`walk` 或 `effect` 查看整段动画、移动或特效故事板。`effect-preview` 查看时间轴，`effect-trace` 追踪效果链。
+- 支持 `pixel-board` 的扩展可以先画本体，再画需要独立运动的部件。用 `assembly.parts` 在编写 INI 前查看装配，用 `export-parts` 导出原尺寸 PNG、视觉配置片段和计划输入。正式修改经 `change apply` 写入。
+- 静态预览中依赖生命、资源和战场状态的动态表达式可能显示为未知。实际触发条件与时间可用仿真记录核实，复杂运动可用同视角的引擎画面比对。
+
+详见[视觉操作指南](skills/rwmod-visual/SKILL.md)和[像素画板示例](skills/rwmod-visual/references/pixel-board.md)。
+
+## 知识查询与工程图
+
+基础知识库提供 `rustedwarfare-rwmod` 规范表。CLI 与 MCP 可自动发现 `knowledge/`，首次查询可能生成 SQLite 缓存。外部知识库可通过 `RWMOD_KNOWLEDGE_ROOT` 指向包含 `rustedwarfare-rwmod/` 的目录。查询和引用规范时应核对适用版本与证据来源。原始资料通过适配、审核和人工确认后才能作为已确认规范使用。
+
+`rwmod-author` 创作前参考相关示例，复杂机制还需核对配方。参考数量按任务决定。Agent 和 Ultimate 包在 `knowledge/extensions/rwmod-pattern-library/` 提供配方索引及自包含示例。
+
+工具包会自动检查内置扩展和同工作区 `codegraph-rwmod`。外部解压或源码目录可设置 `RWMOD_CODEGRAPH_HOME`。使用 `rwmod project graph-status --project <项目> --json` 查看机器语言 ID、补丁基线、补丁清单哈希、解析器版本与索引状态。就绪后使用 `graph-query` 和 `graph-read`。请使用含 RWMod 补丁的入口。需要把图节点作为变更依据时，使用 `rwmod project graph-bridge <query> --spec-id <specId> --json` 或 MCP 的 `codegraph_bridge`，将结果放入 ChangePlan 的 `metadata.graphBridge`。工具会绑定项目哈希、ProjectIndex 符号范围和补丁来源，快照过期或路径不一致时拒绝计划。
+
+## 用模拟器验证行为
+
+模拟器基于 [yomi2539/RWX](https://github.com/yomi2539/RWX) 的还原工作。Windows x64 桌面便携包已构建，带有运行所需的 JRE 与原生库，接入时无需下载引擎源码。模拟器仓库提供引擎和接入层源码。运行资源与依赖详见[模拟器构建说明](https://github.com/RWMod-Toolkit/rwmod-simulator#从源码构建)。使用已含模拟器的 Pro 或 Ultimate 时可直接登记内置目录。单独安装时，将 `$simulatorHome` 改成直接包含 `rwmod-simulator.exe` 的目录。下例在工作目录内保存本机映射，请勿将它提交到模组仓库。
+
+```powershell
+$mod = ".\my-mod"
+$local = ".\.rwmod\sim-local.json"
+$simulatorHome = (Resolve-Path -LiteralPath ".\extensions\rwmod-simulator").Path
+node .\rwmod.mjs sim link $simulatorHome --local-config $local --json
+node .\rwmod.mjs sim init --project $mod --id my-mod --local-config $local --json
+node .\rwmod.mjs sim status --project $mod --local-config $local --json
+node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --json
+```
+
+`sim init` 会写项目配置和本机映射，已有项目请沿用实际项目 ID。其他模组或归档用 `sim source-link` 显式登记。使用自定义映射时，在需要解析来源的命令中继续传 `--local-config $local`。
+
+- **查看单位。** 用 `sim units` 找单位，`sim unit-actions` 查可见行动与可建造单位，`sim unit-runtime` 查看目标、附件、运输和队列。`sim events` 可按 Tick、执行者和目标筛选无窗口会话的事件。
+- **追踪条件和行动。** 在支持逻辑追踪的版本中，先用 `sim start --start-paused` 启动无窗口会话，再执行 `sim trace start`，用 `sim control step` 推进时间。`sim trace read` 查看条件结果、跳过原因和触发记录，`sim trace stop` 停止采集。场景内启用追踪后可用 `sim trace run <runId>` 回看。MCP 使用 `sim_trace`，将 `trace.kind` 设置为 `logic`。优先核对引擎记录的因果 ID，时间相近的状态变化只作线索。未接入的判断不会自动出现在追踪里。
+- **对比两次运行。** `sim run --candidate-plan` 加载预检候选，`sim run --plan` 关联已成功应用的事务。同一引擎可用 `sim run-compare <记录A.json> <记录B.json> --binding <名称>` 核对来源、初态、断言及查询值。不同引擎构建的受控对照使用 `sim verify`。零断言的观察场景仅记录行为。
+- **刷新编辑结果。** 受管会话从隔离副本加载，项目内旧的 `.rwmod` 发布包不会被隐式加载。改动模板或文件结构后用 `sim sync`，仅重载单位数据用 `sim reload-units`，只更新地图上的活动单位用 `sim quick-reload`。需要同一初态的回归证据时请重新冷启动。
+
+详见[仿真命令与证据读取](skills/rwmod-simulator/references/cli.md)和[模拟器使用说明](https://github.com/RWMod-Toolkit/rwmod-simulator#readme)。
+
+离线查询可使用 `rwmod project unit-actions --project <config> --path <unit.ini> --json`。它展开 `copyFrom` 与目录级 `all-units.template`，读取 `action_`、`hiddenAction_` 和 `canBuild_` 的标题、描述、价格原文、生产目标、可见/锁定条件及属性来源证据。结果明确标记 `static:true`，不对 LogicBoolean、资源或科技锁定作运行时猜测。
+
+## 交付边界
+
+`packages` 与 `skills` 构成完整的 AI 模组编辑产品线。它拥有自己的无损解析器、知识库、项目索引和受控写入引擎，不安装 CodeGraph 也能独立工作。
+
+`.xls` 表格可通过隔离的 SheetJS 适配器补充知识语料，项目扫描会跳过这类文件。外部 CodeGraph 交付线如需知识补充，只消费发布后的规范 JSON 与稳定 `specId`。
+
+未知许可代码表原文仍只放在被忽略的 `knowledge/local`，作为显式本地覆盖使用，工具不会扫描相邻目录。基础测试继续使用 `skills/evaluation/fixtures` 的手写最小语料，与工作区综合库隔离。
+
+## 源码目录
+
+| 路径 | 职责 |
+| --- | --- |
+| `packages/schema` | 版本化公共数据契约 |
+| `packages/parser` | 无损 CST、字节范围和保真编辑 |
+| `packages/core` | 项目扫描、继承、引用、素材、诊断和变更事务 |
+| `packages/kb` | 来源适配、门禁、审核、规范生成与 SQLite FTS |
+| `packages/cli` | `rwmod` 命令行入口 |
+| `packages/mcp` | 本地权限感知 stdio MCP |
+| `crates` | 原生 Rust CLI/MCP、静态分析与视觉计算模块 |
+| `skills` | 共八个 Skill，包括主路由、查询、创作、审计、证据、工程图、视觉和仿真 |
+| `knowledge` | `rustedwarfare-rwmod` 超级整合代码表，以及未默认初始化的 library 扩展指针 |
+
+## 组合代码示例
+
+[`examples/component-composition`](examples/component-composition/README.md) 展示如何用原版 `copyFrom` 把底盘、武器和行动能力组合成单位，并用父模板顺序控制同名属性的覆盖结果。
+
+## 模组打包
+
+`rwmod pack --project <path>` 会在实际模组根目录生成三份字节相同的确定性归档。`.release/zip/<title>.zip` 与 `.release/rwmod/<title>.rwmod` 是正式产物，`title` 取自根 `mod-info.txt` 的 `[mod] title`。`.release/test/<packing.outputName>` 是每次重新打包都会覆盖的测试 ZIP。`--output <zip>` 相对于 `.release/test`，不得写到模组根之外。正式产物路径不变。
+
+打包会排除嵌套 `.rwmod` 归档、任意层级的点目录、`rwmod.config.json`、`codegraph.json`、`build.json`、Markdown、备份、知识表格、私有知识和仿真场景文件。`packing.include`、`packing.exclude` 与固定时间戳仍然生效。
+
+项目产物位于实际 `modRoot`。变更计划写入 `.rwmod/plans`，事务快照写入 `.rwmod/history`，仿真会话、日志、录制和场景记录写入 `.rwmod/simulator`，发布包写入 `.release`。这些目录均不会进入模组归档。即使 `rwmod.config.json` 位于 `modRoot` 外层，也不会在配置目录旁创建项目产物。
+
+`rwmod project clean-artifacts --project <path> --dry-run` 可预览受管产物，去掉 `--dry-run` 后只清理计划、仿真记录/会话和测试包。`--kind plans|simulator|testPackages` 可重复或逗号分隔。命令始终保留 `.rwmod/history`、正式 `.release/zip|rwmod`、源码和素材，存在活动仿真会话时不会清理任何仿真产物。
+
+## 从源码开发
+
+下面的命令从仓库根目录执行。按需初始化知识、视觉和配方子模块，再用 `install` 准备开发环境。增减模块后可再次运行同一条命令。
+
+```powershell
+git submodule update --init knowledge
+git submodule update --init extensions/rwmod-visual
+git -C knowledge submodule update --init extensions/rwmod-pattern-library
+node .\rwmod.mjs install
+node .\rwmod.mjs --help
+```
+
+源码检出的 `install` 通过 Corepack 或本机 pnpm 按锁文件准备依赖，在构建输入变化时更新 CLI。项目使用 pnpm 11.9.0。部署包自带 `runtime/`，使用者可直接从上面的示例开始。
+
+## 维护者构建发行包
+
+1. 在干净的工作区核对本体、知识库和模式库的提交。先生成知识库与模式库发布产物。模拟器、视觉扩展与 CodeGraph-RWMod 的正式标签、提交及产物角色由 [extensions.lock.json](release/extensions.lock.json) 固定。
+2. 单独构建 Core 和 Agent 时可设置 `RWMOD_RELEASE_VARIANTS=core`，无需下载独立扩展。构建完整套件时，使用 `node scripts/download-extension-releases.mjs` 获取锁定的正式包，核对 Git 标签实际指向、发布状态和清单。标签或资产未就绪时构建会失败。扩展源码的最新提交不会自动替换聚合包里的旧版本。
+3. 运行 `corepack pnpm run release`。本地流程执行类型检查、测试、构建、技能校验和解包烟雾测试。CI 可复用同一次提交已经通过的验证。仅本地验收可用 `RWMOD_ALLOW_DIRTY_RELEASE=1`，禁止上传带 `dirty: true` 的正式包。
+4. 核对 `artifacts/` 下的归档、八个 `.skill` 文件、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。仅在构建时存在原生二进制（默认 `target/release` 或 `RWMOD_RUST_BIN` 指定）才会额外封装 Rust CLI。发布前核对实际平台和程序版本。
+
+正式聚合会核验扩展版本、提交、能力、产物角色、字节数及 SHA-256。三项扩展的公开正式包尚未全部就绪时，CI 仅执行可独立完成的检查。每个部署 ZIP 都包含 `PACKAGE-README.md` 和包内文件清单。第三方库、知识数据和游戏资产的授权范围请分别查阅各模块的 `LICENSE`、`NOTICE` 与相关许可文件。
+
+## 条件同步钩子
+
+例如多个单位的展示文字随价格分档变化，可以在 `.rwmod/hooks/` 编写规则，使用 `rwmod hooks install` 登记本机授权。启用 `plan` 后，普通编辑和视觉草稿都会根据用户修改后的有效值计算联动差异，合并到同一份 ChangePlan。用 `hooks sync --preview-only` 只看差异，`hooks check` 只检查声明式规则。
+
+请为 CLI 和 MCP 指定同一个模组外登记目录 `RWMOD_HOOKS_HOME`。外部脚本需要显式信任，运行时拥有当前用户权限。启用规则的项目使用 Node.js 入口，Rust 原生端会拒绝跳过钩子的计划。详见[安装、授权和规则示例](skills/rwmod-author/references/hooks.md)。
+
+## 直接编辑
+
+准备好工具包和项目配置 `rwmod.config.json` 后，用户只需用自然语言告诉 Agent 要修改什么。明确的编辑请求即授权 Agent 在同一任务内生成并应用对应计划，不需要在计划生成后再次回复“确认”。
+
+Agent 通过扫描、预检、计划保存、事务写入和复扫完成编辑。项目设置为 `permissions.write=false` 时，Agent 首次开启持久写入应在同一计划中包含 `enableWritePermission` 和实际编辑，并用该计划的精确哈希授权。白名单项目的 MCP 同样公开 `change_plan` 和 `change_apply`，首次应用在 `authorizedPlanHash` 提供实际计划哈希。只读请求或明确的“只看计划”不会开启写权限或应用计划。
+
+### 底层 CLI
+
+下列命令供 Agent 执行、开发和排错使用。源码检出先执行一次 `node .\rwmod.mjs install`。写入前请准备与目标项目匹配的 `operations.json`，首次持久授权按上一节加入 `enableWritePermission`。
+
+```powershell
+$project = ".\my-mod"
+
+node .\rwmod.mjs --help
+node .\rwmod.mjs change apply --help
+node .\rwmod.mjs sim --help
+node .\rwmod.mjs project init --project $project --id my-mod --json
+node .\rwmod.mjs project summary --project $project --json
+node .\rwmod.mjs project diagnose --project $project --json
+node .\rwmod.mjs search --query "maxHp" --json
+$plan = ".rwmod/plans/manual.plan.json"
+$summary = node .\rwmod.mjs change plan --project $project --operations ".\operations.json" --intent "调整单位属性" --output $plan --json
+if ($LASTEXITCODE -ne 0) { throw "计划生成失败" }
+node .\rwmod.mjs change inspect --project $project --plan $plan --json
+if ($LASTEXITCODE -ne 0) { throw "计划检查失败" }
+$grant = @()
+if (!(Get-Content -LiteralPath "$project\rwmod.config.json" -Raw | ConvertFrom-Json).permissions.write) {
+  $grant = @("--authorize-write", ($summary | ConvertFrom-Json).data.planHash)
+}
+node .\rwmod.mjs change apply --project $project --plan $plan @grant --json
+node .\rwmod.mjs history list --project $project --json
+```
+
+`project summary` 可只读扫描未配置目录，子目录自动定位已有配置。`change plan` 返回计划路径、哈希、变化文件数量和诊断摘要。`change inspect --path <文件>` 分页读取差异段，`--view effective-summary` 区分有效值变化、原文变化、来源迁移和覆盖链变化，`--details` 读取完整预检。MCP 可在 `change_apply` 用 `planPath` 引用 `.rwmod/plans/` 下的计划。`change apply` 失败返回非零与事务结果，使用 `history recover` 核验并恢复中断事务。操作文件相对调用目录，计划文件与模组源码路径相对 `modRoot`。
+
+仿真 MCP 默认提供 `sim_units`、`sim_unit_actions` 以及与安全调试命令对应的工具。`sim_start.aiDifficulty` 默认是 `impossible`。默认禁用 `sim_unsafe_invoke` 和 `sim_start.unsafeDev`。只有本机操作者显式以 `rwmod-sim-mcp --allow-unsafe-dev --project <path>` 启动服务时才开放该能力。它等同本机 JVM 任意代码执行。
+
+手工调用底层 CLI 时，`operations.json` 的结构见 [ChangePlan 操作契约](skills/rwmod-author/references/change-operations.md)。单项目 MCP 直接以 `node .\rwmod.mjs mcp stdio --config ".\my-mod\rwmod.config.json"` 启动。只有需要同时白名单多个项目时，才从[示例配置](examples/rwmod.mcp.json)建立 `rwmod.mcp.json`。
+
+MCP 默认启动白名单项目的只读文件 watcher，去抖后刷新进程内 `ProjectIndex`。多项目 `rwmod.mcp.json` 可设置 `watcher.enabled=false`，也可通过 `watch_project` 工具按项目启停和查看事件、刷新次数及错误。watcher 不写模组，也不直接修改 CodeGraph 数据库。
+
+多项目依赖可用 `rwmod project external-refs --workspace <rwmod.mcp.json>` 或 MCP 的 `find_external_references` 只读解析。工具保留 `CORE`/`SHARED` 命名空间，只有跨项目唯一匹配才标记 `resolved`。多候选为 `ambiguous`，缺失为 `unresolved`，不会自动修改外部项目。
+
+### 建筑实体与建筑框错位
+
+`project diagnose` 报告 `RWMOD_BUILDING_FOOTPRINT_OFFSET_MISMATCH` 时，先检查诊断详情中的 `actual`、`defaulted`、`expected` 和 `footprint`。引擎在未声明 `buildingToFootprintOffsetX/Y` 时默认使用 `10`，因此省略属性不等于偏移为零。可在 ChangePlan 中使用以下操作。
+
+```json
+[
+  {
+    "kind": "alignBuildingFootprint",
+    "path": "units/building.ini"
+  }
+]
+```
+
+操作从单位的有效 `footprint:left,top,right,bottom` 自动计算 `X=(left+right+1)*10`、`Y=(top+bottom+1)*10`，只写入需要改变的偏移。应用后重新运行 `project diagnose`。安装仿真扩展时，再同步模组并在相同缩放下确认建筑实体中心与绿色建筑框中心一致。
+
+检出子模块后，`search`、`get` 和省略 `knowledgeDatabase` 的 MCP 配置默认使用 `rustedwarfare-rwmod`。`kb check` 会核验超级整合代码表与默认查询缓存。显式路径和环境变量可用于隔离评测或本地覆盖。
+
+只读查询不会修改模组或规范表，首次查询可能创建被忽略的 `knowledge/rwmod.db`。`kb build`、打包、计划输出、历史恢复和 Skill 安装是显式写入操作。数据格式和校验方式见[知识库说明](https://github.com/RWMod-Toolkit/rwmod-knowledge-base#readme)。
+
+## 许可与致谢
+
+工具包采用 [AGPL-3.0-only](LICENSE)。本次重新设计的 40 份教学示例由 shark 编写。感谢《铁锈ini快速入门》的制作者一次性坦克、贡献者 hxyy 与 n9坦克，以及其他原教程和案例作者。分工与署名范围见[许可声明与致谢](NOTICE)。

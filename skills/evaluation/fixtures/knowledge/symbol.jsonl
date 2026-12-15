@@ -1,0 +1,2 @@
+{"specId":"rwmod:1.15:property:core.name","buildHash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","claim":"当前合成构建读取单位名称","path":"src/game/CustomUnitMetadata.java","symbol":"CustomUnitMetadata.name","startByte":10,"endByte":30,"confidence":0.9}
+{"specId":"rwmod:1.15:property:core.maxHp","buildHash":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","claim":"过期合成构建读取单位生命值","path":"src/game/CustomUnitMetadata.java","symbol":"CustomUnitMetadata.maxHp","startByte":31,"endByte":48,"confidence":0.7}

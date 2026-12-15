@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<evaluation>
+  <qa_pair>
+    <question>在白名单基础项目中先确认目标版本，再找出继承模板且覆盖生命值的单位文件。解析继承后的 core.maxHp，最终值是多少？只回答整数。</question>
+    <answer>220</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单基础项目中定位名为 Caller 的 Unit，再按它所在文件查询 Unit 引用找到实际目标。目标单位名是什么？只回答名称。</question>
+    <answer>TargetUnit</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单基础项目中定位 main Turret，沿其实体引用找到对应 Projectile，再读取该 Projectile 的 directDamage。只回答数值。</question>
+    <answer>20</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单基础项目中找出同时具有 memoryRead 和 memoryWrite 入边的 Memory 符号。只回答其名称。</question>
+    <answer>ammo</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单基础项目中定位 TargetUnit 使用的 SVG 素材，并与素材清单核对存在性。按项目相对路径原样回答。</question>
+    <answer>art/unit.svg</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单审计项目中读取继承环诊断。该环涉及多少个不同配置文件？只回答整数。</question>
+    <answer>2</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单审计项目中先确认重复键与整数类型诊断，再解析 broken.ini 的继承后 core.maxHp。最终生效的原始字符串是什么？</question>
+    <answer>not-an-integer</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在白名单审计项目中找到素材路径大小写不匹配诊断，并用素材清单核对磁盘条目的真实大小写。按项目相对路径原样回答。</question>
+    <answer>Art/Unit.svg</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>在规范知识中用中文“单位生命值”检索，随后读取匹配事实确认原始标识。只回答原始键名。</question>
+    <answer>maxHp</answer>
+  </qa_pair>
+  <qa_pair>
+    <question>先列出再分发边界为 localOnly 的知识来源，再找到 core.name 事实并比对其全部来源。唯一的 localOnly 来源确实贡献了证据；只回答该来源标题。</question>
+    <answer>最小合成运行行为</answer>
+  </qa_pair>
+</evaluation>

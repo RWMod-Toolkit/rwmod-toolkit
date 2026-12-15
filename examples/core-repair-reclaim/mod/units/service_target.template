@@ -1,0 +1,16 @@
+[core]
+dont_load:true
+mass:60
+maxHp:100
+price:0
+radius:8
+tags:service_target
+
+[graphics]
+image:SHARED:blank.png
+
+[movement]
+movementType:NONE
+
+[attack]
+canAttack:false

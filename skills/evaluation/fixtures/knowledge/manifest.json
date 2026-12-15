@@ -1,0 +1,35 @@
+{
+  "sources": [
+    {
+      "sourceId": "fixture-semantic",
+      "kind": "codeTableText",
+      "title": "最小合成语义",
+      "path": "./semantic.txt",
+      "license": "Apache-2.0",
+      "redistribution": "allowed",
+      "gameVersions": [{ "version": "1.15", "channel": "stable" }],
+      "trust": "semantic"
+    },
+    {
+      "sourceId": "fixture-symbol",
+      "kind": "codegraphSymbol",
+      "title": "最小合成符号定位",
+      "path": "./symbol.jsonl",
+      "license": "Apache-2.0",
+      "redistribution": "allowed",
+      "gameVersions": [{ "version": "1.15", "channel": "stable" }],
+      "trust": "symbol"
+    },
+    {
+      "sourceId": "fixture-runtime",
+      "kind": "localReverse",
+      "title": "最小合成运行行为",
+      "path": "./runtime.jsonl",
+      "license": "private",
+      "redistribution": "localOnly",
+      "gameVersions": [{ "version": "1.15", "channel": "stable" }],
+      "trust": "runtime"
+    }
+  ],
+  "reviews": []
+}

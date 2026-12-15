@@ -1,0 +1,181 @@
+# 输入状态用运算编号表示：0 编辑左值，1 到 4 编辑右值。
+# 输入面板使用标志 6，选择运算时同时切换数字面板和输入目标。
+[core]
+defineUnitMemory: number lhs, number rhs, number op, number slot
+
+[hiddenAction_initPad]
+autoTriggerOnEvent: created
+setUnitMemory: slot=0
+alsoTriggerAction: clearEntry
+
+[template_button]
+buildSpeed: 0
+canPlayerCancel: false
+allowMultipleInQueue: false
+alwaysSinglePress: true
+
+[action_clearEntry]
+@copyFromSection: template_button
+pos: 0
+text: 清除输入
+setUnitMemory: lhs=0, rhs=0, op=0
+addResources: unsetFlag=6
+
+[action_display]
+displayType: infoOnly
+pos: 1
+text: 左 %{memory.lhs}  右 %{memory.rhs}  存储 %{memory.slot}
+isActive: false
+addResources: credits=0
+
+[action_digits]
+@copyFromSection: template_button
+pos: 2
+text: 数字面板
+addResources: unsetFlag=6
+
+[action_symbols]
+@copyFromSection: template_button
+pos: 3
+text: 运算面板
+addResources: setFlag=6
+
+[template_digit]
+@copyFromSection: template_button
+text: ${digit}
+pos: ${digit+10}
+isVisible: if not self.hasFlag(id=6)
+# 两个输入共用十个按钮，只更新当前操作数。
+setUnitMemory: lhs=select(memory.op==0,memory.lhs*10+${digit},memory.lhs), rhs=select(memory.op==0,memory.rhs,memory.rhs*10+${digit})
+
+[action_key0]
+@copyFromSection: template_digit
+@define digit: 0
+
+[action_key1]
+@copyFromSection: template_digit
+@define digit: 1
+
+[action_key2]
+@copyFromSection: template_digit
+@define digit: 2
+
+[action_key3]
+@copyFromSection: template_digit
+@define digit: 3
+
+[action_key4]
+@copyFromSection: template_digit
+@define digit: 4
+
+[action_key5]
+@copyFromSection: template_digit
+@define digit: 5
+
+[action_key6]
+@copyFromSection: template_digit
+@define digit: 6
+
+[action_key7]
+@copyFromSection: template_digit
+@define digit: 7
+
+[action_key8]
+@copyFromSection: template_digit
+@define digit: 8
+
+[action_key9]
+@copyFromSection: template_digit
+@define digit: 9
+
+[action_back]
+@copyFromSection: template_button
+pos: 20
+text: 删除末位
+setUnitMemory: lhs=select(memory.op==0,int(memory.lhs/10),memory.lhs), rhs=select(memory.op==0,memory.rhs,int(memory.rhs/10))
+
+[template_sign]
+@copyFromSection: template_button
+isVisible: if self.hasFlag(id=6)
+setUnitMemory: op=${sign}
+addResources: unsetFlag=6
+
+[template_finish]
+@copyFromSection: template_button
+pos: 30
+isVisible: if memory.op==${sign}
+requireConditional: if memory.op==${sign}
+setUnitMemory: lhs=memory.lhs ${symbol} memory.rhs, rhs=0, op=0
+text: 计算 %{memory.lhs} ${symbol} %{memory.rhs}
+
+[action_pickPlus]
+@copyFromSection: template_sign
+@define sign: 1
+text: +
+pos: 21
+
+[action_finishPlus]
+@copyFromSection: template_finish
+@define sign: 1
+@define symbol: +
+
+[action_pickMinus]
+@copyFromSection: template_sign
+@define sign: 2
+text: -
+pos: 22
+
+[action_finishMinus]
+@copyFromSection: template_finish
+@define sign: 2
+@define symbol: -
+
+[action_pickTimes]
+@copyFromSection: template_sign
+@define sign: 3
+text: *
+pos: 23
+
+[action_finishTimes]
+@copyFromSection: template_finish
+@define sign: 3
+@define symbol: *
+
+[action_pickDivide]
+@copyFromSection: template_sign
+@define sign: 4
+text: /
+pos: 24
+
+[action_finishDivide]
+@copyFromSection: template_finish
+@define sign: 4
+@define symbol: /
+
+isActive: if memory.rhs != 0
+requireConditional: if memory.op==4 and memory.rhs != 0
+
+# 存储键始终针对当前正在编辑的一侧。清除输入不会丢掉存储值。
+[action_store]
+@copyFromSection: template_button
+text: 存入
+pos: 40
+setUnitMemory: slot=select(memory.op==0,memory.lhs,memory.rhs)
+
+[action_subtractSlot]
+@copyFromSection: template_button
+text: 存储值减去当前值
+pos: 41
+setUnitMemory: slot=memory.slot-select(memory.op==0,memory.lhs,memory.rhs)
+
+[action_recall]
+@copyFromSection: template_button
+text: 读出
+pos: 42
+setUnitMemory: lhs=select(memory.op==0,memory.slot,memory.lhs), rhs=select(memory.op==0,memory.rhs,memory.slot)
+
+[action_clearSlot]
+@copyFromSection: template_button
+text: 清除存储
+pos: 43
+setUnitMemory: slot=0

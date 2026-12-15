@@ -1,0 +1,17 @@
+# 新版示例编写：shark
+# 双座渡船按实载放行
+# 每名旅客占一个运输位。用引擎计数处理卸载与对象消失。
+[core]
+tags: marshFerry
+maxTransportingUnits: 2
+transportUnitsRequireTag: marshGuest
+transportUnitsRequireMovementType: LAND
+transportUnitsAddUnloadOption: false
+
+[action_landOne]
+text: 送一人上岸
+isActive: if self.transportingCount > 0
+requireConditional: if self.transportingCount > 0
+buildSpeed: 0.2s
+forceUnloadTransportNow: true
+forceUnloadTransportNow_onlyOnSlot: 0

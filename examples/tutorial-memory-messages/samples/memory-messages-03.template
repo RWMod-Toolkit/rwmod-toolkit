@@ -1,0 +1,11 @@
+[core]
+defineUnitMemory: number homeSide, bool sideKnown
+
+[hiddenAction_rememberOwner]
+autoTriggerOnEvent: created
+setUnitMemory: homeSide=self.teamId, sideKnown=true
+
+[hiddenAction_restoreOwner]
+autoTriggerOnEvent: teamChanged
+requireConditional: if memory.sideKnown and self.teamId != memory.homeSide
+switchToTeam: memory.homeSide
