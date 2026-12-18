@@ -377,6 +377,26 @@ export const SimulatorUnitPayloadSchema = z
   .object({ unitId: z.string().regex(/^\d+$/u) })
   .strict();
 
+const pageOffset = z.number().int().min(0).max(2_147_483_647).optional();
+export const SimulatorActionsPayloadSchema = SimulatorUnitPayloadSchema.extend({
+  offset: pageOffset,
+  limit: z.number().int().min(1).max(10_000).optional(),
+});
+
+const coordinate = z.number().int().min(0).max(65535);
+export const SimulatorGuiPayloadSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("screenshot") }).strict(),
+  z.object({ action: z.literal("click"), x: coordinate, y: coordinate }).strict(),
+  z.object({ action: z.literal("scroll"), x: coordinate, y: coordinate,
+    steps: z.number().int().min(-30).max(30).refine(n => n !== 0) }).strict(),
+]);
+
+const frameSize = { width: z.number().int().positive(), height: z.number().int().positive() };
+export const SimulatorGuiResultSchema = z.union([
+  z.object({ ...frameSize, action: z.literal("screenshot"), png: z.string().max(8 * 1024 * 1024).startsWith("iVBORw0KGgo") }).strict(),
+  z.object({ ...frameSize, action: z.enum(["click", "scroll"]) }).strict(),
+]);
+
 export const SimulatorUnitsPayloadSchema = z
   .object({
     unitIds: z.array(z.string().regex(/^\d+$/u)).max(1_000).optional(),
@@ -388,6 +408,7 @@ export const SimulatorUnitsPayloadSchema = z
     alive: z.boolean().optional(),
     selected: z.boolean().optional(),
     custom: z.boolean().optional(),
+    offset: pageOffset,
     limit: z.number().int().min(1).max(10_000).default(100),
   })
   .strict();
@@ -724,6 +745,7 @@ const SimulatorActionPriceSchema = z.object({
 }).strict();
 
 export const SimulatorUnitsResultSchema = z.object({
+  offset: pageOffset,
   total: z.number().int().nonnegative(),
   limit: z.number().int().min(1).max(10_000),
   truncated: z.boolean(),
@@ -731,6 +753,10 @@ export const SimulatorUnitsResultSchema = z.object({
 }).strict();
 
 export const SimulatorUnitActionsResultSchema = z.object({
+  offset: pageOffset,
+  total: z.number().int().nonnegative().optional(),
+  limit: z.number().int().min(1).max(10_000).optional(),
+  truncated: z.boolean().optional(),
   unitId: SimulatorUnitIdSchema,
   recordId: SimulatorRecordIdSchema,
   actions: z.array(z.object({

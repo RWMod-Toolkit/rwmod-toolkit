@@ -15,6 +15,8 @@ description: 使用 rwmod-simulator 原版 1.15 扩展验证 RWMod/Luke 语单�
 4. `sim start/gui/run --map` 接受原版地图、已登记模组内相对 TMX 或 `MOD|模组ID/路径`。用 `--no-nukes true|false`、`--ai-difficulty` 和 `--seed` 设置房间；场景设置优先于项目默认值，显式 CLI 参数优先于场景。通过会话登记与 `sim status --session` 核对实际生效值。
 5. 额外依赖用 `sim source-link` 登记。不要手工改本机来源 JSON。
 
+GUI 优先用单位与动作 ID，列表按 offset、limit 翻页。用 `sim_screenshot`、`sim_click`、`sim_scroll`，按截图像素定位，复核后再操作。不用系统鼠标。见[后台控制](references/cli.md#在后台查看和操作-gui)。
+
 ## 验证闭环
 
 - 静态阶段：`project diagnose` 必须没有新增 error；知识库禁止写入的属性不能进入计划。涉及外观、动画或 Effect 时，用 `rwmod-visual` 看画面。需要核对尺寸时可用 `project asset-visual` 记录整图像素、单帧、20 像素地块和缩放键；仿真只验证时序/状态，不替代视觉尺寸计算。

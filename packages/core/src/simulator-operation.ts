@@ -28,6 +28,9 @@ import {
   SimulatorUnsafePayloadSchema,
   SimulatorUnsafeResultSchema,
   SimulatorUnitActionsResultSchema,
+  SimulatorActionsPayloadSchema,
+  SimulatorGuiPayloadSchema,
+  SimulatorGuiResultSchema,
   SimulatorUnitDetailsSchema,
   SimulatorUnitPayloadSchema,
   SimulatorUnitRuntimePayloadSchema,
@@ -82,7 +85,8 @@ export interface SimulatorOperationMap {
   readonly query: { readonly input: SimulatorQueryPayload; readonly result: SimulatorQueryResult };
   readonly unit: { readonly input: SimulatorUnitPayload; readonly result: SimulatorUnitDetails };
   readonly units: { readonly input: SimulatorUnitsPayload; readonly result: SimulatorUnitsResult };
-  readonly unit_actions: { readonly input: SimulatorUnitPayload; readonly result: SimulatorUnitActionsResult };
+  readonly unit_actions: { readonly input: ReturnType<typeof SimulatorActionsPayloadSchema.parse>; readonly result: SimulatorUnitActionsResult };
+  readonly gui: { readonly input: ReturnType<typeof SimulatorGuiPayloadSchema.parse>; readonly result: ReturnType<typeof SimulatorGuiResultSchema.parse> };
   readonly unit_runtime: { readonly input: SimulatorUnitRuntimePayload; readonly result: SimulatorUnitRuntimeResult };
   readonly projectiles: { readonly input: SimulatorProjectilesPayload; readonly result: SimulatorProjectilesResult };
   readonly effects: { readonly input: SimulatorEffectsPayload; readonly result: SimulatorEffectsResult };
@@ -152,7 +156,8 @@ const OPERATION_CODECS: Readonly<Record<SimulatorOperation, OperationCodec>> = {
   query: { input: SimulatorQueryPayloadSchema, result: SimulatorQueryResultSchema },
   unit: { input: SimulatorUnitPayloadSchema, result: SimulatorUnitDetailsSchema },
   units: { input: SimulatorUnitsPayloadSchema, result: SimulatorUnitsResultSchema },
-  unit_actions: { input: SimulatorUnitPayloadSchema, result: SimulatorUnitActionsResultSchema },
+  unit_actions: { input: SimulatorActionsPayloadSchema, result: SimulatorUnitActionsResultSchema },
+  gui: { input: SimulatorGuiPayloadSchema, result: SimulatorGuiResultSchema },
   unit_runtime: { input: SimulatorUnitRuntimePayloadSchema, result: SimulatorUnitRuntimeResultSchema },
   projectiles: { input: SimulatorProjectilesPayloadSchema, result: SimulatorProjectilesResultSchema },
   effects: { input: SimulatorEffectsPayloadSchema, result: SimulatorEffectsResultSchema },
@@ -192,7 +197,18 @@ export function openSimulatorSession(registration: SimulatorSessionRegistration)
         options.signal,
         options.onSent,
       );
-      return codec.result.parse(result) as SimulatorOperationResult<O>;
+      const parsed = codec.result.parse(result) as SimulatorOperationResult<O>;
+      const offset = "offset" in input ? input.offset : undefined;
+      if ((operation === "units" && offset !== undefined) ||
+          (operation === "unit_actions" && (offset !== undefined || "limit" in input && input.limit !== undefined))) {
+        if (!("offset" in parsed) || parsed.offset !== (offset ?? 0)) {
+          throw new Error("模拟器未返回请求的分页，请更新运行中的模拟器");
+        }
+      }
+      if (operation === "gui" && (!("action" in input) || !("action" in parsed) || input.action !== parsed.action)) {
+        throw new Error("模拟器窗口操作与响应不匹配");
+      }
+      return parsed;
     },
   };
 }

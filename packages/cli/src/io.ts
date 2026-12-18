@@ -15,10 +15,14 @@ export async function readJson(path: string): Promise<unknown> {
 
 export async function writeCanonicalJson(path: string, value: unknown): Promise<void> {
   const json = JSON.parse(JSON.stringify(value)) as JsonValue;
+  await writeArtifact(path, `${canonicalJson(json)}\n`);
+}
+
+export async function writeArtifact(path: string, content: string | Uint8Array): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${randomUUID()}`;
   try {
-    await writeFile(temporary, `${canonicalJson(json)}\n`, "utf8");
+    await writeFile(temporary, content, { flag: "wx" });
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
 }

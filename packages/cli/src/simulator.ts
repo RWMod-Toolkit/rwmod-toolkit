@@ -1,6 +1,6 @@
 export { cleanupSimulatorRuns } from "./simulator-runs.js";
 import { mapWithConcurrency, cleanupSimulatorRuns, publishRun, pinRun, scenarioState, writeJsonFile, importLocalSimulatorScenario, latestScenarioRuns, scenarioId } from "./simulator-runs.js";
-import { readJson, resolveProjectArtifact } from "./io.js";
+import { readJson, resolveProjectArtifact, writeArtifact } from "./io.js";
 import { compareRuns, readRun } from "./simulator-evidence.js";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -66,6 +66,8 @@ import {
   SimulatorUnitRuntimePayloadSchema,
   SimulatorUnitPayloadSchema,
   SimulatorUnitsPayloadSchema,
+  SimulatorActionsPayloadSchema,
+  SimulatorGuiPayloadSchema,
   ChangePlanSchema,
   SIMULATOR_RUN_RECORD_VERSION,
   SimulatorScenarioRunRecordSchema,
@@ -528,10 +530,27 @@ export async function runSimulatorCommand(
     });
   }
 
+  if (subcommand === "screenshot" || subcommand === "click" || subcommand === "scroll") {
+    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms"]);
+    const [x, y, steps] = requirePositionals(arguments_, subcommand === "screenshot" ? 0 : subcommand === "click" ? 2 : 3,
+      "sim screenshot 无位置参数，click 需要 x y，scroll 需要 x y 步数");
+    const payload = SimulatorGuiPayloadSchema.parse(subcommand === "screenshot" ? { action: subcommand } : {
+      action: subcommand, x: Number(x), y: Number(y), ...(steps === undefined ? {} : { steps: Number(steps) }),
+    });
+    const result = await openSimulatorSession(await targetSimulatorSession(arguments_)).execute("gui", payload, {
+      timeoutMs: integerOption(arguments_, "timeout-ms", 8_000, { min: 100, max: 60_000 }),
+    });
+    if (result.action !== "screenshot") return result;
+    const { root } = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
+    const path = await resolveWritableInsideRoot(root, ".rwmod/simulator/screenshots/" + randomUUID() + ".png");
+    await writeArtifact(path, Buffer.from(result.png, "base64"));
+    return { action: result.action, width: result.width, height: result.height, path };
+  }
+
   if (subcommand === "units") {
     assertNoUnknownOptions(arguments_, [
       "project", "session", "id", "record-id", "name", "type", "tag", "team",
-      "alive", "selected", "custom", "limit", "timeout-ms",
+      "alive", "selected", "custom", "offset", "limit", "timeout-ms",
     ]);
     requirePositionals(arguments_, 0, "sim units 不接受位置参数");
     const unitIds = optionValues(arguments_, "id");
@@ -544,6 +563,7 @@ export async function runSimulatorCommand(
     const selected = optionalBooleanOption(arguments_, "selected");
     const custom = optionalBooleanOption(arguments_, "custom");
     const payload = SimulatorUnitsPayloadSchema.parse({
+      ...(option(arguments_, "offset") === undefined ? {} : { offset: integerOption(arguments_, "offset", 0, { min: 0, max: 2_147_483_647 }) }),
       ...(unitIds.length === 0 ? {} : { unitIds }),
       ...(recordIds.length === 0 ? {} : { recordIds }),
       ...(names.length === 0 ? {} : { names }),
@@ -561,9 +581,13 @@ export async function runSimulatorCommand(
   }
 
   if (subcommand === "unit-actions") {
-    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms"]);
+    assertNoUnknownOptions(arguments_, ["project", "session", "offset", "limit", "timeout-ms"]);
     const [unitId] = requirePositionals(arguments_, 1, "sim unit-actions 必须提供一个单位 ID");
-    const payload = SimulatorUnitPayloadSchema.parse({ unitId });
+    const payload = SimulatorActionsPayloadSchema.parse({
+      unitId,
+      ...(option(arguments_, "offset") === undefined ? {} : { offset: integerOption(arguments_, "offset", 0, { min: 0, max: 2_147_483_647 }) }),
+      ...(option(arguments_, "limit") === undefined ? {} : { limit: integerOption(arguments_, "limit", 100, { min: 1, max: 10_000 }) }),
+    });
     return openSimulatorSession(await targetSimulatorSession(arguments_)).execute("unit_actions", payload, {
       timeoutMs: integerOption(arguments_, "timeout-ms", 5_000, { min: 100, max: 60_000 }),
     });
@@ -1410,5 +1434,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、state、query、spawn、unit、units、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

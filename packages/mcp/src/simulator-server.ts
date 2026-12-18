@@ -47,6 +47,7 @@ import {
   SimulatorUnitRuntimePayloadSchema,
   SimulatorUnitPayloadSchema,
   SimulatorUnitsPayloadSchema,
+  SimulatorActionsPayloadSchema,
   type JsonValue,
 } from "@rwmod/schema";
 import { McpServer, type CallToolResult, type JSONObject } from "@modelcontextprotocol/server";
@@ -585,6 +586,39 @@ export function createSimulatorMcpServer(
     return sessionRequest(runtime, sessionId, "unit", payload, timeoutMs);
   }, request.mcpReq.signal));
 
+  server.registerTool("sim_screenshot", {
+    title: "读取模拟器画面",
+    description: "读取 GUI 会话的下一帧 PNG，包含游戏界面，不截取其他窗口。返回图像及原始像素宽高。",
+    inputSchema: z.object({ sessionId: SessionIdSchema, timeoutMs: TimeoutSchema }).strict(),
+    outputSchema: JsonOutputSchema,
+    annotations: ReadOnlyAnnotations,
+  }, async ({ sessionId, timeoutMs }, request) => {
+    try {
+      request.mcpReq.signal.throwIfAborted();
+      const frame = await sessionRequest(runtime, sessionId, "gui", { action: "screenshot" }, timeoutMs);
+      if (frame.action !== "screenshot") throw new Error("未获得模拟器画面");
+      const output = success({ width: frame.width, height: frame.height });
+      return { ...output, content: [...output.content, { type: "image" as const, mimeType: "image/png", data: frame.png }] };
+    } catch (error) { return failure(error); }
+  });
+
+  const position = { sessionId: SessionIdSchema, x: z.number().int().min(0).max(65535),
+    y: z.number().int().min(0).max(65535), timeoutMs: TimeoutSchema };
+  server.registerTool("sim_click", {
+    title: "点击模拟器界面",
+    description: "仅向游戏窗口发送左键按下和释放。坐标取自 sim_screenshot，左上角为原点。",
+    inputSchema: z.object(position).strict(), outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, async ({ sessionId, x, y, timeoutMs }, request) => execute(() =>
+    sessionRequest(runtime, sessionId, "gui", { action: "click", x, y }, timeoutMs), request.mcpReq.signal));
+
+  server.registerTool("sim_scroll", {
+    title: "滚动模拟器界面",
+    description: "在截图坐标处发送游戏内滚轮，正数向上、负数向下。地图区域可能触发缩放。",
+    inputSchema: z.object({ ...position, steps: z.number().int().min(-30).max(30).refine(n => n !== 0) }).strict(),
+    outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, async ({ sessionId, x, y, steps, timeoutMs }, request) => execute(() =>
+    sessionRequest(runtime, sessionId, "gui", { action: "scroll", x, y, steps }, timeoutMs), request.mcpReq.signal));
+
   server.registerTool("sim_units", {
     title: "枚举仿真单位",
     description: "按对象 ID、显示名称、内部类型、标签、队伍、存活、选择和自定义单位条件组合枚举单位。类别间为 AND，同类值为 OR，多标签要求全部命中。",
@@ -599,12 +633,13 @@ export function createSimulatorMcpServer(
       alive: z.boolean().optional(),
       selected: z.boolean().optional(),
       custom: z.boolean().optional(),
+      offset: z.number().int().min(0).max(2_147_483_647).optional(),
       limit: z.number().int().min(1).max(10_000).default(100),
       timeoutMs: TimeoutSchema,
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: ReadOnlyAnnotations,
-  }, async ({ sessionId, unitIds, recordIds, names, types, tags, teamIds, alive, selected, custom, limit, timeoutMs }, request) =>
+  }, async ({ sessionId, unitIds, recordIds, names, types, tags, teamIds, alive, selected, custom, offset, limit, timeoutMs }, request) =>
     execute(async () => {
       const payload = SimulatorUnitsPayloadSchema.parse({
         ...(unitIds === undefined ? {} : { unitIds }),
@@ -615,6 +650,7 @@ export function createSimulatorMcpServer(
         ...(teamIds === undefined ? {} : { teamIds }),
         ...(alive === undefined ? {} : { alive }),
         ...(selected === undefined ? {} : { selected }),
+        ...(offset === undefined ? {} : { offset }),
         ...(custom === undefined ? {} : { custom }),
         limit,
       });
@@ -627,12 +663,14 @@ export function createSimulatorMcpServer(
     inputSchema: z.object({
       sessionId: SessionIdSchema,
       unitId: UnitIdSchema,
+      offset: z.number().int().min(0).max(2_147_483_647).optional(),
+      limit: z.number().int().min(1).max(10_000).optional(),
       timeoutMs: TimeoutSchema,
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: ReadOnlyAnnotations,
-  }, async ({ sessionId, unitId, timeoutMs }, request) => execute(async () => {
-    const payload = SimulatorUnitPayloadSchema.parse({ unitId });
+  }, async ({ sessionId, unitId, offset, limit, timeoutMs }, request) => execute(async () => {
+    const payload = SimulatorActionsPayloadSchema.parse({ unitId, ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) });
     return sessionRequest(runtime, sessionId, "unit_actions", payload, timeoutMs);
   }, request.mcpReq.signal));
 

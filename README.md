@@ -111,6 +111,8 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 `summary`、`effective` 和 `references` 共用一份项目快照。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
 
+批量命令也可用 `--requests -` 直接接收标准输入中的 UTF-8 JSON 数组，最多 1 MiB。只查有效值的 CLI 批次会跳过全局诊断并保留项目哈希。
+
 ## 用模拟器验证行为
 
 模拟器基于 [yomi2539/RWX](https://github.com/yomi2539/RWX) 的还原工作。Windows x64 桌面便携包已构建，带有运行所需的 JRE 与原生库，接入时无需下载引擎源码。模拟器仓库提供引擎和接入层源码。运行资源与依赖详见[模拟器构建说明](https://github.com/RWMod-Toolkit/rwmod-simulator#从源码构建)。使用已含模拟器的 Pro 或 Ultimate 时可直接登记内置目录。单独安装时，将 `$simulatorHome` 改成直接包含 `rwmod-simulator.exe` 的目录。下例在工作目录内保存本机映射，请勿将它提交到模组仓库。
@@ -137,6 +139,12 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 离线查询可使用 `rwmod project unit-actions --project <config> --path <unit.ini> --json`。它展开 `copyFrom` 与目录级 `all-units.template`，读取 `action_`、`hiddenAction_` 和 `canBuild_` 的标题、描述、价格原文、生产目标、可见/锁定条件及属性来源证据。结果明确标记 `static:true`，不对 LogicBoolean、资源或科技锁定作运行时猜测。
 
 查看近期结果可用 `rwmod sim run-list --history --offset 0 --limit 10 --project <项目>`。本地汇总 `.rwmod/simulator/runs/history-cache.json` 可从原始记录和单条索引重建。置顶和清理仍会核对单条记录。运行结果中的 `timingMs` 以毫秒计，批次列出项目指纹和输入准备耗时，单场列出启动、运行、停止和记录等阶段。启动细项包含在启动总耗时内，并行任务的等待时间可能重叠。
+
+### 后台操作模拟器
+
+使用带窗口控制接口的模拟器启动 GUI 后，`sim screenshot` 直接抓取游戏渲染帧，输出路径在项目的 `.rwmod/simulator/screenshots/`。MCP 的 `sim_screenshot` 直接返回 PNG。拿到画面后，按左上角原点的像素坐标调用 `sim click <x> <y>` 或 `sim scroll <x> <y> <steps>`，也可使用 `sim_click`、`sim_scroll`。点击和滚动经游戏内部事件处理，不要求把窗口切到前台。
+
+枚举单位和动作时，`sim units` 及 `sim unit-actions <unitId>` 支持 `--offset` 与 `--limit`，从 0 开始。暂停后分页可避免游戏状态变化导致列表移动。无头模式也能使用这些语义查询。
 
 ## 交付边界
 

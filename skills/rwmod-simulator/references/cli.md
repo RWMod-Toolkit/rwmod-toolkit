@@ -96,3 +96,9 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 - `sim run-list --project-hash <完整哈希>` 先按有效项目筛选，再按路径取最新，最后筛 `--phase`。加 `--history` 查全部匹配记录。`scenarioState` 只比较当前页的场景文件，`hashConflict` 标记旧记录的哈希矛盾，`issueCount` 提示损坏或占用。重跑使用当前文件，需明确重传计划和房间覆盖参数。`inputChanges` 列出与前次输入的差异，旧候选不会自动继承。
 - `sim run-read <记录名> --binding panels` 读取绑定。`--alias main --field healthBits --from-tick 31 --to-tick 31` 查询指定 Tick 的变化。`--team 0 --field customResources/g_energy` 查询队伍资源。`before/after` 保留原值，`beforeValue/afterValue` 是已知字段的解码值。`lastChange` 取筛选区间内最后一条，独立于分页。`fieldObserved` 表示录制中出现过该字段，`removedAt` 为对象移除时间。没有变化记录时不能推断数值为零。筛选仍需在本地解压整份证据，`--limit` 仅裁剪返回结果。请求完整证据时检查 `content` 和 `missingReason`。
 - `sim run-clean --dry-run` 只预览过期、配额和孤立录制的拟回收量。`usage` 按类别计量，`overQuotaBytes` 为预计缺口，`issues` 中未识别的文件不计入回收。先检查 `sim list`、固定要保留的证据，再执行清理。自定义录制目录和计划不在清理范围。
+
+## 在后台查看和操作 GUI
+
+- 已有会话先用 `sim list` 确认。读取列表优先调用 `sim_units`、`sim_unit_actions` 或 CLI 的 `sim units`、`sim unit-actions <unitId>`，用 `offset` 和 `limit` 翻页。需要稳定翻页时先暂停，并按原状态恢复。能用单位 ID 和动作 ID 完成的操作直接走语义接口。
+- 对于需要观察界面的操作，使用 `sim_screenshot`、`sim_click`、`sim_scroll`。CLI 对应 `sim screenshot`、`sim click <x> <y>`、`sim scroll <x> <y> <steps>`。它们只操作当前模拟器，通常无需激活窗口或移动系统鼠标。截图以游戏画面左上角为原点，按实际像素定位。正数向上，负数向下，滚轮落在地图上会缩放镜头。
+- 同一窗口按顺序操作，点击前看最新帧，之后用新帧或单位状态确认。遇到超时先核对是否已生效。遇到 `gui_busy` 等待上一条完成。旧版或无头会话没有窗口接口，提示能力缺失，避免切换到桌面鼠标模拟。

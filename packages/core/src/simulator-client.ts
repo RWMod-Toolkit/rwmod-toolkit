@@ -19,7 +19,8 @@ interface FrameWaiter {
 }
 
 class BoundedFrameReader {
-  private buffer = Buffer.alloc(0);
+  private readonly chunks: Buffer[] = [];
+  private length = 0;
   private readonly frames: string[] = [];
   private readonly waiters: FrameWaiter[] = [];
   private failure: Error | undefined;
@@ -40,16 +41,22 @@ class BoundedFrameReader {
 
   private push(chunk: Buffer): void {
     if (this.failure !== undefined) return;
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    for (;;) {
-      const newline = this.buffer.indexOf(0x0a);
-      if (newline < 0) break;
-      let bytes = this.buffer.subarray(0, newline);
-      this.buffer = this.buffer.subarray(newline + 1);
-      if (bytes.length > SIMULATOR_MAX_FRAME_BYTES) {
+    // PNG 响应经常跨多个 TCP 数据块，只在完整帧到达后拼接一次。
+    let start = 0;
+    while (start < chunk.length) {
+      const newline = chunk.indexOf(0x0a, start);
+      const end = newline < 0 ? chunk.length : newline;
+      this.length += end - start;
+      if (this.length > SIMULATOR_MAX_FRAME_BYTES) {
         this.fail(new Error("simulator_frame_too_large"));
         return;
       }
+      this.chunks.push(chunk.subarray(start, end));
+      if (newline < 0) return;
+      start = newline + 1;
+      let bytes = this.chunks.length === 1 ? this.chunks[0]! : Buffer.concat(this.chunks, this.length);
+      this.chunks.length = 0;
+      this.length = 0;
       if (bytes.at(-1) === 0x0d) bytes = bytes.subarray(0, -1);
       let frame: string;
       try {
@@ -61,9 +68,6 @@ class BoundedFrameReader {
       const waiter = this.waiters.shift();
       if (waiter === undefined) this.frames.push(frame);
       else waiter.resolve(frame);
-    }
-    if (this.buffer.length > SIMULATOR_MAX_FRAME_BYTES) {
-      this.fail(new Error("simulator_frame_too_large"));
     }
   }
 
