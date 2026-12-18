@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { sha256, type JsonValue } from "@rwmod/schema";
 import { loadProjectConfig } from "./config.js";
@@ -248,7 +249,44 @@ export async function discoverRwmodCodeGraph(project?: string): Promise<RwmodCod
   return undefined;
 }
 
+// 同一进程只共享尚未完成的同步命令。响应字符串不可变，每个调用方独立解析。
+const syncing = new Map<string, Promise<string>>();
+const graphQueues = new Map<string, Promise<void>>();
+
 async function executeCodeGraph(
+  capability: RwmodCodeGraphCapability,
+  args: readonly string[],
+  stdin?: string,
+): Promise<string> {
+  if (args[0] !== "rwmod-batch" && args[0] !== "sync") return runCodeGraph(capability, args, stdin);
+  const project = args.at(-1)!;
+  const key = JSON.stringify([capability.entryPath, args, stdin]);
+  const active = syncing.get(key);
+  if (active) return active;
+  const previous = graphQueues.get(project) ?? Promise.resolve();
+  const job = previous.then(async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await runCodeGraph(capability, args, stdin);
+      } catch (error) {
+        // 独立 CLI 进程可能争用上游文件锁，只重试尚未取得同步锁的请求。
+        if (attempt >= 4 || !(error instanceof Error) ||
+            !/LockUnavailableError: Sync could not acquire the file lock/u.test(error.message)) throw error;
+        await delay(100 * 2 ** attempt + Math.random() * 100);
+      }
+    }
+  });
+  const tail = job.then(() => {}, () => {});
+  syncing.set(key, job);
+  graphQueues.set(project, tail);
+  try { return await job; }
+  finally {
+    syncing.delete(key);
+    if (graphQueues.get(project) === tail) graphQueues.delete(project);
+  }
+}
+
+async function runCodeGraph(
   capability: RwmodCodeGraphCapability,
   arguments_: readonly string[],
   stdin?: string,

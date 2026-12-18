@@ -58,6 +58,7 @@ export class RwmodMcpContext implements Disposable {
   readonly #indexEpochs = new Map<string, number>();
   readonly #pendingIndexes = new Map<string, Promise<ProjectIndex>>();
   readonly #codeGraphStatuses = new Map<string, RwmodCodeGraphStatus>();
+  readonly #pendingStatuses = new Map<string, Promise<RwmodCodeGraphStatus>>();
   readonly #watchers = new Map<string, ProjectIndexWatcher>();
   #knowledgeStore: KnowledgeStore | undefined;
   #closed = false;
@@ -126,6 +127,18 @@ export class RwmodMcpContext implements Disposable {
     return this.#knowledge().compareSources(specId, options);
   }
 
+  #invalidate(projectId: string) {
+    this.#indexEpochs.set(projectId, (this.#indexEpochs.get(projectId) ?? 0) + 1);
+    this.#pendingIndexes.delete(projectId);
+    this.#indexes.delete(projectId);
+    this.#invalidateGraph(projectId);
+  }
+
+  #invalidateGraph(projectId: string) {
+    this.#pendingStatuses.delete(projectId);
+    this.#codeGraphStatuses.delete(projectId);
+  }
+
   async warmCodeGraphCapabilities(): Promise<void> {
     await Promise.all(this.projectIds.map(async (projectId) => {
       await this.getCodeGraphStatus(projectId, { refresh: true });
@@ -137,13 +150,23 @@ export class RwmodMcpContext implements Disposable {
     options: { readonly refresh?: boolean } = {},
   ): Promise<RwmodCodeGraphStatus> {
     const project = this.#project(projectId);
-    if (options.refresh !== true) {
+    const watcher = this.#watchers.get(projectId)?.status();
+    if (!options.refresh && watcher?.watching && !watcher.pending && !watcher.lastError) {
       const cached = this.#codeGraphStatuses.get(projectId);
       if (cached !== undefined) return cached;
     }
-    const status = await getProjectCodeGraphStatus(project.configPath);
-    this.#codeGraphStatuses.set(projectId, status);
-    return status;
+    const inFlight = this.#pendingStatuses.get(projectId);
+    if (inFlight && !options.refresh) return inFlight;
+    const task = getProjectCodeGraphStatus(project.configPath);
+    this.#pendingStatuses.set(projectId, task);
+    try {
+      const status = await task;
+      this.#assertOpen();
+      if (this.#pendingStatuses.get(projectId) === task) this.#codeGraphStatuses.set(projectId, status);
+      return status;
+    } finally {
+      if (this.#pendingStatuses.get(projectId) === task) this.#pendingStatuses.delete(projectId);
+    }
   }
 
   async projectBatch(projectId: string, requests: BatchItems, signal?: AbortSignal) {
@@ -152,7 +175,7 @@ export class RwmodMcpContext implements Disposable {
       index: () => this.getProjectIndex(projectId, signal ? { signal } : {}),
       search: (query, options) => this.searchKnowledge(query, options),
     }, signal);
-    if (batch.status) this.#codeGraphStatuses.set(projectId, batch.status);
+    if (batch.status) this.#invalidateGraph(projectId);
     return batch;
   }
 
@@ -163,7 +186,7 @@ export class RwmodMcpContext implements Disposable {
   ): ReturnType<typeof queryRwmodCodeGraph> {
     const project = this.#project(projectId);
     const result = await queryRwmodCodeGraph(project.configPath, query, options);
-    this.#codeGraphStatuses.set(projectId, result.status);
+    this.#invalidateGraph(projectId);
     return result;
   }
 
@@ -173,7 +196,7 @@ export class RwmodMcpContext implements Disposable {
   ): ReturnType<typeof readRwmodCodeGraph> {
     const project = this.#project(projectId);
     const result = await readRwmodCodeGraph(project.configPath, input);
-    this.#codeGraphStatuses.set(projectId, result.status);
+    this.#invalidateGraph(projectId);
     return result;
   }
 
@@ -196,13 +219,14 @@ export class RwmodMcpContext implements Disposable {
     if (watcher === undefined) {
       watcher = new ProjectIndexWatcher(project.configPath, {
         debounceMs: this.#config.watcher?.debounceMs ?? 150,
+        onInvalidate: () => this.#invalidate(projectId),
+        onGraphChange: () => this.#invalidateGraph(projectId),
         onIndex: (index) => {
           if (index.config.projectId !== projectId) {
             throw new Error(`watcher projectId 与索引不一致：${projectId}`);
           }
-          this.#indexEpochs.set(projectId, (this.#indexEpochs.get(projectId) ?? 0) + 1);
+          this.#invalidate(projectId);
           this.#indexes.set(projectId, index);
-          this.#codeGraphStatuses.delete(projectId);
         },
       });
       this.#watchers.set(projectId, watcher);
@@ -211,6 +235,7 @@ export class RwmodMcpContext implements Disposable {
     if (action === "stop") {
       const result = watcher.stop();
       this.#watchers.delete(projectId);
+      this.#invalidate(projectId);
       return result;
     }
     return watcher.status();
@@ -256,7 +281,7 @@ export class RwmodMcpContext implements Disposable {
   ): ReturnType<typeof produceGraphBridgeEvidence> {
     const project = this.#project(projectId);
     const result = await produceGraphBridgeEvidence(project.configPath, query, options);
-    this.#codeGraphStatuses.set(projectId, result.status);
+    this.#invalidateGraph(projectId);
     return result;
   }
 
@@ -278,10 +303,7 @@ export class RwmodMcpContext implements Disposable {
     try {
       return await applyProjectChangePlan(project.configPath, plan, { actor: "agent", ...(authorizedPlanHash === undefined ? {} : { authorizedPlanHash }) });
     } finally {
-      this.#indexEpochs.set(projectId, (this.#indexEpochs.get(projectId) ?? 0) + 1);
-      this.#indexes.delete(projectId);
-      this.#pendingIndexes.delete(projectId);
-      this.#codeGraphStatuses.delete(projectId);
+      this.#invalidate(projectId);
     }
   }
 
@@ -291,7 +313,14 @@ export class RwmodMcpContext implements Disposable {
   ): Promise<ProjectIndex> {
     const project = this.#project(projectId);
     options.signal?.throwIfAborted();
-    if (options.refresh !== true) {
+    const watcher = this.#watchers.get(projectId);
+    if (watcher?.status().pending) {
+      await waitWithSignal(watcher.flush(), options.signal);
+      this.#assertOpen();
+      const status = watcher.status();
+      if (status.pending && status.lastError) throw new Error(status.lastError);
+    }
+    if (!options.refresh && watcher?.status().watching && !watcher.status().lastError && !this.#pendingIndexes.has(projectId)) {
       const cached = this.#indexes.get(projectId);
       if (cached !== undefined) return cached;
     }
@@ -306,7 +335,10 @@ export class RwmodMcpContext implements Disposable {
             `白名单 projectId ${projectId} 与项目配置中的 ${index.config.projectId} 不一致`,
           );
         }
-        if ((this.#indexEpochs.get(projectId) ?? 0) !== epoch) return this.#indexes.get(projectId) ?? index;
+        this.#assertOpen();
+        if ((this.#indexEpochs.get(projectId) ?? 0) !== epoch) {
+          return this.#indexes.get(projectId) ?? this.getProjectIndex(projectId);
+        }
         this.#indexes.set(projectId, index);
         return index;
       });
@@ -354,6 +386,7 @@ export class RwmodMcpContext implements Disposable {
     this.#indexEpochs.clear();
     this.#pendingIndexes.clear();
     this.#codeGraphStatuses.clear();
+    this.#pendingStatuses.clear();
     for (const watcher of this.#watchers.values()) watcher.stop();
     this.#watchers.clear();
   }

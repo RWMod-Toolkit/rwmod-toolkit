@@ -21,6 +21,8 @@ export interface ProjectIndexWatcherStatus {
 export interface ProjectIndexWatcherOptions {
   readonly debounceMs?: number;
   readonly onIndex?: (index: ProjectIndex) => void | Promise<void>;
+  readonly onInvalidate?: () => void;
+  readonly onGraphChange?: () => void;
   readonly onError?: (message: string) => void;
 }
 
@@ -60,8 +62,8 @@ export class ProjectIndexWatcher implements Disposable {
   #timer: ReturnType<typeof setTimeout> | undefined;
   #watching = false;
   #pending = false;
-  #refreshing = false;
-  #rerun = false;
+  #starting: Promise<ProjectIndexWatcherStatus> | undefined;
+  #refreshing: Promise<void> | undefined;
   #eventCount = 0;
   #refreshCount = 0;
   #lastEventAt: string | null = null;
@@ -93,9 +95,19 @@ export class ProjectIndexWatcher implements Disposable {
   }
 
   async start(): Promise<ProjectIndexWatcherStatus> {
+    if (this.#starting) return this.#starting;
     if (this.#watching) return this.status();
+    const task = this.#start(++this.#generation);
+    this.#starting = task;
+    try { return await task; }
+    finally { if (this.#starting === task) this.#starting = undefined; }
+  }
+
+  async #start(generation: number): Promise<ProjectIndexWatcherStatus> {
     const root = await realpath(this.#projectRoot);
-    this.#index = await loadProjectConfig(this.#configPath, { allowMissing: true });
+    const loaded = await loadProjectConfig(this.#configPath, { allowMissing: true });
+    if (generation !== this.#generation) return this.status();
+    this.#index = loaded;
     try {
       const handle = watch(root, { recursive: true, persistent: false }, (event, filename) => {
         this.#event(event, filename === null ? "" : filename.toString());
@@ -106,7 +118,9 @@ export class ProjectIndexWatcher implements Disposable {
       this.#handles.push(handle);
     } catch {
       // Linux 等不支持 recursive watch 时，退回到逐目录监听。
-      for (const directory of await directories(root)) {
+      const fallback = await directories(root);
+      if (generation !== this.#generation) return this.status();
+      for (const directory of fallback) {
         const handle = watch(directory, { persistent: false }, (event, filename) => {
           this.#event(event, filename === null ? "" : relative(root, join(directory, filename.toString())));
         });
@@ -117,7 +131,8 @@ export class ProjectIndexWatcher implements Disposable {
       }
     }
     this.#watching = true;
-    await this.#refresh();
+    this.#pending = true;
+    await this.flush();
     return this.status();
   }
 
@@ -127,7 +142,9 @@ export class ProjectIndexWatcher implements Disposable {
     for (const handle of this.#handles.splice(0)) handle.close();
     this.#watching = false;
     this.#pending = false;
-    this.#rerun = false;
+    this.#generation++;
+    this.#starting = undefined;
+    this.#index = undefined;
     return this.status();
   }
 
@@ -137,58 +154,60 @@ export class ProjectIndexWatcher implements Disposable {
 
   #event(event: "rename" | "change", filename: string): void {
     const relativePath = filename.length === 0 ? "" : relative(this.#projectRoot, join(this.#projectRoot, filename));
+    if (!this.#watching) return;
+    if (/^\.codegraph(?:[\\/]codegraph\.db(?:-wal)?)?$/iu.test(relativePath)) this.#options.onGraphChange?.();
     if (ignored(relativePath)) return;
     if (filename !== "" && this.#index !== undefined) {
       const absolute = resolve(this.#projectRoot, relativePath);
       const modRelative = relative(this.#index.root, absolute);
       const inMod = modRelative === "" || (!modRelative.startsWith("..") && !modRelative.startsWith("/"));
-      const configChange = absolute === this.#configPath;
+      const configChange = absolute === this.#configPath || /\.tmx$/iu.test(filename);
       if (!inMod && !configChange) return;
       const extensions = [...this.#index.config.configExtensions, ...this.#index.config.customExtensions, ...this.#index.config.assetExtensions];
-      if (!configChange && event === "change" && !extensions.includes(extname(filename).toLocaleLowerCase("en"))) return;
+      if (!configChange && event === "change" && !extensions.some(ext => ext.toLowerCase() === extname(filename).toLowerCase())) return;
     }
     this.#generation += 1;
+    this.#options.onInvalidate?.();
     this.#eventCount += 1;
     this.#lastEventAt = new Date().toISOString();
     this.#pending = true;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      void this.#refresh();
+      void this.flush();
     }, this.#options.debounceMs);
   }
 
+  /** 读取方遇到尚在去抖的变更时复用同一刷新，不能返回上一代快照。 */
+  async flush(): Promise<void> {
+    if (this.#refreshing) return this.#refreshing;
+    if (!this.#watching || !this.#pending) return;
+    const task = this.#refresh();
+    this.#refreshing = task;
+    try { await task; }
+    finally { if (this.#refreshing === task) this.#refreshing = undefined; }
+  }
+
   async #refresh(): Promise<void> {
-    if (!this.#watching && this.#refreshCount > 0) return;
-    if (this.#refreshing) {
-      this.#rerun = true;
-      return;
-    }
-    this.#refreshing = true;
-    const generation = this.#generation;
-    try {
-      const index = await scanProject(this.#configPath, this.#index && "configFiles" in this.#index ? { baseline: this.#index } : {});
-      if (!this.#watching) return;
-      if (generation !== this.#generation) {
-        if (this.#timer !== undefined) clearTimeout(this.#timer);
-        this.#timer = undefined;
-        this.#rerun = true;
+    while (this.#watching && this.#pending) {
+      if (this.#timer !== undefined) clearTimeout(this.#timer);
+      this.#timer = undefined;
+      const generation = this.#generation;
+      try {
+        const index = await scanProject(this.#configPath, this.#index && "configFiles" in this.#index ? { baseline: this.#index } : {});
+        if (generation !== this.#generation) continue;
+        await this.#options.onIndex?.(index);
+        if (generation !== this.#generation) continue;
+        this.#index = index;
+        this.#refreshCount += 1;
+        this.#lastRefreshAt = new Date().toISOString();
+        this.#lastError = null;
+        this.#pending = false;
+      } catch (error) {
+        if (generation !== this.#generation) continue;
+        this.#lastError = errorMessage(error);
+        this.#options.onError?.(this.#lastError);
         return;
-      }
-      this.#index = index;
-      await this.#options.onIndex?.(index);
-      this.#refreshCount += 1;
-      this.#lastRefreshAt = new Date().toISOString();
-      this.#lastError = null;
-      this.#pending = generation !== this.#generation;
-    } catch (error) {
-      this.#lastError = errorMessage(error);
-      this.#options.onError?.(this.#lastError);
-    } finally {
-      this.#refreshing = false;
-      if (this.#rerun) {
-        this.#rerun = false;
-        void this.#refresh();
       }
     }
   }
