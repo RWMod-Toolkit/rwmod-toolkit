@@ -35,28 +35,40 @@ async function directoryInput(root: string, rules: Pick<ProjectConfig["packing"]
       && path.split("/").slice(0, -1).every(part => isSimulatorRuntimeInput(part, true))) files.set(path, join(root, path));
   }
   if (target) await mkdir(target, { recursive: true });
-  const entries = [];
+  const entries: { path: string; kind: string; contentHash: string }[] = [];
+  const directories = new Map<string, Promise<unknown>>();
   skippedArchives.sort();
-  for (const path of [...files.keys()].sort()) {
+  const materialize = async (path: string) => {
     const bytes = overlay?.get(path) ?? await readFile(files.get(path)!);
     const contentHash = sha256(bytes);
-    entries.push({ path, kind: "file", contentHash });
-    if (!target) continue;
+    const entry = { path, kind: "file", contentHash };
+    if (!target) return entry;
     const output = join(target, path);
-    await mkdir(dirname(output), { recursive: true });
+    const dir = dirname(output);
+    if (!directories.has(dir)) directories.set(dir, mkdir(dir, { recursive: true }));
+    await directories.get(dir);
     // 只复用上一轮隔离副本，保持未变文件的纳秒时间戳，避免热同步误判地图变化。
     if (previous) {
       try {
         const prior = await resolveWritableInsideRoot(previous, path);
         if ((await lstat(prior)).isFile() && await fileHash(prior) === contentHash) {
           await link(prior, output);
-          continue;
+          return entry;
         }
       } catch (error) {
         if (!["ENOENT", "ENOTDIR", "EPERM", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
       }
     }
     await writeFile(output, bytes, { flag: "wx" });
+    return entry;
+  };
+  // 有界并行，保持哈希顺序。失败时等待同批写入全部结束，避免回收临时目录时仍有写入。
+  const paths = [...files.keys()].sort();
+  for (let i = 0; i < paths.length; i += 8) {
+    for (const result of await Promise.allSettled(paths.slice(i, i + 8).map(materialize))) {
+      if (result.status === "rejected") throw result.reason;
+      entries.push(result.value);
+    }
   }
   const extensions = new Set(config && [...config.configExtensions, ...config.customExtensions, ...config.assetExtensions].map(ext => ext.toLowerCase()));
   const projectHash = config && indexedProjectHash(config, entries.filter(entry => extensions.has(extname(entry.path).toLowerCase()))
@@ -168,7 +180,8 @@ export async function resolveSimulatorSources(
       }
     }
     const prior = refresh ? await readSimulatorInputs(project.root, id) : undefined;
-    const refreshed = prior && (prior.refreshed || prior.dependencyHash !== dependencyHash(dependencies));
+    const hash = dependencyHash(dependencies);
+    const refreshed = prior && (prior.refreshed || prior.dependencyHash !== hash);
     await writeFile(join(stage, "manifest.json"), JSON.stringify({ dependencies, refreshed, snapshotProjectHash }));
     if (refresh) {
       await rename(directory, backup);
@@ -177,7 +190,7 @@ export async function resolveSimulatorSources(
       await rm(backup, { recursive: true, force: true });
     }
     return {
-      id, sources, dependencies, snapshotProjectHash, dependencyHash: dependencyHash(dependencies),
+      id, sources, dependencies, snapshotProjectHash, dependencyHash: hash,
       async retain(pid: number, shared: boolean) {
         if (!shared) owners.clear();
         owners.add(pid);

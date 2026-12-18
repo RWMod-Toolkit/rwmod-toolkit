@@ -42,6 +42,7 @@ import {
   type SimulatorOperationResult,
   runSimulatorScenario,
   scanProject,
+  scanProjectIdentity,
   SimulatorScenarioError,
   startSimulatorGui,
   startSimulatorSession,
@@ -890,10 +891,10 @@ export async function runSimulatorCommand(
     const loaded = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
     const hash = option(arguments_, "project-hash");
     if (hash !== undefined && !/^[0-9a-f]{64}$/u.test(hash)) throw new CliUsageError("请提供完整项目 SHA-256");
-    const { runs, ...audit } = await latestScenarioRuns(loaded.root, loaded.config.projectId, hash, arguments_.flags.has("history"));
-    const all = runs.filter(run => phase === undefined || run.phase === phase);
-    const page = await Promise.all(all.slice(offset, offset + limit).map(async run => ({ ...run, ...await scenarioState(loaded.root, run) })));
-    return { total: all.length, offset, limit, ...audit, runs: page };
+    const { total, runs, ...audit } = await latestScenarioRuns(loaded.root, loaded.config.projectId, hash, arguments_.flags.has("history"),
+      false, { phase, offset, limit });
+    const page = await Promise.all(runs.map(async run => ({ ...run, ...await scenarioState(loaded.root, run) })));
+    return { total, offset, limit, ...audit, runs: page };
   }
 
   if (subcommand === "tick-metrics") {
@@ -967,7 +968,11 @@ export async function runSimulatorCommand(
     const jobs = integerOption(arguments_, "jobs", 1, { min: 1, max: 4 });
     const aiDifficulty = SimulatorAiDifficultySchema.optional().parse(option(arguments_, "ai-difficulty"));
     const noNukes = optionalBooleanOption(arguments_, "no-nukes");
-    const index = await scanProject(project);
+    const projectStart = performance.now();
+    const candidatePath = option(arguments_, "candidate-plan");
+    const fullIndex = candidatePath === undefined ? undefined : await scanProject(project);
+    const index = fullIndex ?? await scanProjectIdentity(project);
+    const projectMs = Math.round(performance.now() - projectStart);
     const history = selectedIds.length === 0 ? undefined : await latestScenarioRuns(index.root, index.config.projectId);
     const latest = history?.runs ?? [];
     if (history?.issueCount) stderr(`有 ${history.issueCount} 条记录不可读取，按可读的最新记录定位场景。\n`);
@@ -978,13 +983,12 @@ export async function runSimulatorCommand(
         return { path: previous.scenario, previousRun: previous.runId };
       });
     const appliedPlanPath = option(arguments_, "plan");
-    const candidatePath = option(arguments_, "candidate-plan");
     if (appliedPlanPath !== undefined && candidatePath !== undefined) throw new CliUsageError("请选择 --plan 或 --candidate-plan");
     const candidatePlan = candidatePath === undefined ? undefined : ChangePlanSchema.parse(await readJson(
       await resolveProjectArtifact(index.root, candidatePath, ".rwmod/plans", /\.json$/iu),
     ));
     const appliedPlan = await loadSimulatorRunPlan(index.root, index.config.projectId, index.projectHash, appliedPlanPath);
-    const candidate = candidatePlan === undefined ? undefined : await materializeSimulatorCandidate(index, candidatePlan);
+    const candidate = candidatePlan === undefined ? undefined : await materializeSimulatorCandidate(fullIndex!, candidatePlan);
     let sharedPreparation: ReturnType<typeof prepareSimulatorSession> | undefined;
     try {
       if (candidate !== undefined && !candidate.source.config.simulator.mods.some(({ enabled, id }) => enabled && id === index.config.projectId)) {
@@ -1016,6 +1020,13 @@ export async function runSimulatorCommand(
         let engineTickMetrics: SimulatorOperationResult<"tick_metrics"> | undefined;
         let scenarioPath = relative(index.root, resolve(index.root, input)).replaceAll("\\", "/") || ".";
         const startedAt = new Date().toISOString();
+        const timingMs: Record<string, number> = {};
+        let phaseStart = performance.now();
+        const mark = (key: string) => {
+          const now = performance.now();
+          timingMs[key] = Math.round(now - phaseStart);
+          phaseStart = now;
+        };
         let summary: {
           readonly map: string | null;
           readonly seed: number | null;
@@ -1053,8 +1064,10 @@ export async function runSimulatorCommand(
           let failurePhase: "startup" | "run" | "stop" | "evidence" = "startup";
           let measuring = false;
           let lastProgress = Date.now();
+          mark("load");
           try {
             const preparation = await (sharedPreparation ??= prepareSimulatorSession(index.configPath, localPath, candidate?.source));
+            mark("prepareWait");
             dependencies = preparation.dependencies;
             const startup = await startSimulatorSession(index.configPath, {
               preparation,
@@ -1069,6 +1082,8 @@ export async function runSimulatorCommand(
               projectHash,
               recordingDirectory,
             });
+            const { preflight, spawn, ready } = startup.timingMs;
+            Object.assign(timingMs, { preflight, spawn, ready });
             started = true;
             startupLogPath = startup.logPath;
             registration = await readSimulatorSession(index.configPath, startup.sessionId);
@@ -1077,6 +1092,7 @@ export async function runSimulatorCommand(
               measuring = true;
             }
             phase = "run";
+            mark("startup");
             result = await runSimulatorScenario(registration, loaded.scenario, {
               timeoutMs, inputs: preparation,
               progress(tick) {
@@ -1091,6 +1107,7 @@ export async function runSimulatorCommand(
             failurePhase = phase === "run" ? "run" : "startup";
             if (error instanceof SimulatorStartupError) startupLogPath = error.logPath;
           }
+          mark(phase);
           if (previous && inputChanges) {
             if (!previous.room || !registration) inputChanges.push("roomUnknown");
             else {
@@ -1121,6 +1138,7 @@ export async function runSimulatorCommand(
             catch (error) { cleanupError(error); }
             stop.exited = exitCode !== undefined;
             stop.exitCode = exitCode ?? null;
+            mark("stop");
           }
           if (result === undefined && failure === undefined) {
             failure = new SimulatorScenarioError("scenario_result_missing", "场景执行未返回结果");
@@ -1151,6 +1169,7 @@ export async function runSimulatorCommand(
             }
           }
           phase = "record";
+          mark("evidence");
           const record = SimulatorScenarioRunRecordSchema.parse({
             schemaVersion: SIMULATOR_RUN_RECORD_VERSION,
             status: failure === undefined ? "success" : "failed",
@@ -1191,13 +1210,15 @@ export async function runSimulatorCommand(
             error: failure === undefined ? null : errorRecord(failure),
           });
           await publishRun(runsDirectory, runName, record);
+          mark("record");
           savedRecordPath = recordPath;
-          return { ok: failure === undefined, phase: failure === undefined ? null : failurePhase,
+          return { ok: failure === undefined, phase: failure === undefined ? null : failurePhase, timingMs,
             initialStateHash: registration?.initialStateHash ?? null, dependencyHash: registration?.dependencyHash ?? null,
             stop: record.stop, inputChanges, scenarioHash: loaded.hash, engineBuildHash: record.engine?.engineBuildHash ?? null,
             recordPath, runId: basename(recordPath), scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty, engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
             assertionCount: summary.assertions.length, error: record.error, ...(evidenceError ? { evidenceError } : {}) };
         } catch (error) {
+          mark(phase);
           const reportedError = errorRecord(error);
           let recordError: ReturnType<typeof errorRecord> | undefined;
           if (phase === "load") {
@@ -1215,7 +1236,7 @@ export async function runSimulatorCommand(
             } catch (failure) { recordError = errorRecord(failure); }
           }
           return {
-            ok: false, phase, stop: started ? stop : null, inputChanges, recordPath: savedRecordPath, runId: savedRecordPath === null ? null : basename(savedRecordPath),
+            ok: false, phase, timingMs, stop: started ? stop : null, inputChanges, recordPath: savedRecordPath, runId: savedRecordPath === null ? null : basename(savedRecordPath),
             scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty,
             engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
             assertionCount: summary.assertions.length, error: reportedError, ...(recordError === undefined ? {} : { recordError }) };
@@ -1250,6 +1271,7 @@ export async function runSimulatorCommand(
       }
       const snapshot = await sharedPreparation?.catch(() => undefined);
       const report = {
+        timingMs: { project: projectMs, inputs: snapshot?.inputMs ?? null },
         inputs: snapshot ? { verification: "host-isolated", dependencyHash: snapshot.dependencyHash, sources: snapshot.dependencies.map(({ sourcePath: _, ...item }) => item) } : null,
         projectId: index.config.projectId, projectHash, plan, toolkit, jobs, counts, failureGroups: [...groups.values()],
         runs: compact ? runs.map(({ assertions, result, error, recordPath, engineTickMetrics, ...run }) => ({
@@ -1283,7 +1305,7 @@ export async function runSimulatorCommand(
       throw new CliUsageError("基线会话与候选会话必须不同");
     }
     const project = resolve(option(arguments_, "project") ?? process.cwd());
-    const index = await scanProject(project);
+    const index = await scanProjectIdentity(project);
     const loaded = await loadSimulatorScenarioFile(index.root, scenarioPath ?? "");
     const timeoutMs = integerOption(arguments_, "timeout-ms", 10_000, { min: 1_000, max: 60_000 });
     const baselineRegistration = await readSimulatorSession(index.configPath, baselineSessionId);

@@ -8,7 +8,7 @@ import { readSimulatorInputs } from "./simulator-inputs.js";
 import { acquireLockFile } from "./project-lock.js";
 import { resolveWritableInsideRoot } from "./paths.js";
 import { openSimulatorSession, type SimulatorExecuteOptions } from "./simulator-operation.js";
-import { scanProject } from "./scan.js";
+import { scanProjectHash } from "./scan.js";
 import {
   defaultSimulatorLocalConfigPath,
   loadSimulatorLocalConfig,
@@ -42,7 +42,15 @@ function inputSummary(inputs: Awaited<ReturnType<typeof resolveSimulatorSources>
     sources: inputs.dependencies.map(({ sourcePath: _, ...rest }) => rest) };
 }
 
+interface StartupTimings {
+  readonly inputs: number;
+  readonly preflight: number;
+  readonly spawn: number;
+  readonly ready: number;
+}
+
 export interface StartedSimulatorSession {
+  readonly timingMs: StartupTimings;
   readonly inputs?: ReturnType<typeof inputSummary>;
   readonly sessionId: string;
   readonly pid: number;
@@ -69,6 +77,7 @@ export interface StartSimulatorGuiOptions {
 }
 
 export interface StartedSimulatorGui {
+  readonly timingMs: StartupTimings;
   readonly inputs?: ReturnType<typeof inputSummary>;
   readonly sessionId: string;
   readonly pid: number;
@@ -234,9 +243,10 @@ export async function startSimulatorGui(
   if (local.simulatorHome === undefined) {
     throw new Error("尚未执行 rwmod sim link 注册仿真器目录");
   }
+  const inputStart = performance.now();
   const inputs = await resolveSimulatorSources(loaded, local, options.modIds);
   try {
-    return await launchGui(loaded, local.simulatorHome, inputs, options, width, height, timeoutMs);
+    return await launchGui(loaded, local.simulatorHome, inputs, options, width, height, timeoutMs, inputStart);
   } catch (error) {
     await inputs.dispose();
     throw error;
@@ -245,7 +255,8 @@ export async function startSimulatorGui(
 
 async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, home: string,
   inputs: Awaited<ReturnType<typeof resolveSimulatorSources>>, options: StartSimulatorGuiOptions,
-  width: number, height: number, timeoutMs: number) {
+  width: number, height: number, timeoutMs: number, inputStart: number) {
+  const preflight = performance.now();
   const { sources, dependencyHash, id: sessionId } = inputs;
   const project = loaded.configPath;
   const requestedMap = options.map ?? loaded.config.simulator.defaultMap;
@@ -253,7 +264,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
   const seed = options.seed ?? loaded.config.simulator.seed;
   const aiDifficulty = options.aiDifficulty ?? loaded.config.simulator.aiDifficulty;
   const noNukes = options.noNukes ?? loaded.config.simulator.noNukes;
-  const projectHash = options.projectHash ?? (await scanProject(loaded.configPath)).projectHash;
+  const projectHash = options.projectHash ?? await scanProjectHash(loaded.configPath);
   checkSnapshotHash(inputs.snapshotProjectHash, projectHash);
   const launcher = await findLauncher(home);
   await requireGuiNatives(home);
@@ -285,6 +296,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
   arguments_.push("--ai-difficulty", aiDifficulty, "--no-nukes", String(noNukes),
     "--requested-map", requestedMap, "--project-hash", projectHash, "--dependency-hash", dependencyHash);
   for (const [id, path] of Object.entries(sources)) arguments_.push("--mod-source", `${id}=${path}`);
+  const spawning = performance.now();
   const child = spawn(launcher, arguments_, {
     cwd: home,
     detached: true,
@@ -303,6 +315,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
     await log.close();
   }
   if (child.pid === undefined) throw new Error("有头仿真器进程未返回 PID");
+  const waiting = performance.now();
   let registration;
   try {
     await inputs.retain(child.pid, false);
@@ -314,6 +327,10 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
   }
   child.unref();
   return {
+    timingMs: {
+      inputs: Math.round(preflight - inputStart), preflight: Math.round(spawning - preflight),
+      spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
+    },
     sessionId,
     pid: registration.pid,
     registrationPath: join(sessionDirectory, `${sessionId}.json`),
@@ -338,8 +355,9 @@ export async function prepareSimulatorSession(
   const simulatorHome = local.simulatorHome;
   if (simulatorHome === undefined) throw new Error("尚未执行 rwmod sim link 注册仿真器目录");
   const launcher = await findLauncher(simulatorHome);
+  const inputStart = performance.now();
   const resolved = await resolveSimulatorSources(loaded, local);
-  return { loaded, simulatorHome, launcher, ...resolved };
+  return { loaded, simulatorHome, launcher, inputMs: Math.round(performance.now() - inputStart), ...resolved };
 }
 
 export async function startSimulatorSession(
@@ -365,13 +383,14 @@ export async function startSimulatorSession(
 }
 
 async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimulatorSession>>, options: StartSimulatorOptions) {
+  const preflight = performance.now();
   const { loaded, simulatorHome, launcher, sources, dependencyHash } = preparation;
   const requestedMap = options.map ?? loaded.config.simulator.defaultMap;
   const map = await resolveSimulatorMap(requestedMap, loaded.config.projectId, sources);
   const seed = options.seed ?? loaded.config.simulator.seed;
   const aiDifficulty = options.aiDifficulty ?? loaded.config.simulator.aiDifficulty;
   const noNukes = options.noNukes ?? loaded.config.simulator.noNukes;
-  const projectHash = options.projectHash ?? (await scanProject(loaded.configPath)).projectHash;
+  const projectHash = options.projectHash ?? await scanProjectHash(loaded.configPath);
   checkSnapshotHash(preparation.snapshotProjectHash, projectHash);
   const sessionDirectory = await simulatorSessionDirectory(loaded.configPath);
   const stateRoot = dirname(sessionDirectory);
@@ -409,6 +428,7 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
   }
   if (options.startPaused === true) arguments_.push("--start-paused");
   if (options.unsafeDev === true) arguments_.push("--unsafe-dev");
+  const spawning = performance.now();
   const child = spawn(launcher, arguments_, {
     cwd: simulatorHome,
     detached: true,
@@ -426,6 +446,7 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
     await log.close();
   }
   if (child.pid === undefined) throw new Error("仿真器进程未返回 PID");
+  const waiting = performance.now();
   try { await preparation.retain(child.pid, !!options.preparation); }
   catch (error) { await terminateGuiProcess(child); throw error; }
   let exited = false;
@@ -437,6 +458,10 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
     const session = await readSimulatorSessionSummary(loaded.configPath, sessionId);
     if (session?.compatible === true) {
       return {
+        timingMs: {
+          inputs: options.preparation ? 0 : preparation.inputMs, preflight: Math.round(spawning - preflight),
+          spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
+        },
         sessionId: session.sessionId,
         inputs: inputSummary(preparation),
         pid: session.pid,
