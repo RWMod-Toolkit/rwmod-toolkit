@@ -67,7 +67,7 @@ export class ProjectIndexWatcher implements Disposable {
   #lastEventAt: string | null = null;
   #lastRefreshAt: string | null = null;
   #lastError: string | null = null;
-  #index: Pick<ProjectIndex, "root" | "config"> | undefined;
+  #index: Pick<ProjectIndex, "root" | "config"> | ProjectIndex | undefined;
   #generation = 0;
 
   constructor(configPath: string, options: ProjectIndexWatcherOptions = {}) {
@@ -167,7 +167,7 @@ export class ProjectIndexWatcher implements Disposable {
     this.#refreshing = true;
     const generation = this.#generation;
     try {
-      const index = await scanProject(this.#configPath);
+      const index = await scanProject(this.#configPath, this.#index && "configFiles" in this.#index ? { baseline: this.#index } : {});
       if (!this.#watching) return;
       if (generation !== this.#generation) {
         if (this.#timer !== undefined) clearTimeout(this.#timer);

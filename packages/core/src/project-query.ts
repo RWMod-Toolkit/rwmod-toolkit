@@ -99,8 +99,13 @@ function counts(values: readonly string[]): Readonly<Record<string, number>> {
   return Object.fromEntries(Object.entries(result).sort(([left], [right]) => left.localeCompare(right, "en")));
 }
 
+// watcher 发布新快照时自动换键；调用方修改返回对象不影响下一次查询。
+const summaries = new WeakMap<ProjectIndex, ProjectSummary>();
+
 export function summarizeProject(index: ProjectIndex): ProjectSummary {
-  return {
+  const cached = summaries.get(index);
+  if (cached) return structuredClone(cached);
+  const summary = {
     projectId: index.config.projectId,
     projectType: index.config.projectType,
     target: index.config.target,
@@ -115,6 +120,8 @@ export function summarizeProject(index: ProjectIndex): ProjectSummary {
     referencesByKind: counts(index.references.map((reference) => reference.kind)),
     diagnosticsBySeverity: counts(index.diagnostics.map((diagnostic) => diagnostic.severity)),
   };
+  summaries.set(index, summary);
+  return structuredClone(summary);
 }
 
 export function paginateProjectItems<T>(items: readonly T[], input: PageInput): PageResult<T> {
@@ -142,7 +149,7 @@ function queryPathKey(input: string): string {
 }
 
 function textKey(input: string): string {
-  return input.normalize("NFC").toLocaleLowerCase("en");
+  return input.normalize("NFC").toLowerCase();
 }
 
 function referenceMatches(reference: ProjectReference, symbolId: string, direction: string): boolean {

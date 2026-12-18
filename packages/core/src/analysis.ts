@@ -196,7 +196,7 @@ function referenceId(
 }
 
 function sectionEntity(sectionName: string): { readonly kind: ProjectSymbolKind; readonly name: string } | undefined {
-  const lower = sectionName.toLocaleLowerCase("en");
+  const lower = sectionName.toLowerCase();
   for (const [prefix, kind] of ENTITY_PREFIXES) {
     if (lower.startsWith(prefix)) {
       return { kind, name: sectionName.slice(prefix.length) };
@@ -325,7 +325,7 @@ export function buildSymbols(
       if (node.kind !== "property") {
         continue;
       }
-      if (node.section?.toLocaleLowerCase("en") === "core" && node.key.toLocaleLowerCase("en") === "name") {
+      if (node.section?.toLowerCase() === "core" && node.key.toLowerCase() === "name") {
         symbols.push({
           symbolId: symbolId("unit", file.path, node.value),
           kind: "unit",
@@ -337,7 +337,7 @@ export function buildSymbols(
         });
       }
       const memoryKeyMatch = /^@memory\s+(.+)$/iu.exec(node.key.trim());
-      if (node.key.toLocaleLowerCase("en") === "defineunitmemory" || memoryKeyMatch !== null) {
+      if (node.key.toLowerCase() === "defineunitmemory" || memoryKeyMatch !== null) {
         const memoryNames =
           memoryKeyMatch === null
             ? parseMemoryDeclarations(node.value)
@@ -360,7 +360,7 @@ export function buildSymbols(
       }
       if (/^(?:tags|temporarilyaddtags|globallyaddtags|addglobalteamtags)$/iu.test(node.key)) {
         for (const tagName of parseTags(node.value)) {
-          const key = tagName.toLocaleLowerCase("en");
+          const key = tagName.toLowerCase();
           if (!tags.has(key)) {
             tags.set(key, {
               symbolId: symbolId("tag", file.path, tagName),
@@ -434,7 +434,7 @@ function cleanReferenceTarget(value: string): string {
 
 function externalNamespace(value: string): "CORE" | "SHARED" | undefined {
   const match = /^(CORE|SHARED):/iu.exec(value.trim());
-  return match?.[1]?.toLocaleUpperCase("en") as "CORE" | "SHARED" | undefined;
+  return match?.[1]?.toUpperCase() as "CORE" | "SHARED" | undefined;
 }
 
 function externalFields(value: string): {
@@ -459,7 +459,7 @@ function parseAssetTargets(value: string, extensions: ReadonlySet<string>): read
   const targets: AssetTarget[] = [];
   for (const rawSegment of value.split(",")) {
     let segment = rawSegment.trim();
-    if (segment.length === 0 || BUILTIN_ASSET_VALUES.has(segment.toLocaleUpperCase("en"))) {
+    if (segment.length === 0 || BUILTIN_ASSET_VALUES.has(segment.toUpperCase())) {
       continue;
     }
     segment = segment.replace(/^SHADOW:/iu, "");
@@ -471,7 +471,7 @@ function parseAssetTargets(value: string, extensions: ReadonlySet<string>): read
       continue;
     }
     const target = extensionMatch[1]?.trim() ?? "";
-    if (!extensions.has(extname(target).toLocaleLowerCase("en"))) {
+    if (!extensions.has(extname(target).toLowerCase())) {
       continue;
     }
     const namespace = externalNamespace(rawSegment.trim().replace(/^SHADOW:/iu, ""));
@@ -521,7 +521,7 @@ function extractPropertyReferences(
   assetExtensions: ReadonlySet<string>,
   effective?: EffectiveProperty & { readonly consumerPath: string; readonly resourceLoadPath?: string; readonly resourceNamespace?: "CORE" | "SHARED" },
 ): void {
-  const key = property.key.toLocaleLowerCase("en");
+  const key = property.key.toLowerCase();
   const value = effective?.value ?? property.value;
   const section = effective?.section ?? property.section;
   const raw = property.rawValue.trim();
@@ -788,7 +788,7 @@ function nearestAllUnitsTemplate(
   file: IndexedConfigFile,
   configFiles: readonly IndexedConfigFile[],
 ): IndexedConfigFile | undefined {
-  if (extname(file.path).toLocaleLowerCase("en") !== ".ini") return undefined;
+  if (extname(file.path).toLowerCase() !== ".ini") return undefined;
   let directory = posix.dirname(file.path);
   for (;;) {
     const candidate = directory === "." ? "all-units.template" : posix.join(directory, "all-units.template");
@@ -842,7 +842,7 @@ function resolveReferences(
     const names = [target, ...(Array.isArray(symbol.metadata["altNames"]) ? symbol.metadata["altNames"].filter((name): name is string => typeof name === "string") : [])];
     for (const name of names) {
       const exactKey = `${symbol.kind}\0${name}`;
-      const foldedKey = `${symbol.kind}\0${name.normalize("NFC").toLocaleLowerCase("en")}`;
+      const foldedKey = `${symbol.kind}\0${name.normalize("NFC").toLowerCase()}`;
       exact.set(exactKey, [...(exact.get(exactKey) ?? []), symbol]);
       folded.set(foldedKey, [...(folded.get(foldedKey) ?? []), symbol]);
     }
@@ -860,8 +860,8 @@ function resolveReferences(
     const memory = new Set<string>();
     for (const property of effective.properties) {
       if (!property.key.startsWith("@")) nonempty.add(property.section);
-      const names = property.key.toLocaleLowerCase("en") === "defineunitmemory" ? parseMemoryDeclarations(property.value) : property.key.startsWith("@memory ") ? [property.key.slice(8).trim()] : [];
-      for (const name of names) memory.add(`${property.sourcePath}\0${name.toLocaleLowerCase("en")}`);
+      const names = property.key.toLowerCase() === "defineunitmemory" ? parseMemoryDeclarations(property.value) : property.key.startsWith("@memory ") ? [property.key.slice(8).trim()] : [];
+      for (const name of names) memory.add(`${property.sourcePath}\0${name.toLowerCase()}`);
     }
     memoryScopes.set(entry, memory);
     const activeSections = new Set<string>();
@@ -877,14 +877,14 @@ function resolveReferences(
     const entry = pathKey(reference.consumerPath ?? reference.path);
     const effective = effectiveByEntry.get(entry);
     const allMatches = exact.get(`${reference.targetKind}\0${reference.target}`) ?? [];
-    const foldedMatches = folded.get(`${reference.targetKind}\0${reference.target.normalize("NFC").toLocaleLowerCase("en")}`) ?? [];
+    const foldedMatches = folded.get(`${reference.targetKind}\0${reference.target.normalize("NFC").toLowerCase()}`) ?? [];
     const matches = allMatches.length > 0 ? allMatches : foldedMatches;
     const scope = (symbol: ProjectSymbol): boolean => {
       if (!scopedKinds.has(symbol.kind) || reference.kind === "memoryRead" && reference.external) return true;
       if (symbol.metadata["implicit"] === true) return pathKey(symbol.path) === entry;
       if (reference.kind === "resourceUse" && symbol.section?.startsWith("global_resource_") && activeGlobalResources.has(`${symbol.path}\0${symbol.section}`)) return true;
       if (effective === undefined) return pathKey(symbol.path) === pathKey(reference.path);
-      if (symbol.kind === "memory") return memoryScopes.get(entry)?.has(`${symbol.path}\0${symbol.name.toLocaleLowerCase("en")}`) ?? false;
+      if (symbol.kind === "memory") return memoryScopes.get(entry)?.has(`${symbol.path}\0${symbol.name.toLowerCase()}`) ?? false;
       const scope = reference.kind === "sectionInherits" || symbol.kind === "section" ? sectionScopes : entityScopes;
       return scope.get(entry)?.has(`${symbol.path}\0${symbol.section}`) ?? false;
     };
@@ -937,14 +937,20 @@ function validateProperties(
 ): readonly Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   for (const effective of effectiveByEntry.values()) {
+    const cached = propertyChecks.get(effective);
+    if (cached) {
+      diagnostics.push(...cached);
+      continue;
+    }
+    const start = diagnostics.length;
     for (const property of effective.properties) {
       if (property.value === "IGNORE" || property.value.includes("${") || /^(?:comment_|template_)/u.test(property.section)) continue;
       const node = { section: property.section, key: property.key, value: property.value, valueRange: property.range };
       const file = { path: property.sourcePath };
-      const duplicateKey = `${node.section.toLocaleLowerCase("en")}\0${node.key.toLocaleLowerCase("en")}`;
+      const duplicateKey = `${node.section.toLowerCase()}\0${node.key.toLowerCase()}`;
       const details = { consumerPath: effective.path, section: node.section, key: node.key };
-      const key = node.key.toLocaleLowerCase("en");
-      const valueLower = node.value.toLocaleLowerCase("en");
+      const key = node.key.toLowerCase();
+      const valueLower = node.value.toLowerCase();
       const logicBoolean = LOGIC_BOOLEAN_KEYS.has(key);
       const strictBoolean = STRICT_BOOLEAN_KEYS.has(key);
       if (
@@ -999,7 +1005,7 @@ function validateProperties(
       if (
         enumRule !== undefined &&
         !enumRule.values.some((value) =>
-          enumRule.caseSensitive ? value === node.value : value.toLocaleLowerCase("en") === valueLower,
+          enumRule.caseSensitive ? value === node.value : value.toLowerCase() === valueLower,
         )
       ) {
         diagnostics.push(
@@ -1016,7 +1022,7 @@ function validateProperties(
           }),
         );
       }
-      if (node.section?.toLocaleLowerCase("en").startsWith("animation_") && key === "onactions") {
+      if (node.section?.toLowerCase().startsWith("animation_") && key === "onactions") {
         const invalidValues = node.value
           .split(",")
           .map((value) => value.trim())
@@ -1097,7 +1103,7 @@ function validateProperties(
         );
       }
     }
-
+    propertyChecks.set(effective, diagnostics.slice(start));
   }
   return diagnostics;
 }
@@ -1132,7 +1138,7 @@ function validateEngineConflicts(config: ProjectConfig, files: readonly IndexedC
     for (const section of orderedSections) {
       const match = /^(?:action_|hiddenAction_)(.+)$/u.exec(section.name);
       if (match?.[1] === undefined || !nonempty.has(section.name)) continue;
-      const name = match[1].toLocaleLowerCase("en");
+      const name = match[1].toLowerCase();
       const prior = actions.get(name);
       if (prior !== undefined) {
         diagnostics.push(createDiagnostic({ projectId: config.projectId, code: "RWMOD_DUPLICATE_ACTION_NAME", category: "syntax", severity: prior.registered ? "error" : "warning", engineFatal: prior.registered,
@@ -1147,9 +1153,9 @@ function validateEngineConflicts(config: ProjectConfig, files: readonly IndexedC
     const replace = effective.properties.find((property) => property.section === "core" && property.key === "overrideAndReplace");
     if (replace === undefined || /^NONE$/iu.test(replace.value)) continue;
     for (const name of replace.value.split(",").map((item) => item.trim()).filter(Boolean)) {
-      const values = overrides.get(name.toLocaleLowerCase("en")) ?? [];
+      const values = overrides.get(name.toLowerCase()) ?? [];
       values.push({ consumerPath: file.path, property: replace });
-      overrides.set(name.toLocaleLowerCase("en"), values);
+      overrides.set(name.toLowerCase(), values);
     }
   }
   for (const [target, entries] of overrides) {
@@ -1164,12 +1170,12 @@ function validateEngineConflicts(config: ProjectConfig, files: readonly IndexedC
 }
 
 function hasEffectiveValue(property: EffectiveProperty | undefined): property is EffectiveProperty {
-  return property !== undefined && property.value.trim().length > 0 && property.value.toLocaleUpperCase("en") !== "IGNORE";
+  return property !== undefined && property.value.trim().length > 0 && property.value.toUpperCase() !== "IGNORE";
 }
 
 function effectiveBoolean(property: EffectiveProperty | undefined): boolean | undefined {
   if (!hasEffectiveValue(property)) return undefined;
-  const value = property.value.toLocaleLowerCase("en");
+  const value = property.value.toLowerCase();
   if (value === "true" || value === "1") return true;
   if (value === "false" || value === "0") return false;
   return undefined;
@@ -1190,14 +1196,20 @@ function validateUnitConstraints(
   for (const file of files) {
     const effective = effectiveByEntry.get(pathKey(file.path));
     if (effective === undefined) continue;
+    const cached = unitChecks.get(effective);
+    if (cached) {
+      diagnostics.push(...cached);
+      continue;
+    }
+    const start = diagnostics.length;
     const properties = new Map(
       effective.properties.map((property) => [
-        `${property.section.toLocaleLowerCase("en")}\0${property.key.toLocaleLowerCase("en")}`,
+        `${property.section.toLowerCase()}\0${property.key.toLowerCase()}`,
         property,
       ]),
     );
     const property = (section: string, key: string): EffectiveProperty | undefined =>
-      properties.get(`${section.toLocaleLowerCase("en")}\0${key.toLocaleLowerCase("en")}`);
+      properties.get(`${section.toLowerCase()}\0${key.toLowerCase()}`);
 
     const report = (
       code: string,
@@ -1223,7 +1235,7 @@ function validateUnitConstraints(
     const projectileSections = new Set(
       effective.properties
         .filter((value) => !value.key.startsWith("@"))
-        .map((value) => value.section.toLocaleLowerCase("en"))
+        .map((value) => value.section.toLowerCase())
         .filter((section) => section.startsWith("projectile_")),
     );
     for (const section of projectileSections) {
@@ -1253,7 +1265,7 @@ function validateUnitConstraints(
     }
 
     for (const value of effective.properties) {
-      const key = value.key.toLocaleLowerCase("en");
+      const key = value.key.toLowerCase();
       if (key !== "updateunitmemory" && !key.startsWith("setunitmemory")) continue;
       for (const assignment of splitTopLevelAssignments(value.value)) {
         const operator = /^\s*[\p{L}_][\p{L}\p{N}_]*(?:\s*\[[^\]]+\])?\s*([+\-*/%]=)/u.exec(assignment)?.[1];
@@ -1271,28 +1283,28 @@ function validateUnitConstraints(
     const defineUnitMemory = property("core", "defineUnitMemory");
     if (hasEffectiveValue(defineUnitMemory)) {
       for (const name of parseMemoryDeclarations(defineUnitMemory.value)) {
-        declaredMemory.add(name.toLocaleLowerCase("en"));
+        declaredMemory.add(name.toLowerCase());
       }
     }
     for (const value of effective.properties) {
       const declaration = /^@memory\s+([\p{L}_][\p{L}\p{N}_]*)$/iu.exec(value.key.trim())?.[1];
-      if (declaration !== undefined) declaredMemory.add(declaration.toLocaleLowerCase("en"));
+      if (declaration !== undefined) declaredMemory.add(declaration.toLowerCase());
     }
     const missingMemory = new Map<string, EffectiveProperty>();
     for (const value of effective.properties) {
       if (isProseKey(value.key) && !value.value.includes("%{")) continue;
       for (const match of value.value.matchAll(/\bmemory\.([\p{L}_][\p{L}\p{N}_]*)/gu)) {
         const name = match[1];
-        if (name !== undefined && !declaredMemory.has(name.toLocaleLowerCase("en"))) {
-          missingMemory.set(name.toLocaleLowerCase("en"), value);
+        if (name !== undefined && !declaredMemory.has(name.toLowerCase())) {
+          missingMemory.set(name.toLowerCase(), value);
         }
       }
-      const key = value.key.toLocaleLowerCase("en");
+      const key = value.key.toLowerCase();
       if (key !== "updateunitmemory" && !key.startsWith("setunitmemory")) continue;
       for (const assignment of splitTopLevelAssignments(value.value)) {
         const name = /^\s*([\p{L}_][\p{L}\p{N}_]*)\s*=/u.exec(assignment)?.[1];
-        if (name !== undefined && !declaredMemory.has(name.toLocaleLowerCase("en"))) {
-          missingMemory.set(name.toLocaleLowerCase("en"), value);
+        if (name !== undefined && !declaredMemory.has(name.toLowerCase())) {
+          missingMemory.set(name.toLowerCase(), value);
         }
       }
     }
@@ -1365,7 +1377,7 @@ function validateUnitConstraints(
       }
     }
 
-    const sections = new Set(effective.properties.filter((item) => !item.key.startsWith("@")).map((item) => item.section.toLocaleLowerCase("en")));
+    const sections = new Set(effective.properties.filter((item) => !item.key.startsWith("@")).map((item) => item.section.toLowerCase()));
     for (const rule of REQUIRED_NAMED_SECTION_PROPERTIES) {
       for (const section of sections) {
         if (!section.startsWith(rule.prefix) || hasEffectiveValue(property(section, "@copyFromSection"))) continue;
@@ -1397,8 +1409,8 @@ function validateUnitConstraints(
           const endpoint = property(section, key);
           if (
             hasEffectiveValue(endpoint) &&
-            endpoint.value.toLocaleUpperCase("en") !== "NONE" &&
-            (!hasEffectiveValue(beamImage) || beamImage.value.toLocaleUpperCase("en") === "NONE")
+            endpoint.value.toUpperCase() !== "NONE" &&
+            (!hasEffectiveValue(beamImage) || beamImage.value.toUpperCase() === "NONE")
           ) {
             report(
               "RWMOD_REQUIRED_DEPENDENCY",
@@ -1530,7 +1542,7 @@ function validateUnitConstraints(
     const turretImage = property("graphics", "image_turret");
     if (
       (effectiveNumber(scaleTurretImagesTo) ?? -1) > 0 &&
-      (!hasEffectiveValue(turretImage) || turretImage.value.toLocaleUpperCase("en") === "NONE")
+      (!hasEffectiveValue(turretImage) || turretImage.value.toUpperCase() === "NONE")
     ) {
       report(
         "RWMOD_REQUIRED_DEPENDENCY",
@@ -1585,6 +1597,7 @@ function validateUnitConstraints(
         { requiredKey: "isMelee" },
       );
     }
+    unitChecks.set(effective, diagnostics.slice(start));
   }
   return diagnostics;
 }
@@ -1743,12 +1756,62 @@ export interface AnalysisResult {
   readonly diagnostics: readonly Diagnostic[];
 }
 
+// 复用消费者的局部结果，全局资源、别名、跨单位冲突和引用解析仍按本轮符号表计算。
+const entriesByAnalysis = new WeakMap<AnalysisResult, {
+  config: string;
+  hashes: Map<string, string>;
+  entries: Map<string, EffectiveResult>;
+}>();
+const extracted = new WeakMap<EffectiveResult, readonly ProjectReference[]>();
+const propertyChecks = new WeakMap<EffectiveResult, readonly Diagnostic[]>();
+const unitChecks = new WeakMap<EffectiveResult, readonly Diagnostic[]>();
+
+function declarations(config: ProjectConfig, configFiles: readonly IndexedConfigFile[], symbols: readonly ProjectSymbol[], inheritanceOnly = false) {
+  const symbolsByScope = new Map(symbols.flatMap((symbol) => [
+    [scopedSymbolKey(symbol.kind, symbol.path, symbol.name), symbol] as const,
+    ...(symbol.section === undefined || symbol.kind === "unit" || symbol.kind === "memory" || symbol.kind === "tag" ? [] : [[scopedSymbolKey(symbol.kind, symbol.path, symbol.section), symbol] as const]),
+  ]));
+  const rawReferences: ProjectReference[] = [];
+  const sourceProperties = new Map<string, { file: IndexedConfigFile; node: PropertyNode; symbol: ProjectSymbol }>();
+  const counts = new Map<string, number>();
+  const extensions = new Set(config.assetExtensions.map((extension) => extension.toLowerCase()));
+  for (const file of configFiles) {
+    addImplicitAllUnitsReference(rawReferences, counts, file, configFiles, symbolsByScope);
+    for (const node of file.document.nodes) {
+      if (node.kind !== "property") continue;
+      if (inheritanceOnly && (node.section !== "core" || node.key !== "copyFrom")) continue;
+      const symbol = sourceSymbol(symbolsByScope, file, node);
+      sourceProperties.set(`${file.path}\0${node.valueRange.startByte}`, { file, node, symbol });
+      extractPropertyReferences(rawReferences, counts, file, node, symbol, extensions);
+    }
+  }
+  const fileReferences = resolveReferences(rawReferences.filter((reference) => reference.kind === "fileInherits"), symbols, configFiles).references;
+  return { rawReferences, fileReferences, sourceProperties, counts, extensions };
+}
+
+export function hasMapCompanion(asset: IndexedAsset): boolean {
+  if (!/_map\.png$/iu.test(asset.path)) return false;
+  const stem = asset.absolutePath.slice(0, -8);
+  return existsSync(stem + ".tmx") || existsSync(stem + ".TMX");
+}
+
+export function fileInheritance(config: ProjectConfig, files: readonly IndexedConfigFile[]) {
+  return declarations(config, files, buildSymbols(files, []), true).fileReferences;
+}
+
 export function analyzeProject(
   config: ProjectConfig,
   configFiles: readonly IndexedConfigFile[],
   assets: readonly IndexedAsset[],
   includeOrphanAssetDiagnostics: boolean,
+  baseline?: AnalysisResult,
 ): AnalysisResult {
+  const previous = baseline && entriesByAnalysis.get(baseline);
+  const configKey = JSON.stringify(config);
+  const hashes = new Map(configFiles.map(file => [file.path, file.contentHash]));
+  // 新增、删除或改名可能改变目录模板或使未解析的父文件出现。
+  const samePaths = previous?.config === configKey && hashes.size === previous.hashes.size &&
+    configFiles.every(file => previous.hashes.has(file.path));
   const rawSymbols = buildSymbols(configFiles, assets);
   const symbols: ProjectSymbol[] = rawSymbols.map((symbol) => symbol.kind === "unit" ? { ...symbol, metadata: { ...symbol.metadata, loadable: false } } : symbol);
   const symbolIndexById = new Map<string, number>();
@@ -1756,31 +1819,18 @@ export function analyzeProject(
   for (let i = 0; i < symbols.length; i += 1) {
     const sym = symbols[i]!;
     symbolIndexById.set(sym.symbolId, i);
-    if (sym.kind === "tag") tagNamesLower.add(sym.name.toLocaleLowerCase("en"));
+    if (sym.kind === "tag") tagNamesLower.add(sym.name.toLowerCase());
   }
-  const symbolsByScope = new Map(symbols.flatMap((symbol) => [
-    [scopedSymbolKey(symbol.kind, symbol.path, symbol.name), symbol] as const,
-    ...(symbol.section === undefined || symbol.kind === "unit" || symbol.kind === "memory" || symbol.kind === "tag" ? [] : [[scopedSymbolKey(symbol.kind, symbol.path, symbol.section), symbol] as const]),
-  ]));
-  const rawReferences: ProjectReference[] = [];
-  const counts = new Map<string, number>();
-  const extensions = new Set(config.assetExtensions.map((extension) => extension.toLocaleLowerCase("en")));
-  for (const file of configFiles) {
-    addImplicitAllUnitsReference(rawReferences, counts, file, configFiles, symbolsByScope);
-    for (const node of file.document.nodes) {
-      if (node.kind === "property") extractPropertyReferences(rawReferences, counts, file, node, sourceSymbol(symbolsByScope, file, node), extensions);
-    }
-  }
-  const fileReferences = resolveReferences(rawReferences.filter((reference) => reference.kind === "fileInherits"), symbols, configFiles).references;
+  const { rawReferences, fileReferences, sourceProperties, counts, extensions } = declarations(config, configFiles, symbols);
   const effectiveIndex = { config, configFiles, references: fileReferences };
   const effectiveByEntry = new Map<string, EffectiveResult>();
-  const sourceProperties = new Map<string, { file: IndexedConfigFile; node: PropertyNode }>();
   for (const file of configFiles) {
-    for (const node of file.document.nodes) if (node.kind === "property") sourceProperties.set(`${file.path}\0${node.valueRange.startByte}`, { file, node });
     if (!isLoadableEntry(file)) continue;
-    const effective = resolveEffective(effectiveIndex, file.path);
+    const prior = samePaths ? previous.entries.get(pathKey(file.path)) : undefined;
+    const effective = prior && prior.path === file.path && prior.inheritanceOrder.every(path => hashes.get(path) === previous!.hashes.get(path))
+      ? prior : resolveEffective(effectiveIndex, file.path);
     effectiveByEntry.set(pathKey(file.path), effective);
-    const core = new Map(effective.properties.filter((property) => property.section.toLocaleLowerCase("en") === "core").map((property) => [property.key.toLocaleLowerCase("en"), property]));
+    const core = new Map(effective.properties.filter((property) => property.section.toLowerCase() === "core").map((property) => [property.key.toLowerCase(), property]));
     const name = core.get("name");
     if (name !== undefined) {
       const id = symbolId("unit", file.path, name.value);
@@ -1804,7 +1854,7 @@ export function analyzeProject(
     for (const property of effective.properties) {
       if (!/^(?:tags|temporarilyaddtags|globallyaddtags|addglobalteamtags)$/iu.test(property.key)) continue;
       for (const name of parseTags(property.value)) {
-        const lowerTag = name.toLocaleLowerCase("en");
+        const lowerTag = name.toLowerCase();
         if (tagNamesLower.has(lowerTag)) continue;
         tagNamesLower.add(lowerTag);
         const tagId = symbolId("tag", property.sourcePath, name);
@@ -1828,7 +1878,14 @@ export function analyzeProject(
     return consumers.map((consumerPath) => ({ ...reference, consumerPath, referenceId: makeStableId("reference", { original: reference.referenceId, consumerPath }) }));
   });
   for (const effective of effectiveByEntry.values()) {
-    const coreLoadPath = effective.properties.find((property) => property.section.toLocaleLowerCase("en") === "core" && property.key.toLocaleLowerCase("en") === "overrideresourceloadpath");
+    const cached = extracted.get(effective);
+    if (cached) {
+      // 多个消费者共享声明的出现次数，较早入口变更后必须重新编号。
+      for (const ref of cached) pushReference(references, counts, ref);
+      continue;
+    }
+    const start = references.length;
+    const coreLoadPath = effective.properties.find((property) => property.section.toLowerCase() === "core" && property.key.toLowerCase() === "overrideresourceloadpath");
     let resourceLoadPath = effective.path;
     const resourceNamespace = coreLoadPath === undefined ? undefined : externalNamespace(coreLoadPath.value);
     if (coreLoadPath !== undefined) {
@@ -1840,8 +1897,9 @@ export function analyzeProject(
       if (property.value === "IGNORE") continue;
       const source = sourceProperties.get(`${property.sourcePath}\0${property.range.startByte}`);
       if (source === undefined) continue;
-      extractPropertyReferences(references, counts, source.file, source.node, sourceSymbol(symbolsByScope, source.file, source.node), extensions, { ...property, consumerPath: effective.path, resourceLoadPath, ...(resourceNamespace === undefined ? {} : {resourceNamespace}) });
+      extractPropertyReferences(references, counts, source.file, source.node, source.symbol, extensions, { ...property, consumerPath: effective.path, resourceLoadPath, ...(resourceNamespace === undefined ? {} : {resourceNamespace}) });
     }
+    extracted.set(effective, references.slice(start));
   }
   const effectiveSources = new Set(references.map((reference) => `${reference.path}\0${reference.valueRange?.startByte}\0${reference.kind}\0${reference.targetKind ?? ""}`));
   const rawOnly = rawReferences.filter((reference) => reference.kind !== "fileInherits" &&
@@ -1875,10 +1933,7 @@ export function analyzeProject(
     for (const asset of symbols.filter((symbol) => symbol.kind === "asset")) {
       if (!usedAssets.has(asset.symbolId)) {
         const indexedAsset = assetByPath.get(asset.path);
-        if (indexedAsset !== undefined && /_map\.png$/iu.test(indexedAsset.path)) {
-          const stem = indexedAsset.absolutePath.slice(0, -8);
-          if (existsSync(`${stem}.tmx`) || existsSync(`${stem}.TMX`)) continue;
-        }
+        if (indexedAsset && hasMapCompanion(indexedAsset)) continue;
         diagnostics.push(
           createDiagnostic({
             projectId: config.projectId,
@@ -1893,9 +1948,11 @@ export function analyzeProject(
     }
   }
 
-  return {
+  const result = {
     symbols,
     references: resolution.references,
     diagnostics: diagnostics.sort((left, right) => left.diagnosticId.localeCompare(right.diagnosticId, "en")),
   };
+  entriesByAnalysis.set(result, { config: configKey, hashes, entries: effectiveByEntry });
+  return result;
 }

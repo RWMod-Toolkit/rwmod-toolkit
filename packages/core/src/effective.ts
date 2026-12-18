@@ -52,11 +52,11 @@ function findFile(index: EffectiveIndex, path: string): IndexedConfigFile | unde
 }
 
 export function isLoadableEntry(file: IndexedConfigFile): boolean {
-  if (extname(file.path).toLocaleLowerCase("en") !== ".ini") return false;
+  if (extname(file.path).toLowerCase() !== ".ini") return false;
   const flag = file.document.nodes.findLast((node): node is PropertyNode =>
     node.kind === "property" && node.section === "core" &&
     node.key === "dont_load");
-  return !["true", "1"].includes(flag?.value.toLocaleLowerCase("en") ?? "");
+  return !["true", "1"].includes(flag?.value.toLowerCase() ?? "");
 }
 
 const effectiveCache = new WeakMap<EffectiveIndex, Map<string, EffectiveResult>>();
@@ -76,10 +76,12 @@ export function resolveEffective(index: EffectiveIndex, path: string, sectionFil
   const key = pathKey(path);
   const cached = cache.get(key) ?? resolveUnfiltered(index, path);
   cache.set(key, cached);
-  return sectionFilter === undefined ? cached : {
+  if (sectionFilter === undefined) return cached;
+  const match = sectionFilter.toLowerCase();
+  return {
     ...cached,
-    sections: cached.sections.filter((section) => section.name.toLocaleLowerCase("en") === sectionFilter.toLocaleLowerCase("en")),
-    properties: cached.properties.filter((property) => property.section.toLocaleLowerCase("en") === sectionFilter.toLocaleLowerCase("en")),
+    sections: cached.sections.filter((section) => section.name.toLowerCase() === match),
+    properties: cached.properties.filter((property) => property.section.toLowerCase() === match),
   };
 }
 
@@ -109,7 +111,7 @@ function resolveUnfiltered(index: EffectiveIndex, path: string): EffectiveResult
     active.push(key);
     order.unshift(file.path);
     const skipped = new Set([...sections].filter(([, properties]) =>
-      ["true", "1"].includes(properties.get("@copyFrom_skipThisSection")?.value.toLocaleLowerCase("en") ?? ""))
+      ["true", "1"].includes(properties.get("@copyFrom_skipThisSection")?.value.toLowerCase() ?? ""))
       .map(([section]) => section));
     const local = new Map<string, Map<string, EffectiveProperty>>();
     for (const node of file.document.nodes) {

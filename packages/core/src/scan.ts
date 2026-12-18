@@ -1,8 +1,8 @@
-import { opendir, readFile, realpath, stat } from "node:fs/promises";
+import { opendir, readFile, realpath } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { parseRwmod, type SectionNode } from "@rwmod/parser";
 import { canonicalJson, sha256, type ProjectConfig, ProjectConfigSchema, type Diagnostic, type JsonValue } from "@rwmod/schema";
-import { analyzeProject } from "./analysis.js";
+import { analyzeProject, fileInheritance, hasMapCompanion } from "./analysis.js";
 import { parseAssetVisualMetadata } from "./asset-visual.js";
 import { loadProjectConfig } from "./config.js";
 import { createDiagnostic } from "./diagnostics.js";
@@ -24,7 +24,6 @@ const NAMED_SECTION_PREFIXES = [
 interface DiscoveredFile {
   readonly absolutePath: string;
   readonly path: string;
-  readonly size: number;
   readonly kind: "config" | "asset";
 }
 
@@ -105,8 +104,7 @@ async function discoverFiles(
           ? "asset"
           : undefined;
       if (kind === undefined) continue;
-      const info = await stat(absolutePath);
-      files.push({ absolutePath, path: projectPath, size: info.size, kind });
+      files.push({ absolutePath, path: projectPath, kind });
     }
   }
 
@@ -137,10 +135,9 @@ async function mapLimited<T, R>(
   return output;
 }
 
-export async function scanProject(
-  pathOrDirectory: string,
-  options: ScanOptions & { readonly overlay?: ReadonlyMap<string, Uint8Array | null>; readonly sourceRoot?: string; readonly searchParents?: boolean; readonly baseline?: Pick<ProjectIndex, "configFiles" | "assets"> } = {},
-): Promise<ProjectIndex> {
+type ProjectScanOptions = ScanOptions & { readonly overlay?: ReadonlyMap<string, Uint8Array | null>; readonly sourceRoot?: string; readonly searchParents?: boolean; readonly baseline?: Pick<ProjectIndex, "configFiles" | "assets"> };
+
+async function readInputs(pathOrDirectory: string, options: ProjectScanOptions) {
   const current = await loadProjectConfig(pathOrDirectory, { allowMissing: true, searchParents: options.searchParents ?? true });
   const configContent = options.overlay?.get("rwmod.config.json");
   const loaded = configContent === undefined || configContent === null ? current : {
@@ -164,28 +161,61 @@ export async function scanProject(
     loaded.config.projectId,
     options.signal,
   );
-  const configFiles: IndexedConfigFile[] = [];
-  const assets: IndexedAsset[] = [];
-  const diagnostics: Diagnostic[] = [...discovered.diagnostics];
-  const emptySections: { readonly path: string; readonly node: SectionNode; readonly duplicate: boolean }[] = [];
-  const casePaths = new Map<string, string>();
-
   const files = new Map(discovered.files.map((file) => [file.path, file]));
   for (const [path, content] of options.overlay ?? []) {
     if (content === null) { files.delete(path); continue; }
     if (!includedByRules(path, loaded.config.packing.include, loaded.config.packing.exclude)) continue;
     const extension = extname(path).toLocaleLowerCase("en");
     const kind = configExtensions.has(extension) ? "config" : assetExtensions.has(extension) ? "asset" : undefined;
-    if (kind !== undefined) files.set(path, { path, absolutePath: resolve(root, path), size: content.length, kind });
+    if (kind !== undefined) files.set(path, { path, absolutePath: resolve(root, path), kind });
   }
   const indexed = await mapLimited([...files.values()].sort((left, right) => left.path.localeCompare(right.path, "en")), 16, async (file) => {
     options.signal?.throwIfAborted();
-    const content = Buffer.from(options.overlay?.get(file.path) ?? await readFile(file.absolutePath));
+    const overlay = options.overlay?.get(file.path);
+    const content = overlay ? Buffer.from(overlay) : await readFile(file.absolutePath);
     return { file, content, contentHash: sha256(content) };
   });
 
-  const cachedConfigs = new Map(options.baseline?.configFiles.map((file) => [file.path, file]));
-  const cachedAssets = new Map(options.baseline?.assets.map((asset) => [asset.path, asset]));
+  const projectHash = indexedProjectHash(loaded.config, indexed.map(item => ({ path: item.file.path, hash: item.contentHash })));
+  return { root, loaded, indexed, projectHash, discovered };
+}
+
+// 与完整扫描共用发现规则、读盘和摘要，仿真校验无需构造符号或诊断。
+export async function scanProjectIdentity(pathOrDirectory: string): Promise<Pick<ProjectIndex, "root" | "config" | "configPath" | "projectHash">> {
+  const { root, loaded, projectHash } = await readInputs(pathOrDirectory, {});
+  return { root, config: loaded.config, configPath: loaded.configPath, projectHash };
+}
+
+export async function scanProjectHash(pathOrDirectory: string): Promise<string> {
+  return (await scanProjectIdentity(pathOrDirectory)).projectHash;
+}
+
+/** 仅展开配置文件继承，跳过不参与有效值计算的全项目诊断与素材引用。 */
+export async function readEffective(pathOrDirectory: string, path: string, section?: string) {
+  const { loaded, indexed } = await readInputs(pathOrDirectory, {});
+  const configFiles = indexed.filter(item => item.file.kind === "config").map(({ file, content, contentHash }) => ({
+    path: file.path, absolutePath: file.absolutePath, contentHash, size: content.length, document: parseRwmod(content),
+  }));
+  const config = loaded.config;
+  return resolveEffective({ config, configFiles, references: fileInheritance(config, configFiles) }, path, section);
+}
+
+// 仅借用最近一次真实扫描。候选变更不会替换磁盘快照，且每次仍按实际字节重新校验。
+let recent: WeakRef<ProjectIndex> | undefined;
+const scans = new WeakMap<readonly IndexedConfigFile[], { hash: string; companions: string; analysis: ReturnType<typeof analyzeProject> }>();
+
+export async function scanProject(pathOrDirectory: string, options: ProjectScanOptions = {}): Promise<ProjectIndex> {
+  const { root, loaded, indexed, projectHash, discovered } = await readInputs(pathOrDirectory, options);
+  const priorIndex = recent?.deref();
+  const baseline = options.baseline ?? (priorIndex?.root === root ? priorIndex : undefined);
+  const configFiles: IndexedConfigFile[] = [];
+  const assets: IndexedAsset[] = [];
+  const diagnostics: Diagnostic[] = [...discovered.diagnostics];
+  const emptySections: { readonly path: string; readonly node: SectionNode; readonly duplicate: boolean }[] = [];
+  const casePaths = new Map<string, string>();
+
+  const cachedConfigs = new Map(baseline?.configFiles.map((file) => [file.path, file]));
+  const cachedAssets = new Map(baseline?.assets.map((asset) => [asset.path, asset]));
   for (const item of indexed) {
     const prior = casePaths.get(pathKey(item.file.path));
     if (prior !== undefined && prior !== item.file.path) {
@@ -210,7 +240,7 @@ export async function scanProject(
         path: item.file.path,
         absolutePath: item.file.absolutePath,
         contentHash: item.contentHash,
-        size: item.file.size,
+        size: item.content.byteLength,
         ...(visual === undefined ? {} : { visual }),
       });
       continue;
@@ -221,7 +251,7 @@ export async function scanProject(
       path: item.file.path,
       absolutePath: item.file.absolutePath,
       contentHash: item.contentHash,
-      size: item.file.size,
+      size: item.content.byteLength,
       document,
     });
     for (const issue of document.issues) {
@@ -293,12 +323,13 @@ export async function scanProject(
 
   configFiles.sort((left, right) => left.path.localeCompare(right.path, "en"));
   assets.sort((left, right) => left.path.localeCompare(right.path, "en"));
-  const analysis = analyzeProject(
-    loaded.config,
-    configFiles,
-    assets,
-    options.includeOrphanAssetDiagnostics ?? true,
-  );
+  const orphans = options.includeOrphanAssetDiagnostics ?? true;
+  const previous = baseline && scans.get(baseline.configFiles);
+  // 地图伴图是否孤立取决于配置与素材集合之外的 TMX 文件。
+  const companions = orphans ? JSON.stringify(assets.filter(hasMapCompanion).map(asset => asset.path)) : "";
+  const reuse = previous?.hash === projectHash && previous.companions === companions;
+  const analysis = reuse ? previous.analysis : analyzeProject(loaded.config, configFiles, assets, orphans, previous?.analysis);
+  scans.set(configFiles, { hash: projectHash, companions, analysis });
   diagnostics.push(...analysis.diagnostics);
   const effectiveIndex = { config: loaded.config, configFiles, references: analysis.references };
   for (const empty of emptySections) {
@@ -323,9 +354,9 @@ export async function scanProject(
     }));
   }
 
-  const projectHash = indexedProjectHash(loaded.config, indexed.map(item => ({ path: item.file.path, hash: item.contentHash })));
 
-  return {
+
+  const result: ProjectIndex = {
     config: loaded.config,
     configPath: loaded.configPath,
     root,
@@ -336,4 +367,6 @@ export async function scanProject(
     references: analysis.references,
     diagnostics: diagnostics.sort((left, right) => left.diagnosticId.localeCompare(right.diagnosticId, "en")),
   };
+  if (!options.overlay) recent = new WeakRef(result);
+  return result;
 }
