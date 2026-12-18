@@ -9,6 +9,8 @@ description: 查询并解释 RWMod/Luke 语模组代码、属性代码表、继�
 
 ## 查询流程
 
+同一项目有多项独立读取时，优先合并到 `project_batch` 或 `rwmod project batch --requests requests.json --project <项目> --json`。每批 1 到 32 项，按顺序返回。根据问题选用 `query`、`read`、`summary`、`effective`、`references`、`knowledge` 或 `recipes`。图查询与读取共用一次同步。只想知道一个属性来自哪里时，可直接用 `effective` 指定 `path`、`section` 和 `key`。需要完整引用或图节点元数据时给对应请求加 `full: true`。依赖上一步结果的查询留到下一批。
+
 1. 调用 `project_summary` 确认白名单 `projectId`、目标版本和 `codeGraph` 状态。
 2. `codeGraph.preferredForRead=true` 时先用 `codegraph_query` 定位文件、节或实体，再用 `codegraph_read` 读取源码和关系轨迹；外部安装目录可由 `RWMOD_CODEGRAPH_HOME` 绑定。能力存在但不含 `rwmod` 节点时直接失败，不回退到通用语法。
 3. 用 `inspect_symbol` 核对工具包稳定符号 ID。用户给了路径时仍只传根内相对路径。

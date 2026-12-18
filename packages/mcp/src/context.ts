@@ -1,3 +1,4 @@
+import { readProjectBatch, type BatchItems } from "./batch.js";
 import {
   applyChangePlan as applyProjectChangePlan,
   assertVisualAgentActive,
@@ -145,6 +146,16 @@ export class RwmodMcpContext implements Disposable {
     return status;
   }
 
+  async projectBatch(projectId: string, requests: BatchItems, signal?: AbortSignal) {
+    const project = this.#project(projectId);
+    const batch = await readProjectBatch(project.configPath, requests, {
+      index: () => this.getProjectIndex(projectId, signal ? { signal } : {}),
+      search: (query, options) => this.searchKnowledge(query, options),
+    }, signal);
+    if (batch.status) this.#codeGraphStatuses.set(projectId, batch.status);
+    return batch;
+  }
+
   async queryCodeGraph(
     projectId: string,
     query: string,
@@ -288,7 +299,8 @@ export class RwmodMcpContext implements Disposable {
     let pending = this.#pendingIndexes.get(projectId);
     if (pending === undefined) {
       const epoch = this.#indexEpochs.get(projectId) ?? 0;
-      pending = scanProject(project.configPath).then((index) => {
+      const baseline = this.#indexes.get(projectId);
+      pending = scanProject(project.configPath, baseline ? { baseline } : {}).then((index) => {
         if (index.config.projectId !== projectId) {
           throw new Error(
             `白名单 projectId ${projectId} 与项目配置中的 ${index.config.projectId} 不一致`,

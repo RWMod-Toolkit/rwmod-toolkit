@@ -1,3 +1,4 @@
+import { BatchRequests } from "./batch.js";
 import { McpServer, fromJsonSchema, type CallToolResult, type JSONObject, type JsonSchemaType, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -51,7 +52,7 @@ export type RwmodMcpRuntime = Pick<
   | "queryExternalReferences"
   | "createChangePlan"
   | "applyChangePlan"
->;
+> & Partial<Pick<RwmodMcpContext, "projectBatch">>;
 
 export interface RwmodMcpServerOptions {
   readonly changeProjectIds?: readonly string[];
@@ -855,6 +856,21 @@ export async function createRwmodMcpServer(
       return context.getCodeGraphStatus(projectId, { refresh });
     }),
   );
+
+  if (context.projectBatch) {
+    const batch = context.projectBatch.bind(context);
+    server.registerTool(
+      "project_batch",
+      {
+        title: "批量读取项目、代码图、知识与配方",
+        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/references 复用项目快照，knowledge/recipes 返回精简条目。静态分页从 0 开始，原文行号从 1 开始。",
+        inputSchema: z.object({ projectId: ProjectIdSchema, requests: BatchRequests }).strict(),
+        outputSchema: z.object({ projectHash: z.string().optional(), status: CodeGraphStatusOutputSchema.optional(), results: z.array(z.json()) }).strict(),
+        annotations: ReadOnlyAnnotations,
+      },
+      async ({ projectId, requests }, request) => execute(() => batch(projectId, requests, request.mcpReq.signal)),
+    );
+  }
 
   server.registerTool(
     "codegraph_query",

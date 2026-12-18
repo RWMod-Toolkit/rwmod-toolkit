@@ -5,6 +5,7 @@ import {
   normalizeRelativePath,
   queryProject,
   resolveEffective,
+  readEffective,
   scanProject,
   describeAssetVisual,
   diffProjectIndexes,
@@ -110,6 +111,16 @@ export async function runProjectCommand(
     assertNoUnknownOptions(arguments_, ["project"]);
     if (arguments_.positionals.length > 0) throw new CliUsageError("project graph-status 不接受位置参数");
     return getRwmodCodeGraphStatus(projectLocation(arguments_));
+  }
+
+  if (subcommand === "batch") {
+    assertNoUnknownOptions(arguments_, ["project", "requests"]);
+    const file = option(arguments_, "requests");
+    if (!file || arguments_.positionals.length) throw new CliUsageError("project batch 需要 --requests <JSON 数组文件>");
+    const { BatchRequests, readProjectBatch } = await import("@rwmod/mcp");
+    const parsed = BatchRequests.safeParse(await readJson(resolve(file)));
+    if (!parsed.success) throw new CliUsageError(parsed.error.message);
+    return readProjectBatch(projectLocation(arguments_), parsed.data);
   }
 
   if (subcommand === "graph-query") {
@@ -528,8 +539,7 @@ function compactUnitActionsResult(
     assertNoUnknownOptions(arguments_, ["project", "path", "section"], ["sections-only", "full"]);
     const path = option(arguments_, "path") ?? arguments_.positionals[0];
     if (path === undefined) throw new CliUsageError("project effective 必须提供路径或 --path");
-    const index = await scanProject(projectLocation(arguments_));
-    const effective = resolveEffective(index, rootPath(path), option(arguments_, "section"));
+    const effective = await readEffective(projectLocation(arguments_), rootPath(path), option(arguments_, "section"));
     return compactEffectiveResult(effective, {
       sectionsOnly: arguments_.flags.has("sections-only"),
       full: arguments_.flags.has("full"),
@@ -595,5 +605,5 @@ function compactUnitActionsResult(
     return arguments_.flags.has("full") ? timingResult : compactTimingResult(timingResult);
   }
 
-  throw new CliUsageError("project 子命令必须是 summary、scan、graph-status、graph-query、graph-bridge、graph-read、diff、clean-artifacts、diagnose、refs、external-refs、assets、asset-visual、visual、effective 或 unit-actions");
+  throw new CliUsageError("project 子命令必须是 summary、batch、scan、graph-status、graph-query、graph-bridge、graph-read、diff、clean-artifacts、diagnose、refs、external-refs、assets、asset-visual、visual、effective 或 unit-actions");
 }

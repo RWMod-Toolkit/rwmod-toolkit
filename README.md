@@ -92,6 +92,25 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 工具包会自动检查内置扩展和同工作区 `codegraph-rwmod`。外部解压或源码目录可设置 `RWMOD_CODEGRAPH_HOME`。使用 `rwmod project graph-status --project <项目> --json` 查看机器语言 ID、补丁基线、补丁清单哈希、解析器版本与索引状态。就绪后使用 `graph-query` 和 `graph-read`。请使用含 RWMod 补丁的入口。需要把图节点作为变更依据时，使用 `rwmod project graph-bridge <query> --spec-id <specId> --json` 或 MCP 的 `codegraph_bridge`，将结果放入 ChangePlan 的 `metadata.graphBridge`。工具会绑定项目哈希、ProjectIndex 符号范围和补丁来源，快照过期或路径不一致时拒绝计划。
 
+### 一次读取多个结果
+
+同一项目有多项只读任务时，可调用 MCP 的 `project_batch`，或把请求数组保存为 `requests.json` 后运行 `rwmod project batch --project <项目> --requests requests.json --json`。MCP 参数为 `projectId` 和 `requests`，返回顺序与输入相同。下面的文件名和单位名需替换为项目中的实际名称。
+
+```json
+[
+  { "op": "query", "query": "scout", "kind": "unit", "limit": 1 },
+  { "op": "read", "file": "units/scout.ini", "offset": 1, "limit": 12 },
+  { "op": "effective", "path": "units/scout.ini", "section": "core", "key": "maxHp" },
+  { "op": "references", "target": "scout", "limit": 5 },
+  { "op": "knowledge", "query": "maxHp" },
+  { "op": "recipes", "query": "action" }
+]
+```
+
+每批支持 1 到 32 项。只有 `query` 和 `read` 需要工程图，两者共享一次同步。新版扩展通过单个进程完成整批图操作。文件行号从 1 开始，列表分页从 0 开始。`query` 默认只列节点位置和标识，`references` 按源文件分组，两者可加 `"full": true` 查看完整条目。未安装配方库时，`recipes` 返回 `available: false`。
+
+`summary`、`effective` 和 `references` 共用一份项目快照。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
+
 ## 用模拟器验证行为
 
 模拟器基于 [yomi2539/RWX](https://github.com/yomi2539/RWX) 的还原工作。Windows x64 桌面便携包已构建，带有运行所需的 JRE 与原生库，接入时无需下载引擎源码。模拟器仓库提供引擎和接入层源码。运行资源与依赖详见[模拟器构建说明](https://github.com/RWMod-Toolkit/rwmod-simulator#从源码构建)。使用已含模拟器的 Pro 或 Ultimate 时可直接登记内置目录。单独安装时，将 `$simulatorHome` 改成直接包含 `rwmod-simulator.exe` 的目录。下例在工作目录内保存本机映射，请勿将它提交到模组仓库。
@@ -116,6 +135,8 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 详见[仿真命令与证据读取](skills/rwmod-simulator/references/cli.md)和[模拟器使用说明](https://github.com/RWMod-Toolkit/rwmod-simulator#readme)。
 
 离线查询可使用 `rwmod project unit-actions --project <config> --path <unit.ini> --json`。它展开 `copyFrom` 与目录级 `all-units.template`，读取 `action_`、`hiddenAction_` 和 `canBuild_` 的标题、描述、价格原文、生产目标、可见/锁定条件及属性来源证据。结果明确标记 `static:true`，不对 LogicBoolean、资源或科技锁定作运行时猜测。
+
+查看近期结果可用 `rwmod sim run-list --history --offset 0 --limit 10 --project <项目>`。本地汇总 `.rwmod/simulator/runs/history-cache.json` 可从原始记录和单条索引重建。置顶和清理仍会核对单条记录。运行结果中的 `timingMs` 以毫秒计，批次列出项目指纹和输入准备耗时，单场列出启动、运行、停止和记录等阶段。启动细项包含在启动总耗时内，并行任务的等待时间可能重叠。
 
 ## 交付边界
 

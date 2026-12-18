@@ -8,6 +8,7 @@ import { loadProjectConfig } from "./config.js";
 import { normalizeRelativePath } from "./paths.js";
 
 const executeFile = promisify(execFile);
+const batchExtensions = new WeakSet<RwmodCodeGraphCapability>();
 const REQUIRED_PATCH_FILES = [
   "src/extraction/languages/rwmod.ts",
   "src/extraction/wasm/tree-sitter-rwmod.wasm",
@@ -183,7 +184,7 @@ async function capability(home: string): Promise<RwmodCodeGraphCapability> {
   if (typeof codegraphVersion !== "string" || codegraphVersion.length === 0) {
     throw new Error(`CodeGraph 版本信息无效：${root}`);
   }
-  return {
+  const result: RwmodCodeGraphCapability = {
     languageId: "rwmod",
     baselineCommit,
     patchManifestHash: sha256(manifestBytes),
@@ -196,6 +197,8 @@ async function capability(home: string): Promise<RwmodCodeGraphCapability> {
     entryPath,
     provenance: selected.provenance,
   };
+  if (files.includes("src/rwmod-batch.ts")) batchExtensions.add(result);
+  return result;
 }
 
 interface DiscoveryCandidate {
@@ -248,14 +251,19 @@ export async function discoverRwmodCodeGraph(project?: string): Promise<RwmodCod
 async function executeCodeGraph(
   capability: RwmodCodeGraphCapability,
   arguments_: readonly string[],
+  stdin?: string,
 ): Promise<string> {
   try {
-    const { stdout } = await executeFile(process.execPath, [capability.entryPath, ...arguments_], {
+    const processResult = executeFile(process.execPath, [capability.entryPath, ...arguments_], {
       windowsHide: true,
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
     });
-    return stdout;
+    if (stdin !== undefined) {
+      // 子进程在读取请求前退出时，由 executeFile 返回它的失败原因。
+      processResult.child.stdin?.on("error", () => undefined).end(stdin);
+    }
+    return (await processResult).stdout;
   } catch (error) {
     const detail = error instanceof Error && "stderr" in error && typeof error.stderr === "string"
       ? error.stderr.trim()
@@ -267,8 +275,9 @@ async function executeCodeGraph(
 async function executeCodeGraphJson(
   capability: RwmodCodeGraphCapability,
   arguments_: readonly string[],
+  stdin?: string,
 ): Promise<JsonValue> {
-  const stdout = await executeCodeGraph(capability, arguments_);
+  const stdout = await executeCodeGraph(capability, arguments_, stdin);
   try {
     return JSON.parse(stdout) as JsonValue;
   } catch (error) {
@@ -360,16 +369,25 @@ export async function getRwmodCodeGraphStatus(
     };
   }
 
+  return statusForExtension(paths, found, options);
+}
+
+async function statusForExtension(paths: CodeGraphProjectPaths, found: RwmodCodeGraphCapability, options: CodeGraphStatusOptions) {
   let status = await executeCodeGraphJson(found, ["status", "--json", paths.projectRoot]) as Readonly<Record<string, JsonValue>>;
-  let graphProjectRoot = reportedProjectRoot(status, paths);
-  let index = reportedIndex(status);
+  const graphProjectRoot = reportedProjectRoot(status, paths);
+  const index = reportedIndex(status);
   const synced = status["initialized"] === true && options.sync === true && index?.["reindexRecommended"] !== true;
   if (synced) {
     await executeCodeGraph(found, ["sync", graphProjectRoot]);
     status = await executeCodeGraphJson(found, ["status", "--json", graphProjectRoot]) as Readonly<Record<string, JsonValue>>;
-    graphProjectRoot = reportedProjectRoot(status, paths);
-    index = reportedIndex(status);
   }
+  return parseStatus(paths, found, status, synced);
+}
+
+function parseStatus(paths: CodeGraphProjectPaths, found: RwmodCodeGraphCapability,
+  status: Readonly<Record<string, JsonValue>>, synced: boolean): RwmodCodeGraphStatus {
+  const graphProjectRoot = reportedProjectRoot(status, paths);
+  const index = reportedIndex(status);
   const pending = pendingChanges(status["pendingChanges"]);
   const languages = Array.isArray(status["languages"])
     ? status["languages"].filter((language): language is string => typeof language === "string")
@@ -405,11 +423,7 @@ export async function getRwmodCodeGraphStatus(
   };
 }
 
-async function readyCodeGraph(pathOrDirectory: string): Promise<{
-  readonly capability: RwmodCodeGraphCapability;
-  readonly status: RwmodCodeGraphStatus;
-}> {
-  const status = await getRwmodCodeGraphStatus(pathOrDirectory, { sync: true });
+function readyCodeGraph(status: RwmodCodeGraphStatus) {
   if (!status.available || status.capability === undefined) {
     throw new Error("未发现具备 rwmod 语言能力的 codegraph-rwmod 扩展");
   }
@@ -422,56 +436,104 @@ async function readyCodeGraph(pathOrDirectory: string): Promise<{
   return { capability: status.capability, status };
 }
 
+export type RwmodCodeGraphRequest =
+  | { readonly op: "query"; readonly query: string; readonly kind?: string; readonly limit?: number }
+  | { readonly op: "read"; readonly name?: string; readonly file?: string; readonly offset?: number; readonly limit?: number };
+
+export type RwmodCodeGraphResult =
+  | { readonly op: "query"; readonly result: JsonValue }
+  | { readonly op: "read"; readonly text: string };
+
+function prepareRequest(input: RwmodCodeGraphRequest) {
+  if (input.op === "query") {
+    const query = input.query.trim();
+    if (!query || query.length > 512) throw new Error("CodeGraph 查询必须是 1..512 个字符");
+    const limit = input.limit ?? 10;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error("CodeGraph 查询 limit 必须是 1..50");
+    return { op: input.op, query, kind: input.kind, limit };
+  }
+  if (input.op !== "read" || (input.name === undefined && input.file === undefined)) throw new Error("CodeGraph 读取必须提供 name 或 file");
+  const name = input.name?.trim();
+  if (name !== undefined && (!name || name.length > 512)) throw new Error("CodeGraph 节点名称必须是 1..512 个字符");
+  const offset = input.offset ?? 1;
+  const limit = input.limit ?? 200;
+  if (!Number.isInteger(offset) || offset < 1) throw new Error("CodeGraph 读取 offset 必须是正整数");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 2_000) throw new Error("CodeGraph 读取 limit 必须是 1..2000");
+  // 与 node 命令保持一致。带路径分隔符的名称也要经过模组根目录检查。
+  const file = input.file ?? (name && /[\\/]/u.test(name) ? name : undefined);
+  return { op: input.op, name: input.file === undefined && file ? undefined : name,
+    file: file === undefined ? undefined : normalizeRelativePath(file), offset, limit };
+}
+
+/** 未提供批量协议的已发布扩展沿用原命令，同一批只执行一次同步。 */
+async function legacyRequest(ready: ReturnType<typeof readyCodeGraph>, input: ReturnType<typeof prepareRequest>): Promise<RwmodCodeGraphResult> {
+  const prefix = modRelativeRoot(ready.status);
+  if (input.op === "query") {
+    const args = ["query", input.query, "--path", ready.status.projectRoot, "--limit", String(input.limit), "--json"];
+    if (prefix) args.push("--path-prefix", prefix);
+    if (input.kind !== undefined) args.push("--kind", input.kind);
+    const result = await executeCodeGraphJson(ready.capability, args);
+    return { op: "query", result: filterQueryResult(result, ready.status, input.limit) };
+  }
+  const args = ["node"];
+  if (input.name !== undefined) args.push(input.name);
+  args.push("--path", ready.status.projectRoot);
+  if (input.file !== undefined) {
+    const file = prefix ? prefix + "/" + input.file : input.file;
+    args.push("--file", file, "--offset", String(input.offset), "--limit", String(input.limit));
+  }
+  return { op: "read", text: await executeCodeGraph(ready.capability, args) };
+}
+
+export async function batchRwmodCodeGraph(pathOrDirectory: string, requests: readonly RwmodCodeGraphRequest[]) {
+  if (requests.length < 1 || requests.length > 32) throw new Error("CodeGraph 批量查询必须包含 1..32 项");
+  const items = requests.map(prepareRequest);
+  const paths = await projectPaths(pathOrDirectory);
+  const found = await discoverRwmodCodeGraph(paths.projectRoot);
+  if (!found) throw new Error("未发现具备 rwmod 语言能力的 codegraph-rwmod 扩展");
+  if (!batchExtensions.has(found)) {
+    const ready = readyCodeGraph(await statusForExtension(paths, found, { sync: true }));
+    const results: RwmodCodeGraphResult[] = [];
+    for (const item of items) results.push(await legacyRequest(ready, item));
+    return { ...ready, results };
+  }
+
+  const payload = JSON.stringify({ modRoot: paths.modRoot, requests: items });
+  const raw = await executeCodeGraphJson(found, ["rwmod-batch", "--path", paths.projectRoot], payload);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw["results"]) ||
+      raw["results"].length !== items.length || !raw["status"] || typeof raw["status"] !== "object" ||
+      Array.isArray(raw["status"])) throw new Error("codegraph-rwmod 批量响应无效");
+  const ready = readyCodeGraph(parseStatus(paths, found, raw["status"], true));
+  const rows = raw["results"];
+  const results = items.map((input, i): RwmodCodeGraphResult => {
+    const row = rows[i];
+    if (!row || typeof row !== "object" || Array.isArray(row)) throw new Error("codegraph-rwmod 批量响应项无效");
+    if (row["op"] === "query" && input.op === "query" && Array.isArray(row["result"])) {
+      return { op: "query", result: filterQueryResult(row["result"], ready.status, input.limit) };
+    }
+    if (row["op"] === "read" && input.op === "read" && typeof row["text"] === "string") return { op: "read", text: row["text"] };
+    throw new Error("codegraph-rwmod 批量响应与请求不匹配");
+  });
+  return { ...ready, results };
+}
+
 export async function queryRwmodCodeGraph(
   pathOrDirectory: string,
   query: string,
   options: { readonly limit?: number; readonly kind?: string } = {},
-): Promise<{
-  readonly capability: RwmodCodeGraphCapability;
-  readonly status: RwmodCodeGraphStatus;
-  readonly result: JsonValue;
-}> {
-  const search = query.trim();
-  if (search.length === 0 || search.length > 512) throw new Error("CodeGraph 查询必须是 1..512 个字符");
-  const limit = options.limit ?? 10;
-  if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Error("CodeGraph 查询 limit 必须是 1..50");
-  const ready = await readyCodeGraph(pathOrDirectory);
-  const modPrefix = modRelativeRoot(ready.status);
-  const arguments_ = ["query", search, "--path", ready.status.projectRoot, "--limit", String(limit), "--json"];
-  if (modPrefix !== "") arguments_.push("--path-prefix", modPrefix);
-  if (options.kind !== undefined) arguments_.push("--kind", options.kind);
-  const result = await executeCodeGraphJson(ready.capability, arguments_);
-  return {
-    ...ready,
-    result: filterQueryResult(result, ready.status, limit),
-  };
+) {
+  const { results, ...ready } = await batchRwmodCodeGraph(pathOrDirectory, [{ op: "query", query, ...options }]);
+  const row = results[0];
+  if (row?.op !== "query") throw new Error("CodeGraph 查询结果无效");
+  return { ...ready, result: row.result };
 }
 
 export async function readRwmodCodeGraph(
   pathOrDirectory: string,
   input: { readonly name?: string; readonly file?: string; readonly offset?: number; readonly limit?: number },
-): Promise<{
-  readonly capability: RwmodCodeGraphCapability;
-  readonly status: RwmodCodeGraphStatus;
-  readonly text: string;
-}> {
-  if (input.name === undefined && input.file === undefined) throw new Error("CodeGraph 读取必须提供 name 或 file");
-  if (input.name !== undefined && (input.name.trim().length === 0 || input.name.length > 512)) {
-    throw new Error("CodeGraph 节点名称必须是 1..512 个字符");
-  }
-  const offset = input.offset ?? 1;
-  const limit = input.limit ?? 200;
-  if (!Number.isInteger(offset) || offset < 1) throw new Error("CodeGraph 读取 offset 必须是正整数");
-  if (!Number.isInteger(limit) || limit < 1 || limit > 2_000) throw new Error("CodeGraph 读取 limit 必须是 1..2000");
-  const ready = await readyCodeGraph(pathOrDirectory);
-  const arguments_ = ["node"];
-  if (input.name !== undefined) arguments_.push(input.name.trim());
-  arguments_.push("--path", ready.status.projectRoot);
-  if (input.file !== undefined) {
-    const relativeFile = normalizeRelativePath(input.file);
-    const modPrefix = modRelativeRoot(ready.status);
-    const graphFile = modPrefix === "" ? relativeFile : `${modPrefix}/${relativeFile}`;
-    arguments_.push("--file", graphFile, "--offset", String(offset), "--limit", String(limit));
-  }
-  return { ...ready, text: await executeCodeGraph(ready.capability, arguments_) };
+) {
+  const { results, ...ready } = await batchRwmodCodeGraph(pathOrDirectory, [{ op: "read", ...input }]);
+  const row = results[0];
+  if (row?.op !== "read") throw new Error("CodeGraph 读取结果无效");
+  return { ...ready, text: row.text };
 }
