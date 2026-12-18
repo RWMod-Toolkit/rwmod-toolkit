@@ -273,6 +273,14 @@ function resourceTargets(key: string, value: string): readonly { target: string;
   return targets;
 }
 
+function fileSymbol(file: IndexedConfigFile): ProjectSymbol {
+  return {
+    symbolId: symbolId("file", file.path, file.path),
+    kind: "file", name: file.path, path: file.path,
+    metadata: { contentHash: file.contentHash, size: file.size },
+  };
+}
+
 export function buildSymbols(
   configFiles: readonly IndexedConfigFile[],
   assets: readonly IndexedAsset[],
@@ -281,13 +289,7 @@ export function buildSymbols(
   const tags = new Map<string, ProjectSymbol>();
 
   for (const file of configFiles) {
-    symbols.push({
-      symbolId: symbolId("file", file.path, file.path),
-      kind: "file",
-      name: file.path,
-      path: file.path,
-      metadata: { contentHash: file.contentHash, size: file.size },
-    });
+    symbols.push(fileSymbol(file));
 
     const sectionOccurrences = new Map<string, number>();
     const entityOccurrences = new Map<string, number>();
@@ -1796,7 +1798,7 @@ export function hasMapCompanion(asset: IndexedAsset): boolean {
 }
 
 export function fileInheritance(config: ProjectConfig, files: readonly IndexedConfigFile[]) {
-  return declarations(config, files, buildSymbols(files, []), true).fileReferences;
+  return declarations(config, files, files.map(fileSymbol), true).fileReferences;
 }
 
 export function analyzeProject(

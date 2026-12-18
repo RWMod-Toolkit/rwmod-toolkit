@@ -137,7 +137,7 @@ async function mapLimited<T, R>(
 
 type ProjectScanOptions = ScanOptions & { readonly overlay?: ReadonlyMap<string, Uint8Array | null>; readonly sourceRoot?: string; readonly searchParents?: boolean; readonly baseline?: Pick<ProjectIndex, "configFiles" | "assets"> };
 
-async function readInputs(pathOrDirectory: string, options: ProjectScanOptions) {
+async function readInputs(pathOrDirectory: string, options: ProjectScanOptions, mode: "all" | "hash" | "inheritance" | "config" = "all") {
   const current = await loadProjectConfig(pathOrDirectory, { allowMissing: true, searchParents: options.searchParents ?? true });
   const configContent = options.overlay?.get("rwmod.config.json");
   const loaded = configContent === undefined || configContent === null ? current : {
@@ -150,7 +150,7 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions) 
     ),
   );
   const assetExtensions = new Set(
-    loaded.config.assetExtensions.map((extension) => extension.toLocaleLowerCase("en")),
+    mode === "config" ? [] : loaded.config.assetExtensions.map((extension) => extension.toLocaleLowerCase("en")),
   );
   const discovered = await discoverFiles(
     root,
@@ -173,7 +173,8 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions) 
     options.signal?.throwIfAborted();
     const overlay = options.overlay?.get(file.path);
     const content = overlay ? Buffer.from(overlay) : await readFile(file.absolutePath);
-    return { file, content, contentHash: sha256(content) };
+    const retain = mode !== "hash" && (file.kind === "config" || mode === "all");
+    return { file, content: retain ? content : Buffer.alloc(0), contentHash: sha256(content) };
   });
 
   const projectHash = indexedProjectHash(loaded.config, indexed.map(item => ({ path: item.file.path, hash: item.contentHash })));
@@ -182,7 +183,7 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions) 
 
 // 与完整扫描共用发现规则、读盘和摘要，仿真校验无需构造符号或诊断。
 export async function scanProjectIdentity(pathOrDirectory: string): Promise<Pick<ProjectIndex, "root" | "config" | "configPath" | "projectHash">> {
-  const { root, loaded, projectHash } = await readInputs(pathOrDirectory, {});
+  const { root, loaded, projectHash } = await readInputs(pathOrDirectory, {}, "hash");
   return { root, config: loaded.config, configPath: loaded.configPath, projectHash };
 }
 
@@ -191,13 +192,21 @@ export async function scanProjectHash(pathOrDirectory: string): Promise<string> 
 }
 
 /** 仅展开配置文件继承，跳过不参与有效值计算的全项目诊断与素材引用。 */
-export async function readEffective(pathOrDirectory: string, path: string, section?: string) {
-  const { loaded, indexed } = await readInputs(pathOrDirectory, {});
+async function inheritanceSnapshot(pathOrDirectory: string, mode: "config" | "inheritance") {
+  const { loaded, indexed, projectHash } = await readInputs(pathOrDirectory, {}, mode);
   const configFiles = indexed.filter(item => item.file.kind === "config").map(({ file, content, contentHash }) => ({
     path: file.path, absolutePath: file.absolutePath, contentHash, size: content.length, document: parseRwmod(content),
   }));
   const config = loaded.config;
-  return resolveEffective({ config, configFiles, references: fileInheritance(config, configFiles) }, path, section);
+  return { config, configFiles, references: fileInheritance(config, configFiles), projectHash };
+}
+
+export async function scanInheritance(pathOrDirectory: string) {
+  return inheritanceSnapshot(pathOrDirectory, "inheritance");
+}
+
+export async function readEffective(pathOrDirectory: string, path: string, section?: string) {
+  return resolveEffective(await inheritanceSnapshot(pathOrDirectory, "config"), path, section);
 }
 
 // 仅借用最近一次真实扫描。候选变更不会替换磁盘快照，且每次仍按实际字节重新校验。

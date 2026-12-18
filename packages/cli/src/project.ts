@@ -118,7 +118,21 @@ export async function runProjectCommand(
     const file = option(arguments_, "requests");
     if (!file || arguments_.positionals.length) throw new CliUsageError("project batch 需要 --requests <JSON 数组文件>");
     const { BatchRequests, readProjectBatch } = await import("@rwmod/mcp");
-    const parsed = BatchRequests.safeParse(await readJson(resolve(file)));
+    let input: unknown;
+    if (file === "-") {
+      if (process.stdin.isTTY) throw new CliUsageError("--requests - 需要从管道读取 JSON");
+      const parts: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of process.stdin) {
+        const part = Buffer.from(chunk);
+        bytes += part.length;
+        if (bytes > 1024 * 1024) throw new CliUsageError("批量输入超过 1 MiB");
+        parts.push(part);
+      }
+      try { input = JSON.parse(Buffer.concat(parts).toString("utf8").replace(/^\uFEFF/u, "")); }
+      catch { throw new CliUsageError("标准输入需要有效的 JSON 数组"); }
+    } else input = await readJson(resolve(file));
+    const parsed = BatchRequests.safeParse(input);
     if (!parsed.success) throw new CliUsageError(parsed.error.message);
     return readProjectBatch(projectLocation(arguments_), parsed.data);
   }

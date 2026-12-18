@@ -1,6 +1,6 @@
 import * as z from "zod/v4";
 import {
-  batchRwmodCodeGraph, paginateProjectItems, queryProject, resolveEffective, scanProject, scanProjectHash,
+  batchRwmodCodeGraph, paginateProjectItems, queryProject, resolveEffective, scanInheritance, scanProject, scanProjectHash,
   type ProjectIndex, type RwmodCodeGraphRequest,
 } from "@rwmod/core";
 import { ensureOfficialKnowledgeDatabase, KnowledgeStore, searchRecipes, type SearchResult } from "@rwmod/kb";
@@ -37,11 +37,13 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
       ...(r.file && { file: r.file }), ...(r.name && { name: r.name }) });
   }
   signal?.throwIfAborted();
-  const needIndex = requests.some(r => r.op === "summary" || r.op === "effective" || r.op === "references");
+  const effective = requests.some(r => r.op === "effective");
+  const needIndex = (effective && context !== undefined) || requests.some(r => r.op === "summary" || r.op === "references");
   const index = needIndex ? await (context ? context.index() : scanProject(project)) : undefined;
+  const snapshot = index ?? (effective ? await scanInheritance(project) : undefined);
   signal?.throwIfAborted();
   const graph = graphItems.length ? await batchRwmodCodeGraph(project, graphItems) : undefined;
-  if (graph && index && index.projectHash !== await scanProjectHash(project)) {
+  if (graph && snapshot && snapshot.projectHash !== await scanProjectHash(project)) {
     throw new Error("批量读取时项目已变化，请刷新索引后重试");
   }
   let store: KnowledgeStore | undefined;
@@ -72,7 +74,7 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
         }
         case "summary": return { op: r.op, ...queryProject(index!, { kind: "summary" }) };
         case "effective": {
-          const resolved = resolveEffective(index!, r.path, r.section);
+          const resolved = resolveEffective(snapshot!, r.path, r.section);
           const values = resolved.properties.filter(p => r.key === undefined || p.key === r.key);
           const selected = paginateProjectItems(values, r);
           return { op: r.op, ...selected, items: selected.items.map(({ key, value, sourcePath, sourceSection, range }) =>
@@ -96,6 +98,6 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
         }
       }
     });
-    return { ...(index && { projectHash: index.projectHash }), ...(graph && { status: graph.status }), results };
+    return { ...(snapshot && { projectHash: snapshot.projectHash }), ...(graph && { status: graph.status }), results };
   } finally { store?.close(); }
 }
