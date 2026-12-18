@@ -10,6 +10,7 @@ export * from "./default-knowledge.js";
 export * from "./fact-factory.js";
 export * from "./pipeline.js";
 export * from "./review.js";
+export { searchRecipes } from "./recipes.js";
 export * from "./search.js";
 export * from "./security.js";
 export * from "./source.js";

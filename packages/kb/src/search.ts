@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   ConflictRecordSchema,
@@ -78,36 +80,69 @@ function pragmaValue(row: unknown, key: string): unknown {
   return (row as Readonly<Record<string, unknown>>)[key];
 }
 
+interface Reader {
+  database: DatabaseSync;
+  version: ReturnType<DatabaseSync["prepare"]>;
+  dataVersion: unknown;
+  stamp: string;
+  pages: Map<string, SearchResult>;
+  users: number;
+}
+
+// 只在仍有调用方持有时共享只读连接。文件替换和 SQLite 原位提交都会使旧结果失效。
+const readers = new Map<string, Reader>();
+function openReader(path: string): Reader {
+  let database: DatabaseSync | undefined;
+  try {
+    const file = statSync(path, { bigint: true });
+    const stamp = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
+    const previous = readers.get(path);
+    if (previous?.stamp === stamp && previous.version.get()?.["data_version"] === previous.dataVersion) return previous;
+    database = new DatabaseSync(path, { readOnly: true });
+    const quickCheck = database.prepare("PRAGMA quick_check").get();
+    const applicationId = database.prepare("PRAGMA application_id").get();
+    const userVersion = database.prepare("PRAGMA user_version").get();
+    if (
+      pragmaValue(quickCheck, "quick_check") !== "ok" ||
+      pragmaValue(applicationId, "application_id") !== 1_381_453_135 ||
+      pragmaValue(userVersion, "user_version") !== 2
+    ) {
+      throw new Error("数据库完整性或版本标识不匹配");
+    }
+    database.prepare("SELECT 1 FROM facts LIMIT 0").get();
+    database.prepare("SELECT 1 FROM evidence LIMIT 0").get();
+    database.prepare("SELECT 1 FROM sources LIMIT 0").get();
+    database.prepare("SELECT 1 FROM conflicts LIMIT 0").get();
+    const version = database.prepare("PRAGMA data_version");
+    const reader = {
+      database, stamp, version, dataVersion: version.get()?.["data_version"],
+      pages: new Map<string, SearchResult>(), users: previous?.users ?? 0,
+    };
+    previous?.database.close();
+    readers.set(path, reader);
+    return reader;
+  } catch (error) {
+    try {
+      database?.close();
+    } catch {
+      // 构造失败时只需尽力释放句柄，原始错误更有诊断价值。
+    }
+    throw new Error(`知识索引无法打开或已损坏：${path}。请运行 rwmod kb build 重建。`, { cause: error });
+  }
+}
+
 export class KnowledgeStore implements Disposable {
-  readonly #database: DatabaseSync;
+  readonly #path: string;
+  #closed = false;
 
   constructor(path: string) {
-    let database: DatabaseSync | undefined;
-    try {
-      database = new DatabaseSync(path, { readOnly: true });
-      const quickCheck = database.prepare("PRAGMA quick_check").get();
-      const applicationId = database.prepare("PRAGMA application_id").get();
-      const userVersion = database.prepare("PRAGMA user_version").get();
-      if (
-        pragmaValue(quickCheck, "quick_check") !== "ok" ||
-        pragmaValue(applicationId, "application_id") !== 1_381_453_135 ||
-        pragmaValue(userVersion, "user_version") !== 2
-      ) {
-        throw new Error("数据库完整性或版本标识不匹配");
-      }
-      database.prepare("SELECT 1 FROM facts LIMIT 0").get();
-      database.prepare("SELECT 1 FROM evidence LIMIT 0").get();
-      database.prepare("SELECT 1 FROM sources LIMIT 0").get();
-      database.prepare("SELECT 1 FROM conflicts LIMIT 0").get();
-      this.#database = database;
-    } catch (error) {
-      try {
-        database?.close();
-      } catch {
-        // 构造失败时只需尽力释放句柄，原始错误更有诊断价值。
-      }
-      throw new Error(`知识索引无法打开或已损坏：${path}。请运行 rwmod kb build 重建。`, { cause: error });
-    }
+    this.#path = resolve(path);
+    openReader(this.#path).users++;
+  }
+
+  #reader(): Reader {
+    if (this.#closed) throw new Error("知识索引已关闭");
+    return openReader(this.#path);
   }
 
   search(
@@ -117,14 +152,18 @@ export class KnowledgeStore implements Disposable {
     const limit = limitValue(options.limit);
     const offset = offsetValue(options.offset);
     const match = ftsQuery(query);
+    const { database, pages } = this.#reader();
+    const key = JSON.stringify([match, options.status, limit, offset]);
+    const cached = pages.get(key);
+    if (cached) return structuredClone(cached);
     const statusClause = options.status === undefined ? "" : " AND f.status = ?";
     const parameters = options.status === undefined ? [match] : [match, options.status];
-    const count = this.#database
+    const count = database
       .prepare(
         `SELECT COUNT(*) AS total FROM fact_fts ft JOIN facts f ON f.spec_id = ft.spec_id WHERE fact_fts MATCH ?${statusClause}`,
       )
       .get(...parameters) as unknown as CountRow;
-    const rows = this.#database
+    const rows = database
       .prepare(
         `SELECT f.record_json FROM fact_fts ft JOIN facts f ON f.spec_id = ft.spec_id
          WHERE fact_fts MATCH ?${statusClause}
@@ -134,7 +173,7 @@ export class KnowledgeStore implements Disposable {
     const items = rows.map((row) => FactRecordSchema.parse(JSON.parse(row.record_json)));
     const total = Number(count.total);
     const hasMore = offset + items.length < total;
-    return {
+    const result = {
       total,
       count: items.length,
       offset,
@@ -142,14 +181,20 @@ export class KnowledgeStore implements Disposable {
       hasMore,
       ...(hasMore ? { nextOffset: offset + items.length } : {}),
     };
+    if (key.length <= 4096 && rows.reduce((size, row) => size + row.record_json.length, 0) <= 128 * 1024) {
+      if (pages.size >= 32) pages.delete(pages.keys().next().value!);
+      pages.set(key, structuredClone(result));
+    }
+    return result;
   }
 
   findFactsByIdentifiers(identifiers: readonly string[]): readonly FactRecord[] {
+    const { database } = this.#reader();
     const keys = [...new Set(identifiers.map((identifier) => identifier.toLocaleLowerCase("en")))];
     const facts: FactRecord[] = [];
     for (let offset = 0; offset < keys.length; offset += 500) {
       const batch = keys.slice(offset, offset + 500);
-      const rows = this.#database.prepare(`SELECT record_json FROM facts WHERE lower(original_identifier) IN (${batch.map(() => "?").join(",")}) ORDER BY spec_id`)
+      const rows = database.prepare(`SELECT record_json FROM facts WHERE lower(original_identifier) IN (${batch.map(() => "?").join(",")}) ORDER BY spec_id`)
         .all(...batch) as unknown as readonly JsonRow[];
       facts.push(...rows.map((row) => FactRecordSchema.parse(JSON.parse(row.record_json))));
     }
@@ -157,7 +202,7 @@ export class KnowledgeStore implements Disposable {
   }
 
   getFact(specId: string): FactRecord | undefined {
-    const row = this.#database.prepare("SELECT record_json FROM facts WHERE spec_id = ?").get(specId) as
+    const row = this.#reader().database.prepare("SELECT record_json FROM facts WHERE spec_id = ?").get(specId) as
       | JsonRow
       | undefined;
     return row === undefined ? undefined : FactRecordSchema.parse(JSON.parse(row.record_json));
@@ -184,10 +229,11 @@ export class KnowledgeStore implements Disposable {
       parameters.push(options.redistribution);
     }
     const where = clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
-    const count = this.#database
+    const { database } = this.#reader();
+    const count = database
       .prepare(`SELECT COUNT(*) AS total FROM sources${where}`)
       .get(...parameters) as unknown as CountRow;
-    const rows = this.#database
+    const rows = database
       .prepare(`SELECT record_json FROM sources${where} ORDER BY source_id LIMIT ? OFFSET ?`)
       .all(...parameters, limit, offset) as unknown as readonly JsonRow[];
     const items = rows.map((row) => SourceRecordSchema.parse(JSON.parse(row.record_json)));
@@ -210,10 +256,11 @@ export class KnowledgeStore implements Disposable {
     const limit = limitValue(options.limit);
     const offset = offsetValue(options.offset);
     const fact = this.getFact(specId);
-    const count = this.#database
+    const { database } = this.#reader();
+    const count = database
       .prepare("SELECT COUNT(DISTINCT source_id) AS total FROM evidence WHERE fact_id = ?")
       .get(specId) as unknown as CountRow;
-    const sourceRows = this.#database
+    const sourceRows = database
       .prepare(
         `SELECT s.source_id, s.record_json
          FROM sources s
@@ -221,7 +268,7 @@ export class KnowledgeStore implements Disposable {
          ORDER BY s.source_id LIMIT ? OFFSET ?`,
       )
       .all(specId, limit, offset) as unknown as readonly SourceIdRow[];
-    const evidenceStatement = this.#database.prepare(
+    const evidenceStatement = database.prepare(
       "SELECT record_json FROM evidence WHERE fact_id = ? AND source_id = ? ORDER BY evidence_id",
     );
     const items = sourceRows.map((row) => ({
@@ -230,7 +277,7 @@ export class KnowledgeStore implements Disposable {
         (evidenceRow) => EvidenceRecordSchema.parse(JSON.parse(evidenceRow.record_json)),
       ),
     }));
-    const conflictRows = this.#database
+    const conflictRows = database
       .prepare("SELECT record_json FROM conflicts WHERE fact_id = ? ORDER BY conflict_id")
       .all(specId) as unknown as readonly JsonRow[];
     const conflicts = conflictRows.map((row) => ConflictRecordSchema.parse(JSON.parse(row.record_json)));
@@ -269,10 +316,11 @@ export class KnowledgeStore implements Disposable {
     const column = input.evidenceId === undefined ? "fact_id" : "evidence_id";
     const value = input.evidenceId ?? input.factId;
     if (value === undefined) throw new Error("必须提供 evidenceId 或 factId");
-    const count = this.#database
+    const { database } = this.#reader();
+    const count = database
       .prepare(`SELECT COUNT(*) AS total FROM evidence WHERE ${column} = ?`)
       .get(value) as unknown as CountRow;
-    const rows = this.#database
+    const rows = database
       .prepare(`SELECT record_json FROM evidence WHERE ${column} = ? ORDER BY evidence_id LIMIT ? OFFSET ?`)
       .all(value, limit, offset) as unknown as readonly JsonRow[];
     const items = rows.map((row) => EvidenceRecordSchema.parse(JSON.parse(row.record_json)));
@@ -289,7 +337,13 @@ export class KnowledgeStore implements Disposable {
   }
 
   close(): void {
-    this.#database.close();
+    if (this.#closed) return;
+    this.#closed = true;
+    const reader = readers.get(this.#path)!;
+    if (--reader.users === 0) {
+      readers.delete(this.#path);
+      reader.database.close();
+    }
   }
 
   [Symbol.dispose](): void {
