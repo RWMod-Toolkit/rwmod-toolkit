@@ -333,18 +333,56 @@ function stringValue(properties: ReadonlyMap<string, string>, ...keys: readonly 
   return { raw: null };
 }
 
-function effectiveProperties(index: ProjectIndex, path: string, section: string | undefined): ReadonlyMap<string, string> {
-  if (section === undefined) return new Map();
-  try {
-    const effective = resolveEffective(index, path, section);
-    return new Map(effective.properties.map((property) => [property.key.toLocaleLowerCase("en"), property.value]));
-  } catch {
-    return new Map();
+// 每份只读快照各自持有反查表，项目重扫后不复用旧引用或属性。
+function buildVisualLookup(index: ProjectIndex) {
+  const symbols = new Map<string, ProjectSymbol>();
+  const assets = new Map<string, string>();
+  for (const symbol of index.symbols) {
+    if (!symbols.has(symbol.symbolId)) symbols.set(symbol.symbolId, symbol);
+    if (symbol.kind === "asset") {
+      const key = pathKey(symbol.path);
+      if (!assets.has(key)) assets.set(key, symbol.symbolId);
+    }
   }
+  const uses = new Map<string, ProjectReference[]>();
+  for (const reference of index.references) {
+    if (reference.kind !== "assetUse") continue;
+    for (const id of reference.resolvedSymbolIds) {
+      const list = uses.get(id);
+      if (list) list.push(reference);
+      else uses.set(id, [reference]);
+    }
+  }
+  const sections = new Map<string, ReadonlyMap<string, string>>();
+  const contexts = new Map<string, readonly AssetUseContext[]>();
+  return { symbols, assets, uses, sections, contexts };
 }
 
-function symbolForReference(index: ProjectIndex, reference: ProjectReference): ProjectSymbol | undefined {
-  return index.symbols.find((symbol) => symbol.symbolId === reference.sourceSymbolId);
+const visualLookups = new WeakMap<ProjectIndex, ReturnType<typeof buildVisualLookup>>();
+function visualLookup(index: ProjectIndex) {
+  let lookup = visualLookups.get(index);
+  if (!lookup) {
+    lookup = buildVisualLookup(index);
+    visualLookups.set(index, lookup);
+  }
+  return lookup;
+}
+
+const emptyProperties: ReadonlyMap<string, string> = new Map();
+function effectiveProperties(index: ProjectIndex, path: string, section: string | undefined): ReadonlyMap<string, string> {
+  if (section === undefined) return emptyProperties;
+  const cache = visualLookup(index).sections;
+  const key = pathKey(path) + "\0" + section.toLocaleLowerCase("en");
+  const cached = cache.get(key);
+  if (cached) return cached;
+  try {
+    const effective = resolveEffective(index, path, section);
+    const properties = new Map(effective.properties.map((property) => [property.key.toLocaleLowerCase("en"), property.value]));
+    cache.set(key, properties);
+    return properties;
+  } catch {
+    return emptyProperties;
+  }
 }
 
 interface AssetUseContext {
@@ -364,7 +402,7 @@ function contextIdentity(section: string | undefined): Pick<AssetUseContext, "sy
 }
 
 function directContext(index: ProjectIndex, reference: ProjectReference): AssetUseContext | undefined {
-  const symbol = symbolForReference(index, reference);
+  const symbol = visualLookup(index).symbols.get(reference.sourceSymbolId);
   if (symbol === undefined) return undefined;
   return { path: reference.consumerPath ?? symbol.path,
     section: reference.section ?? symbol.section,
@@ -442,10 +480,10 @@ function describeReference(
   if (container === undefined) return undefined;
   const section = context.section;
   const primary = effectiveProperties(index, context.path, section);
-  const graphics = effectiveProperties(index, context.path, "graphics");
+  const usage = usageFor(context);
+  const graphics = usage === "turret" || usage === "graphics" ? effectiveProperties(index, context.path, "graphics") : emptyProperties;
   const core = effectiveProperties(index, context.path, "core");
   const propertyKey = context.propertyKey;
-  const usage = usageFor(context);
   const frameProperties = usage === "graphics" || usage === "effect" || usage === "decal"
     ? primary
     : new Map<string, string>();
@@ -612,15 +650,17 @@ export function describeAssetVisual(
   }
   const asset = assetForPath(index, assetPath);
   if (asset === undefined) throw new Error(`项目中不存在素材：${assetPath}`);
-  const assetSymbolId = index.symbols.find(
-    (symbol) => symbol.kind === "asset" && pathKey(symbol.path) === pathKey(asset.path),
-  )?.symbolId;
-  const assetReferences = assetSymbolId === undefined
-    ? []
-    : index.references.filter(
-        (reference) => reference.kind === "assetUse" && reference.resolvedSymbolIds.includes(assetSymbolId),
-      );
-  const references = effectiveContexts(index, assetReferences)
+  let contexts: readonly AssetUseContext[] = [];
+  if (asset.visual) {
+    const lookup = visualLookup(index);
+    const id = lookup.assets.get(pathKey(asset.path));
+    if (id !== undefined) {
+      contexts = lookup.contexts.get(id) ?? effectiveContexts(index, lookup.uses.get(id) ?? []);
+      lookup.contexts.set(id, contexts);
+    }
+  }
+  // 总数来自去重后的有效引用，只计算当前页的尺寸、动画和缩放。
+  const references = contexts.slice(0, maxReferences)
     .map((context) => describeReference(index, asset, context, tileSizePx, globalScale))
     .filter((item): item is AssetVisualReference => item !== undefined);
   const warnings: string[] = [];
@@ -633,9 +673,9 @@ export function describeAssetVisual(
     visual: asset.visual ?? null,
     tileSizePx,
     globalScale,
-    referenceCount: references.length,
-    truncated: references.length > maxReferences,
-    references: references.slice(0, maxReferences),
+    referenceCount: contexts.length,
+    truncated: contexts.length > maxReferences,
+    references,
     warnings,
   };
 }

@@ -4,29 +4,52 @@ import { prepareChangePlan } from "./change.js";
 import { resolveEffective } from "./effective.js";
 import { pathKey } from "./paths.js";
 import { scanProject } from "./scan.js";
-import type { ProjectIndex } from "./types.js";
+import type { ProjectIndex, ProjectReference } from "./types.js";
+
+function groupImageReferences(index: ProjectIndex) {
+  const byUnit = new Map<string, ProjectReference[]>();
+  for (const ref of index.references) {
+    if (ref.kind !== "assetUse" || ref.effective === false || ref.external || !ref.resolvedSymbolIds.length) continue;
+    const key = pathKey(ref.consumerPath ?? ref.path);
+    const list = byUnit.get(key);
+    if (list) list.push(ref);
+    else byUnit.set(key, [ref]);
+  }
+  const assets = new Map(index.symbols.filter(s => s.kind === "asset").map(s => [s.symbolId, s.path]));
+  const paths = new Map<string, Record<string,string>>();
+  return { byUnit, assets, paths };
+}
+
+const imageReferences = new WeakMap<ProjectIndex, ReturnType<typeof groupImageReferences>>();
 
 /** 视觉扩展经启动时的主端模块地址访问同一 ProjectIndex，不引入发布依赖。 */
 export function visualEffectiveConfig(index: ProjectIndex, path: string) {
   const effective = resolveEffective(index, path);
-  const selected = index.references.filter((reference) => {
-    return reference.kind === "assetUse" && reference.effective !== false && !reference.external && reference.resolvedSymbolIds.length > 0 && pathKey(reference.consumerPath ?? reference.path) === pathKey(path);
-  });
-  const assets = new Map(index.symbols.filter((symbol) => symbol.kind === "asset").map((symbol) => [symbol.symbolId, symbol.path]));
+  let lookup = imageReferences.get(index);
+  if (!lookup) {
+    lookup = groupImageReferences(index);
+    imageReferences.set(index, lookup);
+  }
+  const key = pathKey(path);
+  const cached = lookup.paths.get(key);
+  if (cached) return { ...effective, imagePaths: { ...cached } };
+  const selected = lookup.byUnit.get(key) ?? [];
   const imagePaths: Record<string, string> = {};
   for (const property of effective.properties) {
     const reference = selected.find((candidate) => {
       return candidate.propertyKey?.toLowerCase() === property.key.toLowerCase() && pathKey(candidate.path) === pathKey(property.sourcePath) && (candidate.section ?? candidate.sourceSection ?? property.section).toLowerCase() === property.section.toLowerCase();
     });
     if (!reference) continue;
-    const asset = assets.get(reference.resolvedSymbolIds[0]!);
+    const asset = lookup.assets.get(reference.resolvedSymbolIds[0]!);
     if (asset !== undefined) imagePaths[property.value] = asset;
   }
+  lookup.paths.set(key, { ...imagePaths });
   return { ...effective, imagePaths };
 }
 
 export async function openVisualProject(project: string, referenceLibrary = false) {
   const index = await scanProject(project, referenceLibrary ? { searchParents: false, sourceRoot: project } : {});
+  const spriteSheets = new Map<string, boolean>();
   return {
     projectRoot: index.root,
     projectId: index.config.projectId,
@@ -43,10 +66,15 @@ export async function openVisualProject(project: string, referenceLibrary = fals
       return { items: results.slice(offset, offset + limit), nextOffset: offset + limit < results.length ? offset + limit : null };
     },
     isSpriteSheet(path: string) {
-      if (!index.assets.some(a => pathKey(a.path) === pathKey(path))) return false;
+      const key = pathKey(path);
+      const cached = spriteSheets.get(key);
+      if (cached !== undefined) return cached;
+      if (!index.assets.some(a => pathKey(a.path) === key)) return false;
       const asset = describeAssetVisual(index, path, { maxReferences: 1000 });
-      return asset.truncated || asset.references.some(ref =>
+      const sheet = asset.truncated || asset.references.some(ref =>
         ref.frame.count > 1 || ref.frame.widthPx < ref.container.width || ref.frame.heightPx < ref.container.height);
+      spriteSheets.set(key, sheet);
+      return sheet;
     },
   };
 }
