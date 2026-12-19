@@ -15,7 +15,7 @@ import {
   resolveSimulatorSources,
   readSimulatorInputs,
   refreshSimulatorSession,
-  syncHooksForSimulator,
+  syncSimulatorSessions,
   cleanSimulatorInputs,
   resolveWritableInsideRoot,
   loadSimulatorScenarioFile,
@@ -94,12 +94,14 @@ function localStatusSummary(input: unknown): unknown {
     readonly configPath?: unknown;
     readonly simulatorHome?: unknown;
     readonly simulatorHomeExists?: unknown;
+    readonly component?: unknown;
     readonly sources?: readonly { readonly exists?: unknown }[];
   };
   const sources = Array.isArray(status.sources) ? status.sources : [];
   return {
     configPath: status.configPath,
     simulatorHome: status.simulatorHome,
+    component: status.component,
     simulatorHomeExists: status.simulatorHomeExists === true,
     sourceCount: sources.length,
     missingSourceCount: sources.filter((source) => source.exists !== true).length,
@@ -166,7 +168,7 @@ async function targetSimulatorSession(arguments_: ParsedArguments) {
   const project = resolve(option(arguments_, "project") ?? process.cwd());
   const requested = option(arguments_, "session");
   if (requested !== undefined) return readSimulatorSession(project, requested);
-  const running = (await listSimulatorSessions(project)).filter(
+  const running = (await listSimulatorSessions(project, false)).filter(
     (session) => session.running && session.compatible,
   );
   if (running.length !== 1) {
@@ -277,6 +279,12 @@ async function waitForSimulatorStop(project: string, sessionId: string, timeoutM
   }
 }
 
+function briefError(error: { code: string; details?: unknown }) {
+  const details = error.details as Record<string, unknown> | null;
+  const remote = details?.["remoteCode"];
+  return { code: typeof remote === "string" ? remote : error.code, stepPath: details?.["stepPath"] };
+}
+
 function errorRecord(error: unknown): {
   readonly code: string;
   readonly message: string;
@@ -292,7 +300,8 @@ function errorRecord(error: unknown): {
     details: error instanceof SimulatorScenarioError && typeof error.details === "object" && error.details !== null && !Array.isArray(error.details)
       && error.details["evidence"] !== undefined
       ? Object.fromEntries(Object.entries(error.details).filter(([key]) => key !== "evidence" && key !== "assertions"))
-      : error instanceof SimulatorScenarioError ? (error.details ?? null) : null,
+      : error instanceof SimulatorScenarioError ? (error.details ?? null)
+        : error instanceof Error && "details" in error && error.details != null ? JSON.parse(JSON.stringify(error.details)) as JsonValue : null,
   };
 }
 
@@ -352,7 +361,7 @@ export async function runSimulatorCommand(
     const configPath = localConfigPath(arguments_);
     const [directory] = requirePositionals(arguments_, 1, "sim link 必须提供仿真器目录");
     const config = await linkSimulatorHome(directory ?? "", configPath);
-    return { configPath, simulatorHome: config.simulatorHome };
+    return { configPath, simulatorHome: config.simulatorHome, simulatorSource: config.simulatorSource };
   }
 
   if (subcommand === "source-link") {
@@ -383,6 +392,8 @@ export async function runSimulatorCommand(
       const registration = await readSimulatorSession(resolve(project ?? process.cwd()), sessionId);
       return {
         local: localStatusSummary(local),
+        toolkit: await simulatorToolkitProvenance(),
+        engineBuildHash: registration.engineBuildHash,
         sessionId: registration.sessionId,
         status: await openSimulatorSession(registration).execute("status", {}, {
           timeoutMs: integerOption(arguments_, "timeout-ms", 5_000, { min: 100, max: 60_000 }),
@@ -394,7 +405,7 @@ export async function runSimulatorCommand(
     }
     return project === undefined
       ? local
-      : { local: localStatusSummary(local), sessions: await listSimulatorSessions(resolve(project)) };
+      : { toolkit: await simulatorToolkitProvenance(), local: localStatusSummary(local), sessions: await listSimulatorSessions(resolve(project)) };
   }
 
   if (subcommand === "list") {
@@ -411,7 +422,7 @@ export async function runSimulatorCommand(
     const selected = option(arguments_, "session");
     const all = arguments_.flags.has("all");
     if (all && selected !== undefined) throw new CliUsageError("--all 与 --session 不能同时使用");
-    const sessions = selected === undefined ? (await listSimulatorSessions(project)).filter(
+    const sessions = selected === undefined ? (await listSimulatorSessions(project, false)).filter(
       (session) => session.running && session.compatible,
     ) : [];
     const ids = all
@@ -460,7 +471,7 @@ export async function runSimulatorCommand(
       ...(eventLimitBytes === undefined ? {} : { eventLimitBytes }),
       ...(aiDifficulty === undefined ? {} : { aiDifficulty }),
       ...(noNukes === undefined ? {} : { noNukes }),
-      timeoutMs: integerOption(arguments_, "timeout-ms", 10_000, { min: 1_000, max: 60_000 }),
+      timeoutMs: integerOption(arguments_, "timeout-ms", 10_000, { min: 1_000, max: 300_000 }),
       startPaused: arguments_.flags.has("start-paused"),
       unsafeDev: arguments_.flags.has("unsafe-dev"),
     });
@@ -537,14 +548,16 @@ export async function runSimulatorCommand(
     const payload = SimulatorGuiPayloadSchema.parse(subcommand === "screenshot" ? { action: subcommand } : {
       action: subcommand, x: Number(x), y: Number(y), ...(steps === undefined ? {} : { steps: Number(steps) }),
     });
-    const result = await openSimulatorSession(await targetSimulatorSession(arguments_)).execute("gui", payload, {
+    const session = await targetSimulatorSession(arguments_);
+    const result = await openSimulatorSession(session).execute("gui", payload, {
       timeoutMs: integerOption(arguments_, "timeout-ms", 8_000, { min: 100, max: 60_000 }),
     });
     if (result.action !== "screenshot") return result;
     const { root } = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
     const path = await resolveWritableInsideRoot(root, ".rwmod/simulator/screenshots/" + randomUUID() + ".png");
     await writeArtifact(path, Buffer.from(result.png, "base64"));
-    return { action: result.action, width: result.width, height: result.height, path };
+    return { action: result.action, width: result.width, height: result.height, path, frame: result.frame,
+      sessionId: session.sessionId, projectHash: session.projectHash, engineBuildHash: session.engineBuildHash };
   }
 
   if (subcommand === "units") {
@@ -857,8 +870,8 @@ export async function runSimulatorCommand(
     if (all && selected !== undefined) throw new CliUsageError("--all 与 --session 不能同时使用");
 
     const loaded = await loadProjectConfig(project);
-    const sessions = (await listSimulatorSessions(project))
-      .filter((session) => session.running && session.compatible && session.projectId === loaded.config.projectId);
+    const sessions = (await listSimulatorSessions(project, false))
+      .filter((session) => session.running && session.projectId === loaded.config.projectId);
     let sessionIds: string[];
     if (selected !== undefined) {
       if (!sessions.some((session) => session.sessionId === selected)) {
@@ -875,25 +888,7 @@ export async function runSimulatorCommand(
       sessionIds = [];
     }
 
-    const hooks=await syncHooksForSimulator(project);
-    let started: Awaited<ReturnType<typeof startSimulatorSession>> | undefined;
-    if (sessionIds.length === 0) {
-      started = await startSimulatorSession(project, {
-        localConfigPath: localPath,
-        timeoutMs,
-        startPaused: true,
-      });
-      sessionIds = [started.sessionId];
-    }
-    const synced: unknown[] = [];
-    for (const sessionId of sessionIds) {
-      const registration = await readSimulatorSession(project, sessionId);
-      synced.push({
-        sessionId,
-        result: await refreshSimulatorSession(project, localPath, registration, "sync", { timeoutMs }),
-      });
-    }
-    return { started: started ?? null, synced, ...(hooks ? {hooks} : {}) };
+    return syncSimulatorSessions(project, localPath, sessionIds, timeoutMs);
   }
 
   if (subcommand === "scenario-import") {
@@ -906,7 +901,7 @@ export async function runSimulatorCommand(
   }
 
   if (subcommand === "run-list") {
-    assertNoUnknownOptions(arguments_, ["project", "phase", "limit", "offset", "project-hash"], ["history"]);
+    assertNoUnknownOptions(arguments_, ["project", "phase", "limit", "offset", "project-hash"], ["history", "compare-current"]);
     requirePositionals(arguments_, 0, "sim run-list 不接受位置参数");
     const phase = option(arguments_, "phase");
     if (phase !== undefined && !["load", "startup", "run", "stop", "evidence", "record"].includes(phase)) throw new CliUsageError("无效的失败阶段");
@@ -917,7 +912,9 @@ export async function runSimulatorCommand(
     if (hash !== undefined && !/^[0-9a-f]{64}$/u.test(hash)) throw new CliUsageError("请提供完整项目 SHA-256");
     const { total, runs, ...audit } = await latestScenarioRuns(loaded.root, loaded.config.projectId, hash, arguments_.flags.has("history"),
       false, { phase, offset, limit });
-    const page = await Promise.all(runs.map(async run => ({ ...run, ...await scenarioState(loaded.root, run) })));
+    const current = arguments_.flags.has("compare-current") ? (await scanProjectIdentity(loaded.configPath)).projectHash : undefined;
+    const page = await Promise.all(runs.map(async run => ({ ...run, ...await scenarioState(loaded.root, run),
+      ...(current ? { matchesCurrentProject: run.projectHash === null ? null : run.projectHash === current } : {}) })));
     return { total, offset, limit, ...audit, runs: page };
   }
 
@@ -965,8 +962,8 @@ export async function runSimulatorCommand(
         const loaded = await loadSimulatorScenarioFile(root, path);
         return { ok: true, scenario: loaded.projectPath, scenarioHash: loaded.hash, name: loaded.scenario.name, phase: null };
       } catch (error) {
-        const { code, message } = errorRecord(error);
-        return { ok: false, scenario: path, phase: "load", error: { code, message } };
+        const { code, message, details } = errorRecord(error);
+        return { ok: false, scenario: path, phase: "load", error: { code, message, details } };
       }
     });
     if (runs.some(s => !s.ok)) throw new SimulatorScenarioError("scenario_batch_failed", "场景校验未通过", JSON.parse(JSON.stringify({ runs })));
@@ -976,7 +973,7 @@ export async function runSimulatorCommand(
   if (subcommand === "run") {
     assertNoUnknownOptions(
       arguments_,
-      ["project", "local-config", "map", "seed", "timeout-ms", "jobs", "ai-difficulty", "no-nukes", "plan", "candidate-plan", "scenario-id"],
+      ["project", "local-config", "map", "seed", "timeout-ms", "jobs", "ai-difficulty", "no-nukes", "plan", "candidate-plan", "scenario-id", "wait-timeout-ms", "startup-timeout-ms"],
       ["unsafe-dev", "measure-engine-ticks", "compact", "progress"],
     );
     const selectedIds = [...new Set(optionValues(arguments_, "scenario-id"))];
@@ -990,6 +987,8 @@ export async function runSimulatorCommand(
       : integerOption(arguments_, "seed", 1, { min: -2_147_483_648, max: 2_147_483_647 });
     const timeoutMs = integerOption(arguments_, "timeout-ms", 10_000, { min: 1_000, max: 60_000 });
     const jobs = integerOption(arguments_, "jobs", 1, { min: 1, max: 4 });
+    const waitTimeoutMs = integerOption(arguments_, "wait-timeout-ms", Math.max(timeoutMs, 30_000), { min: 1_000, max: 3_600_000 });
+    const startupTimeoutMs = integerOption(arguments_, "startup-timeout-ms", timeoutMs, { min: 1_000, max: 300_000 });
     const aiDifficulty = SimulatorAiDifficultySchema.optional().parse(option(arguments_, "ai-difficulty"));
     const noNukes = optionalBooleanOption(arguments_, "no-nukes");
     const projectStart = performance.now();
@@ -1092,13 +1091,19 @@ export async function runSimulatorCommand(
           try {
             const preparation = await (sharedPreparation ??= prepareSimulatorSession(index.configPath, localPath, candidate?.source));
             mark("prepareWait");
+            if (loaded.scenario.map && mapOverride && loaded.scenario.map !== mapOverride) {
+              const expected = await resolveSimulatorMap(loaded.scenario.map, index.config.projectId, preparation.sources);
+              const actual = await resolveSimulatorMap(mapOverride, index.config.projectId, preparation.sources);
+              if (expected !== actual) throw new SimulatorScenarioError("simulator_preconditions_mismatch",
+                "场景指定的地图与本次覆盖值不一致", { expected, actual });
+            }
             dependencies = preparation.dependencies;
             const startup = await startSimulatorSession(index.configPath, {
               preparation,
               onExit: code => { exitCode = code; },
               map,
               seed,
-              timeoutMs,
+              timeoutMs: startupTimeoutMs,
               startPaused: true,
               unsafeDev: arguments_.flags.has("unsafe-dev"),
               aiDifficulty: roomDifficulty,
@@ -1124,7 +1129,7 @@ export async function runSimulatorCommand(
                 lastProgress = Date.now();
                 stderr(`[运行中] ${scenarioPath} Tick ${tick} 已用 ${Math.round((lastProgress - Date.parse(startedAt)) / 1000)} 秒\n`);
               },
-              waitTimeoutMs: Math.max(timeoutMs, 30_000),
+              waitTimeoutMs,
             });
           } catch (error) {
             failure = error;
@@ -1195,6 +1200,7 @@ export async function runSimulatorCommand(
           phase = "record";
           mark("evidence");
           const record = SimulatorScenarioRunRecordSchema.parse({
+            timingMs: { ...timingMs, throughEvidence: Date.now() - Date.parse(startedAt) },
             schemaVersion: SIMULATOR_RUN_RECORD_VERSION,
             status: failure === undefined ? "success" : "failed",
             phase: failure === undefined ? null : failurePhase,
@@ -1235,11 +1241,13 @@ export async function runSimulatorCommand(
           });
           await publishRun(runsDirectory, runName, record);
           mark("record");
+          timingMs["total"] = Date.now() - Date.parse(startedAt);
           savedRecordPath = recordPath;
           return { ok: failure === undefined, phase: failure === undefined ? null : failurePhase, timingMs,
             initialStateHash: registration?.initialStateHash ?? null, dependencyHash: registration?.dependencyHash ?? null,
             stop: record.stop, inputChanges, scenarioHash: loaded.hash, engineBuildHash: record.engine?.engineBuildHash ?? null,
-            recordPath, runId: basename(recordPath), scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty, engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
+            requestedMap: map, recordPath, runId: basename(recordPath), scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty, engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
+            expectedRejectionCount: Number(summarized?.["expectedRejectionCount"] ?? partial?.["expectedRejectionCount"] ?? 0),
             assertionCount: summary.assertions.length, error: record.error, ...(evidenceError ? { evidenceError } : {}) };
         } catch (error) {
           mark(phase);
@@ -1263,7 +1271,7 @@ export async function runSimulatorCommand(
             ok: false, phase, timingMs, stop: started ? stop : null, inputChanges, recordPath: savedRecordPath, runId: savedRecordPath === null ? null : basename(savedRecordPath),
             scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty,
             engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
-            assertionCount: summary.assertions.length, error: reportedError, ...(recordError === undefined ? {} : { recordError }) };
+            expectedRejectionCount: 0, assertionCount: summary.assertions.length, error: reportedError, ...(recordError === undefined ? {} : { recordError }) };
         } finally {
           if (arguments_.flags.has("progress")) stderr(`[${++completed}/${inputs.length}] ${scenarioPath}\n`);
         }
@@ -1274,10 +1282,11 @@ export async function runSimulatorCommand(
         assertionsPassed: run.assertionCount === 0 ? null : run.assertions.every(a => a !== null && typeof a === "object" && !Array.isArray(a) && a["passed"] === true),
         evidenceWritten: run.evidencePath !== null,
       }));
-      const counts = { passed: 0, failed: 0, observations: 0, assertedPassed: 0 };
+      const counts = { passed: 0, failed: 0, observations: 0, assertedPassed: 0, expectedRejections: 0 };
       const groups = new Map<string, { phase: string | null; code: string; cause: string; scenarios: string[] }>();
       const compact = arguments_.flags.has("compact");
       for (const run of runs) {
+        counts.expectedRejections += run.expectedRejectionCount;
         if (run.ok && run.assertionsPassed) counts.assertedPassed++;
         if (run.ok) counts.passed++;
         else counts.failed++;
@@ -1287,8 +1296,9 @@ export async function runSimulatorCommand(
           const cause = (message.match(/首次加载错误：([^\r\n]+)/u)?.[1] ?? message.split(/\r?\n/u)[0]!)
             .replace(/，日志：.*$/u, "").replaceAll(index.root, "<project>").replaceAll(index.root.replaceAll("\\", "/"), "<project>")
             .replace(/\brun-\d{4}-\d\d-\d\dT[\w.-]+-recording\b/gu, "<recording>").replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/giu, "<id>");
-          const key = JSON.stringify([run.phase, run.error.code, cause, run.map]);
-          const entry = groups.get(key) ?? { phase: run.phase, code: run.error.code, cause, scenarios: [] };
+          const { code } = briefError(run.error);
+          const key = JSON.stringify([run.phase, code, cause, run.map]);
+          const entry = groups.get(key) ?? { phase: run.phase, code, cause, scenarios: [] };
           entry.scenarios.push(run.scenario);
           groups.set(key, entry);
         }
@@ -1299,7 +1309,7 @@ export async function runSimulatorCommand(
         inputs: snapshot ? { verification: "host-isolated", dependencyHash: snapshot.dependencyHash, sources: snapshot.dependencies.map(({ sourcePath: _, ...item }) => item) } : null,
         projectId: index.config.projectId, projectHash, plan, toolkit, jobs, counts, failureGroups: [...groups.values()],
         runs: compact ? runs.map(({ assertions, result, error, recordPath, engineTickMetrics, ...run }) => ({
-          ...run, error: error ? { code: error.code } : null,
+          ...run, error: error ? briefError(error) : null,
         })) : runs
       };
       const failed = runs.filter((run) => !run.ok);

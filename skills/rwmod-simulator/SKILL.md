@@ -10,7 +10,7 @@ description: 使用 rwmod-simulator 原版 1.15 扩展验证 RWMod/Luke 语单�
 ## 发现与初始化
 
 1. 运行 `rwmod sim status --project <项目> --json` 检查本机登记。
-2. 若工作区已有 `rwmod-simulator` 但尚未登记，运行 `rwmod sim link <目录>`；不要假装扩展不存在。
+2. Pro 与 Ultimate 自动解析随包版本。需要单独固定外部组件时用 `rwmod sim link <目录>`，恢复随包解析用 `rwmod sim link managed`。MCP 用 `sim_status` 核对组件和会话构建。
 3. 运行 `rwmod project init --project <项目>` 或直接用 `rwmod sim init --project <项目>`。该命令会建立运行目录，并自动把当前模组登记到 `simulator.mods` 和本机来源。
 4. `sim start/gui/run --map` 接受原版地图、已登记模组内相对 TMX 或 `MOD|模组ID/路径`。用 `--no-nukes true|false`、`--ai-difficulty` 和 `--seed` 设置房间；场景设置优先于项目默认值，显式 CLI 参数优先于场景。通过会话登记与 `sim status --session` 核对实际生效值。
 5. 额外依赖用 `sim source-link` 登记。不要手工改本机来源 JSON。
@@ -21,7 +21,7 @@ GUI 优先用单位与动作 ID，列表按 offset、limit 翻页。用 `sim_scr
 
 - 静态阶段：`project diagnose` 必须没有新增 error；知识库禁止写入的属性不能进入计划。涉及外观、动画或 Effect 时，用 `rwmod-visual` 看画面。需要核对尺寸时可用 `project asset-visual` 记录整图像素、单帧、20 像素地块和缩放键；仿真只验证时序/状态，不替代视觉尺寸计算。
 - 编辑阶段：只用 `change plan/apply`。明确的编辑请求即授权同轮应用；`permissions.write=false` 时，计划须同时包含 `enableWritePermission` 和实际编辑，Agent 使用该计划的精确 `planHash` 完成首次授权。
-- 快速交互：用 `sim gui` 启动窗口，`sim spawn` 放置单位，`sim unit` 读取实时数值；用 `sim units` 混合筛选对象，用 `sim unit-actions` 核对当前可见行动和可建造单位；用 `center-camera` 定位单位，用 `position-action` 按原版可见性、资源、距离、地形和碰撞规则执行坐标行动或建造；其余安全调试使用 `select-unit`、`complete-action`、`kill`、`set-unit`、`trigger-action`、`resource`、`memory`、`team-tag`、`unit-tag` 和 `freeze-ai`。模组集合或文件结构变化用 `sim sync`；只改单位数据时按需用 `sim reload-units` 完整重载，或用 `sim quick-reload` 仅更新地图上的活动单位。
+- 快速交互：用 `sim gui` 启动窗口，`sim spawn` 放置单位，`sim unit` 读取实时数值；用 `sim units` 混合筛选对象，用 `sim unit-actions` 核对当前可见行动和可建造单位；用 `center-camera` 定位单位，用 `position-action` 按原版可见性、资源、距离、地形和碰撞规则执行坐标行动或建造；其余安全调试使用 `select-unit`、`complete-action`、`kill`、`set-unit`、`trigger-action`、`resource`、`memory`、`team-tag`、`unit-tag` 和 `freeze-ai`。模组集合或文件结构变化时，独立无头会话用 `sim sync`，它可执行并提交已授权的 sim-sync 派生。GUI 需重启，批次需重跑。只改单位数据时按需用 `sim reload-units` 完整重载，或用 `sim quick-reload` 仅更新地图上的活动单位。
 - 查触发过程时，在支持追踪的 headless 会话里用 `sim trace start` 开始观测，按需限定 `--unit-id`、`--action-id` 或 Tick。步进后用 `sim trace stop`、`sim trace read` 查看，再用 `--root-cause-id` 追同一链。场景可以加 `{"type":"logicTrace","action":"start"}`，之后用 `sim trace run <run-*.json>`。MCP 对应 `sim_trace`，传 `trace.kind=logic` 和 `action=start|stop|status|read|run`，回放传 `trace.runId`，实时传外层 `sessionId`。
 - 排查行动不可见或入队被拒时，先开始追踪，再用 `sim unit-actions <单位ID>` 或复现 `sim queue-action`。`logic.check` 区分菜单查询、入队和取消。`logic.condition` 给出原版实际判断，锁条件为真表示被锁。若 `logic.queue.result` 返回资源不足，先核对同链是否在 `isActive`、重复入队或冷却处提前返回。只有到达 `price` 判断才能据此确认支付能力。
 - 以 `logic.condition` 的实际求值和跳过原因为准。缺少 result 可能是未求值。用 parentCauseId、rootCauseId 和 effectiveSource 核对嵌套行动与配置来源，sameTick 只表示同期变化。出现 truncated 时缩小范围重跑。桌面便携包已含观测功能时无需额外获取引擎源码。

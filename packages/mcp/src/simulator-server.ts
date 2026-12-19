@@ -3,6 +3,7 @@ import { open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   defaultSimulatorLocalConfigPath,
+  getSimulatorLocalStatus,
   loadProjectConfig,
   loadSimulatorScenarioFile,
   writeSimulatorScenarioEvidence,
@@ -10,7 +11,7 @@ import {
   simulatorScenarioFailureEvidence,
   SimulatorScenarioError,
   refreshSimulatorSession,
-  syncHooksForSimulator,
+  syncSimulatorSessions,
   acquireSimulatorInputLock,
   readSimulatorInputs,
   resolveSimulatorMap,
@@ -192,6 +193,8 @@ export interface SimulatorMcpRuntime {
   readLogic?(query:SimulatorLogicRead, sessionId:string|undefined,timeoutMs:number):Promise<unknown>;
   start(options: StartSimulatorOptions): Promise<unknown>;
   list(): Promise<unknown>;
+  component?(): Promise<unknown>;
+  identity?(sessionId: string): Promise<{ engineBuildHash: string; projectHash?: string | undefined }>;
   execute<O extends SimulatorOperation>(
     sessionId: string,
     operation: O,
@@ -238,7 +241,7 @@ function failure(error: unknown): CallToolResult {
     ? `（${error.code}）`
     : "";
   const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof SimulatorScenarioError && error.details !== undefined) {
+  if (error instanceof Error && "code" in error && "details" in error && error.details !== undefined) {
     const output = asJsonObject({ result: { error: { code: error.code, message, details: error.details } } });
     return { isError: true, structuredContent: output, content: [{ type: "text", text: JSON.stringify(output) }] };
   }
@@ -287,6 +290,11 @@ export function createLocalSimulatorMcpRuntime(
   return {
     start: (options) => startSimulatorSession(project, { ...options, localConfigPath }),
     list: () => listSimulatorSessions(project),
+    component: async () => (await getSimulatorLocalStatus(localConfigPath) as { component: unknown }).component,
+    identity: async (sessionId) => {
+      const { engineBuildHash, projectHash } = await registration(sessionId);
+      return { engineBuildHash, projectHash };
+    },
     readLogic: async (query,id,timeoutMs)=>readSimulatorLogic(project,query,id?openSimulatorSession(await registration(id)):undefined,timeoutMs),
     execute: async <O extends SimulatorOperation>(sessionId: string, operation: O, input: SimulatorOperationInput<O>, options?: SimulatorExecuteOptions) => {
       const current = await registration(sessionId);
@@ -298,10 +306,8 @@ export function createLocalSimulatorMcpRuntime(
     executeUnsafe: async (sessionId, input, options) =>
       executeUnsafeSimulatorRequest(await registration(sessionId), input, options),
     sync: async (sessionId, timeoutMs) => {
-      const session=await registration(sessionId);
-      const hooks=await syncHooksForSimulator(project);
-      const result=await refreshSimulatorSession(project, localConfigPath, session, "sync", { timeoutMs });
-      return hooks ? {...result,hooks} : result;
+      const { synced, hooks } = await syncSimulatorSessions(project, localConfigPath, [sessionId], timeoutMs);
+      return { ...synced[0]!.result, ...(hooks ? { hooks } : {}) };
     },
     runScenario: async (sessionId, scenario, timeoutMs, path) => {
       const startedAt = new Date().toISOString();
@@ -431,7 +437,7 @@ export function createSimulatorMcpServer(
       startPaused: z.boolean().default(false),
       eventLimitBytes: z.number().int().min(1_024).max(1_073_741_824).optional(),
       unsafeDev: z.boolean().default(false),
-      timeoutMs: TimeoutSchema,
+      timeoutMs: z.number().int().min(1000).max(300_000).default(30_000),
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: SessionAnnotations,
@@ -451,6 +457,19 @@ export function createSimulatorMcpServer(
         timeoutMs,
       });
     }, request.mcpReq.signal));
+
+  server.registerTool("sim_status", {
+    title: "核对模拟器组件和会话",
+    description: "只读核对启动目标。传入会话 ID 时同时查看该进程的实际构建、地图、Tick 和暂停状态。",
+    inputSchema: z.object({ sessionId: SessionIdSchema.optional(), timeoutMs: TimeoutSchema }).strict(),
+    outputSchema: JsonOutputSchema,
+    annotations: ReadOnlyAnnotations,
+  }, async ({ sessionId, timeoutMs }, request) => execute(async () => {
+    const component = await runtime.component?.();
+    if (!sessionId) return { component: component ?? null };
+    return { component, sessionId, ...await runtime.identity?.(sessionId),
+      status: await sessionRequest(runtime, sessionId, "status", {}, timeoutMs) };
+  }, request.mcpReq.signal));
 
   server.registerTool("sim_list", {
     title: "列出仿真会话",
@@ -597,7 +616,7 @@ export function createSimulatorMcpServer(
       request.mcpReq.signal.throwIfAborted();
       const frame = await sessionRequest(runtime, sessionId, "gui", { action: "screenshot" }, timeoutMs);
       if (frame.action !== "screenshot") throw new Error("未获得模拟器画面");
-      const output = success({ width: frame.width, height: frame.height });
+      const output = success({ sessionId, ...await runtime.identity?.(sessionId), width: frame.width, height: frame.height, frame: frame.frame });
       return { ...output, content: [...output.content, { type: "image" as const, mimeType: "image/png", data: frame.png }] };
     } catch (error) { return failure(error); }
   });

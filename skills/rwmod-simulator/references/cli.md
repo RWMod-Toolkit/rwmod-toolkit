@@ -97,6 +97,15 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 - `sim run-read <记录名> --binding panels` 读取绑定。`--alias main --field healthBits --from-tick 31 --to-tick 31` 查询指定 Tick 的变化。`--team 0 --field customResources/g_energy` 查询队伍资源。`before/after` 保留原值，`beforeValue/afterValue` 是已知字段的解码值。`lastChange` 取筛选区间内最后一条，独立于分页。`fieldObserved` 表示录制中出现过该字段，`removedAt` 为对象移除时间。没有变化记录时不能推断数值为零。筛选仍需在本地解压整份证据，`--limit` 仅裁剪返回结果。请求完整证据时检查 `content` 和 `missingReason`。
 - `sim run-clean --dry-run` 只预览过期、配额和孤立录制的拟回收量。`usage` 按类别计量，`overQuotaBytes` 为预计缺口，`issues` 中未识别的文件不计入回收。先检查 `sim list`、固定要保留的证据，再执行清理。自定义录制目录和计划不在清理范围。
 
+## 运行和判读场景
+
+- Pro 与 Ultimate 优先使用经校验的随包模拟器。明确固定的外部目录继续生效。旧登记指向失效路径时，先用 `sim status` 或 `sim_status` 核对来源，再查看会话的实际 engineBuildHash。用 `sim link managed` 切回随包解析。切换工具包不会替换正在运行的进程。
+- `sim sync` 可调用已授权的同步钩子并提交事务。独立无头会话可以完整同步。GUI 只支持单位热重载，目录或模组变化需要重启。批次共享输入不能单独刷新。若返回 `simulator_refresh_unconfirmed`，保留现场并重启，避免把未确认的输入当作新结果。
+- `sim control step 130` 返回的 acceptedTick 是接收时间，targetTick 包括尚未执行的预算。按同一会话、同一 epoch 的状态等待目标时刻；超时后先查状态，不重复发起步进。场景可分别用 `--startup-timeout-ms`、`--timeout-ms`、`--wait-timeout-ms` 设置启动、单请求和等待时限。地图覆盖值与场景指定地图解析为不同目标时会拒绝运行。
+- 在 queueAction 或 executePositionAction 所在的 mutation 步骤加入 `"expectRejection":"action_locked"`，只匹配此步骤的拒绝。成功执行或其他错误都会失败。继续用独立断言验证未扣费、未入队等业务条件。普通失败可读取 error.details.remoteCode 和 stepPath，精简输出将原因码放在 error.code。
+- 使用 `bindUnit` 的 `"selector":{"hostAlias":"factory","slot":"turret"}` 定位当前挂载实例，重挂后需重新绑定。按行动节名筛选 unitActions。用 `sim run-read <记录> --alias turret --field variables/电量/valueBits` 查看 Memory 的原始位串和解码值。未观察到变化不代表值为零。
+- `sim run-list --compare-current` 比较本页记录与当前项目哈希。可用 group 和 supersedes 标注场景分组与被取代的场景 ID。观察、预期拒绝、成功和失败分别展示。证据标为 present 仅说明存在非空文件，读取时还会解压校验。
+
 ## 在后台查看和操作 GUI
 
 - 已有会话先用 `sim list` 确认。读取列表优先调用 `sim_units`、`sim_unit_actions` 或 CLI 的 `sim units`、`sim unit-actions <unitId>`，用 `offset` 和 `limit` 翻页。需要稳定翻页时先暂停，并按原状态恢复。能用单位 ID 和动作 ID 完成的操作直接走语义接口。

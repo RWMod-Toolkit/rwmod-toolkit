@@ -35,6 +35,7 @@ const BOOLEAN_OPTIONS = new Set([
   "unsafe-dev",
   "measure-engine-ticks",
   "history",
+  "compare-current",
   "progress",
   "changed-paths",
   "values-only",
