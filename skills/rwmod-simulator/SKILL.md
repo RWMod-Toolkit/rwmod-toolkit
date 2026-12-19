@@ -5,14 +5,14 @@ description: 使用 rwmod-simulator 原版 1.15 扩展验证 RWMod/Luke 语单�
 
 # RWMod 原版仿真验证
 
-先用工具包完成静态诊断和受控编辑，再用原版引擎验证静态分析无法证明的行为。不要用仿真成功替代语法、引用和知识约束门禁。
+先核对语法、引用和知识约束，再用引擎验证运行行为。
 
 ## 发现与初始化
 
-1. 运行 `rwmod sim status --project <项目> --json` 检查本机登记。
-2. Pro 与 Ultimate 自动解析随包版本。需要单独固定外部组件时用 `rwmod sim link <目录>`，恢复随包解析用 `rwmod sim link managed`。MCP 用 `sim_status` 核对组件和会话构建。
-3. 运行 `rwmod project init --project <项目>` 或直接用 `rwmod sim init --project <项目>`。该命令会建立运行目录，并自动把当前模组登记到 `simulator.mods` 和本机来源。
-4. `sim start/gui/run --map` 接受原版地图、已登记模组内相对 TMX 或 `MOD|模组ID/路径`。用 `--no-nukes true|false`、`--ai-difficulty` 和 `--seed` 设置房间；场景设置优先于项目默认值，显式 CLI 参数优先于场景。通过会话登记与 `sim status --session` 核对实际生效值。
+1. `rwmod sim status --project <项目> --json` 或 `sim_status` 核对组件和会话。
+2. Pro、Ultimate 随包解析。`sim link <目录>` 固定外部组件，`sim link managed` 恢复随包解析。
+3. `rwmod sim init --project <项目>` 建立运行目录，登记当前模组和本机来源。
+4. `--map` 接受原版地图、模组相对 TMX 或 `MOD|模组ID/路径`，须与场景指定地图一致。`--no-nukes`、`--ai-difficulty`、`--seed` 优先于场景和项目默认设置。
 5. 额外依赖用 `sim source-link` 登记。不要手工改本机来源 JSON。
 
 GUI 优先用单位与动作 ID，列表按 offset、limit 翻页。用 `sim_screenshot`、`sim_click`、`sim_scroll`，按截图像素定位，复核后再操作。不用系统鼠标。见[后台控制](references/cli.md#在后台查看和操作-gui)。

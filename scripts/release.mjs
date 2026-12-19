@@ -62,7 +62,7 @@ function run(command, arguments_, options = {}) {
     const termination = result.status === null
       ? `signal=${result.signal ?? "unknown"}`
       : `exitCode=${result.status}`;
-    throw new Error(`${command} ${arguments_.join(" ")} 失败（${termination}）：${stderr || stdout || "子进程没有输出"}`);
+    throw new Error(`${command} ${arguments_.join(" ")} 失败（${termination}）：${[stderr, stdout].filter(Boolean).join("\n") || "子进程没有输出"}`);
   }
   return result.stdout;
 }
