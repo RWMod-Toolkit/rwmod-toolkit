@@ -1,3 +1,4 @@
+import { SimulatorRemoteError } from "./simulator-client.js";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { link, mkdir, realpath, readFile, rm, writeFile } from "node:fs/promises";
@@ -65,6 +66,8 @@ export interface SimulatorScenarioExecutionResult {
   readonly stepsExecuted: number;
   readonly commandsScheduled: number;
   readonly eventCount: number;
+  readonly expectedRejectionCount?: number;
+  readonly eventMetrics?: { pages: number; jsonBytes: number; elapsedMs: number; drainMs: number; lastTick: number | null };
   readonly stateTimeline: readonly SimulatorStateCheckpoint[];
   readonly variables: Readonly<Record<string, JsonValue>>;
   readonly aliases: Readonly<Record<string, string>>;
@@ -84,6 +87,7 @@ export interface SimulatorScenarioAssertionEvaluation {
 
 export interface SimulatorScenarioAssertionAudit {
   readonly assertionId: string;
+  readonly rejection?: JsonValue;
   readonly description: string;
   readonly tick: number;
   readonly passed: boolean;
@@ -299,6 +303,10 @@ class ScenarioExecution {
   private eventCursor = 0;
   private reliableEvents = false;
   private clientSequence = 0;
+  private expectedRejectionCount = 0;
+  private readonly eventMetrics = { pages: 0, jsonBytes: 0, elapsedMs: 0, drainMs: 0, lastTick: null as number | null };
+  private step: Record<string, JsonValue> = {};
+  private readonly unitTypes = new Map<string, string>();
   private stepsExecuted = 0;
   private commandsScheduled = 0;
 
@@ -356,6 +364,8 @@ class ScenarioExecution {
         stepsExecuted: this.stepsExecuted,
         commandsScheduled: this.commandsScheduled,
         eventCount: this.events.length,
+        expectedRejectionCount: this.expectedRejectionCount,
+        eventMetrics: this.eventMetrics,
         ...this.logicEvidence(),
         stateTimeline: this.stateTimeline,
         variables: Object.fromEntries([...this.variables].sort(([left], [right]) => left.localeCompare(right, "en"))),
@@ -365,21 +375,7 @@ class ScenarioExecution {
       };
     } catch (error) {
       failure = error;
-      const evidence = this.partialEvidence();
-      if (error instanceof SimulatorScenarioError) {
-        const causeDetails = error.details;
-        throw new SimulatorScenarioError(error.code, error.message, {
-          ...(typeof causeDetails === "object" && causeDetails !== null && !Array.isArray(causeDetails)
-            ? causeDetails : { causeDetails: causeDetails ?? null }),
-          evidence,
-          assertions: this.assertions,
-        } as unknown as JsonValue);
-      }
-      throw new SimulatorScenarioError(
-        "scenario_run_failed",
-        error instanceof Error ? error.message : String(error),
-        { evidence },
-      );
+      throw this.failureError(error);
     } finally {
       let stopError: unknown;
       if (this.tracing) {
@@ -396,11 +392,33 @@ class ScenarioExecution {
             reliable: false,
           });
         } catch (error) {
-          if (failure === undefined) throw error;
+          if (failure === undefined) throw this.failureError(error);
         }
       }
-      if (stopError && failure === undefined) throw stopError;
+      if (stopError && failure === undefined) throw this.failureError(stopError);
     }
+  }
+
+  private failureError(error: unknown): SimulatorScenarioError {
+    const evidence = this.partialEvidence();
+    const context = { ...this.step, tick: this.stateTimeline.at(-1)?.tick ?? null };
+    if (error instanceof SimulatorScenarioError) {
+      const causeDetails = error.details;
+      return new SimulatorScenarioError(error.code, error.message, {
+        ...context,
+        ...(typeof causeDetails === "object" && causeDetails !== null && !Array.isArray(causeDetails)
+          ? causeDetails : { causeDetails: causeDetails ?? null }),
+        evidence,
+        assertions: this.assertions,
+      } as unknown as JsonValue);
+    }
+    return new SimulatorScenarioError(
+      "scenario_run_failed",
+      error instanceof Error ? error.message : String(error),
+      { ...context, evidence, ...(error instanceof SimulatorRemoteError
+        ? { remoteCode: error.code, remoteDetails: error.details ?? null }
+        : { causeCode: error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "scenario_request_failed" }) },
+    );
   }
 
   private async status(): Promise<SimulatorStateCheckpoint> {
@@ -425,6 +443,8 @@ class ScenarioExecution {
       stepsExecuted: this.stepsExecuted,
       commandsScheduled: this.commandsScheduled,
       eventCount: this.events.length,
+      expectedRejectionCount: this.expectedRejectionCount,
+      eventMetrics: this.eventMetrics,
       ...this.logicEvidence(),
       stateTimeline: this.stateTimeline,
       variables: Object.fromEntries([...this.variables].sort(([left], [right]) => left.localeCompare(right, "en"))),
@@ -434,8 +454,15 @@ class ScenarioExecution {
     });
   }
 
-  private async refreshEvents(): Promise<void> {
+  private async refreshEvents(deadline = Date.now() + Math.max(this.waitTimeoutMs, 1)): Promise<void> {
+    const started = performance.now();
+    try { await this.drainEvents(deadline); }
+    finally { this.eventMetrics.elapsedMs += performance.now() - started; }
+  }
+
+  private async drainEvents(deadline: number): Promise<void> {
     for (;;) {
+      if (Date.now() >= deadline) scenarioError("scenario_wait_timeout", "等待事件排空超时");
       this.reliableEvents = true;
       const page = SimulatorEventPageSchema.parse(
         await this.request("events", {
@@ -446,7 +473,9 @@ class ScenarioExecution {
           reliable: true,
         }),
       );
-      if (page.cursor !== this.eventCursor) {
+      this.eventMetrics.pages++;
+      this.eventMetrics.jsonBytes += Buffer.byteLength(JSON.stringify(page));
+      if (page.cursor !== this.eventCursor || ((page.hasMore || page.items.length > 0) && page.nextCursor <= page.cursor)) {
         scenarioError("scenario_invalid_response", "事件页 cursor 与请求不一致");
       }
       for (const event of page.items) {
@@ -467,6 +496,7 @@ class ScenarioExecution {
       }
       this.events.push(...page.items);
       this.eventCursor = page.nextCursor;
+      this.eventMetrics.lastTick = this.stateTimeline.at(-1)?.tick ?? null;
       if (!page.hasMore && page.items.length === 0) return this.captureLogic();
     }
   }
@@ -502,6 +532,13 @@ class ScenarioExecution {
       return scenarioError("scenario_variable_type", `${name} 必须解析为有限数值`);
     }
     return resolved;
+  }
+
+  private noteUnit(value: SimulatorScenarioUnitId): void {
+    if (typeof value !== "string" && "alias" in value) this.step["alias"] = value.alias;
+    const id = this.resolveUnitId(value);
+    this.step["unitId"] = id;
+    this.step["unitType"] = this.unitTypes.get(id) ?? null;
   }
 
   private resolveUnitId(value: SimulatorScenarioUnitId): string {
@@ -646,8 +683,14 @@ class ScenarioExecution {
   private async resolveActionSection(unitId: string, section: string): Promise<string> {
     const actions = SimulatorUnitActionsResultSchema.parse(await this.request("unit_actions", { unitId })).actions;
     const matches = actions.filter((action) => action.actionSection === section);
-    if (matches.length !== 1) return scenarioError("scenario_action_ambiguous", `单位 ${unitId} 行动节 ${section} 命中 ${matches.length} 项`,
-      actions.map(({ actionId, actionSection, title }) => ({ actionId, actionSection: actionSection ?? null, title })));
+    if (matches.length !== 1) {
+      const candidates = matches.length ? matches : actions;
+      return scenarioError(matches.length ? "scenario_action_ambiguous" : "scenario_action_not_visible",
+        matches.length ? `单位 ${unitId} 行动节 ${section} 命中 ${matches.length} 项` : `单位 ${unitId} 的当前可见列表中没有行动节 ${section}`,
+        jsonPayload({ total: candidates.length, candidates: candidates.slice(0, 30).map(
+          ({ actionId, actionSection, title, locked, lockMessage, price, unitType }) =>
+            ({ actionId, actionSection, title, locked, lockMessage, price, unitType })) }));
+    }
     return matches[0]!.actionId;
   }
 
@@ -761,6 +804,9 @@ class ScenarioExecution {
       case "not":
         return !(await this.condition(condition.condition, evaluations));
       case "unitLogic": {
+        const previous = this.step;
+        this.step = { ...previous, operation: condition.kind, expression: condition.expression };
+        this.noteUnit(condition.unit);
         const result = SimulatorQueryResultSchema.parse(
           await this.request("query", {
             kind: "logicBoolean",
@@ -768,6 +814,7 @@ class ScenarioExecution {
             expression: condition.expression,
           }),
         );
+        this.step = previous;
         evaluations?.push({ leftActual: result.value, operator: "eq", rightExpected: true, passed: result.value });
         return result.value;
       }
@@ -816,9 +863,17 @@ class ScenarioExecution {
     }
   }
 
-  private async executeSteps(steps: readonly SimulatorScenarioStep[]): Promise<Flow> {
-    for (const step of steps) {
+  private async executeSteps(steps: readonly SimulatorScenarioStep[], branch = "steps"): Promise<Flow> {
+    const parent = this.step;
+    for (const [index, step] of steps.entries()) {
+      const op = step.type === "mutation" ? step.mutation : step.type === "query" ? step.query : null;
+      this.step = { stepPath: [parent["stepPath"], branch, index].filter(x => x !== undefined).join("/"), operation: op?.kind ?? step.type };
+      if (op && "unitId" in op) this.noteUnit(op.unitId);
+      if (op && "actionSection" in op && op.actionSection) this.step["actionSection"] = op.actionSection;
+      if ("alias" in step && step.alias) this.step["alias"] = step.alias;
+      if (step.type === "mutation" && step.expectRejection) this.step["expectedCode"] = step.expectRejection;
       const flow = await this.executeStep(step);
+      this.step = parent;
       if (flow === "break") return flow;
     }
     return "normal";
@@ -850,28 +905,43 @@ class ScenarioExecution {
           direction: this.resolveNumber(step.direction, "direction"),
         });
         const result = SimulatorUnitDetailsSchema.parse(await this.request("spawn", payload));
+        this.unitTypes.set(result.unitId, result.unitType);
         if (step.alias !== undefined) this.aliases.set(step.alias, result.unitId);
         if (step.bind !== undefined) this.bind(step.bind, result as JsonValue);
         await this.refreshEvents();
         return "normal";
       }
       case "bindUnit": {
-        const { unitType, teamId, tags } = step.selector;
+        const { unitType, teamId, tags, hostAlias, slot } = step.selector;
+        let childId: string | undefined;
+        if (hostAlias !== undefined && slot !== undefined) {
+          const hostId = this.resolveUnitId({ alias: hostAlias });
+          const runtime = SimulatorUnitRuntimeResultSchema.parse(await this.request("unit_runtime", { unitId: hostId }));
+          const matches = runtime.attachmentSlots.filter(item => item.name === slot);
+          if (!matches.length) scenarioError("scenario_slot_missing", "宿主没有挂点 " + slot);
+          if (matches.length !== 1) scenarioError("scenario_slot_ambiguous", "宿主挂点重名 " + slot);
+          childId = matches[0]!.unitId ?? undefined;
+          if (!childId) scenarioError("scenario_slot_empty", "挂点当前没有附属单位 " + slot);
+        }
         const units = SimulatorUnitsResultSchema.parse(await this.request("units", {
+          ...(childId ? { unitIds: [childId] } : {}),
           ...(unitType === undefined ? {} : { types: [unitType] }),
           ...(teamId === undefined ? {} : { teamIds: [integer(this.resolveNumber(teamId, "selector.teamId"), "selector.teamId", -1, 99)] }),
           ...(tags === undefined ? {} : { tags }),
           alive: true, limit: 100,
         }));
         if (units.total !== 1) scenarioError("scenario_unit_ambiguous", `选择器 ${step.alias} 命中 ${units.total} 个单位`, jsonPayload({ ...units, selector: step.selector, alias: step.alias, tick: this.stateTimeline.at(-1)?.tick ?? null }));
-        this.aliases.set(step.alias, units.unitDetails[0]!.unitId);
+        const unit = units.unitDetails[0]!;
+        if (childId && unit.unitId !== childId) scenarioError("scenario_slot_mismatch", "单位查询结果与挂点不符");
+        this.unitTypes.set(unit.unitId, unit.unitType);
+        this.aliases.set(step.alias, unit.unitId);
         return "normal";
       }
       case "set":
         this.assign(step.name, await this.operand(step.value));
         return "normal";
       case "if":
-        return this.executeSteps((await this.condition(step.condition)) ? step.then : (step.else ?? []));
+        return (await this.condition(step.condition)) ? this.executeSteps(step.then, "then") : this.executeSteps(step.else ?? [], "else");
       case "command": {
         const status = await this.status();
         const targetTick = step.targetTick === undefined
@@ -902,10 +972,39 @@ class ScenarioExecution {
         return "normal";
       }
       case "mutation": {
-        const result = SimulatorMutationResultSchema.parse(
-          await this.request("mutate", (await this.resolveMutation(step.mutation)) as JsonValue),
-        );
-        if (step.bind !== undefined) this.bind(step.bind, result as JsonValue);
+        const payload = await this.resolveMutation(step.mutation);
+        if (payload.kind === "queueAction") this.step["actionId"] = payload.actionId;
+        if (payload.kind === "executePositionAction") this.step["actionId"] = payload.target;
+        let result: JsonValue;
+        let rejection: string | null = null;
+        try {
+          const response = SimulatorMutationResultSchema.parse(await this.request("mutate", payload as JsonValue));
+          if (response.kind !== payload.kind) scenarioError("scenario_invalid_response", "变更响应与请求类型不匹配");
+          if (payload.kind === "queueAction" && response.kind === "queueAction") {
+            if (response.unitId !== payload.unitId || response.actionId !== payload.actionId || response.operation !== payload.operation) {
+              scenarioError("scenario_invalid_response", "队列响应与请求目标不匹配");
+            }
+            if (!response.accepted) rejection = response.failureReason;
+          }
+          result = response as JsonValue;
+        } catch (error) {
+          if (!(error instanceof SimulatorRemoteError) || error.code !== step.expectRejection) throw error;
+          rejection = error.code;
+          result = { code: error.code, message: error.message, details: error.details ?? null };
+        }
+        if (step.expectRejection) {
+          const passed = rejection === step.expectRejection;
+          this.assertions.push({
+            assertionId: "rejection_" + this.stepsExecuted, description: "预期拒绝 " + step.expectRejection,
+            tick: this.stateTimeline.at(-1)!.tick, passed, rejection: { ...this.step, result },
+            evaluations: [{ operator: "eq", leftActual: rejection, rightExpected: step.expectRejection, passed }],
+            unitIds: "unitId" in payload ? [payload.unitId] : [], eventTypes: [], bindings: step.bind ? [step.bind] : [],
+          });
+          if (!passed) scenarioError("scenario_rejection_mismatch",
+            "预期拒绝 " + step.expectRejection + "，实际为 " + (rejection ?? "未拒绝"), { remoteCode: rejection, result });
+          this.expectedRejectionCount++;
+        }
+        if (step.bind !== undefined) this.bind(step.bind, result);
         await this.refreshEvents();
         return "normal";
       }
@@ -922,9 +1021,15 @@ class ScenarioExecution {
             ...(query.limit === undefined ? {} : { limit: query.limit }),
           })) as JsonValue;
         } else if (query.kind === "unitActions") {
-          result = SimulatorUnitActionsResultSchema.parse(await this.request("unit_actions", {
+          const menu = SimulatorUnitActionsResultSchema.parse(await this.request("unit_actions", {
             unitId: this.resolveUnitId(query.unitId),
-          })) as JsonValue;
+          }));
+          if (query.actionSection) {
+            menu.actions = menu.actions.filter(action => action.actionSection === query.actionSection);
+            const ids = new Set(menu.actions.map(action => action.actionId));
+            menu.buildableUnits = menu.buildableUnits.filter(unit => ids.has(unit.actionId));
+          }
+          result = menu as JsonValue;
         } else if (query.kind === "unit") {
           result = SimulatorUnitDetailsSchema.parse(await this.request("unit", { unitId: this.resolveUnitId(query.unitId) }));
         } else if (query.kind === "unitRuntime") {
@@ -1013,7 +1118,7 @@ class ScenarioExecution {
             scenarioError("scenario_deadline", `while 达到 deadlineTick ${step.deadlineTick}`);
           }
           iterations += 1;
-          if ((await this.executeSteps(step.steps)) === "break") break;
+          if ((await this.executeSteps(step.steps, "iteration/" + (iterations - 1) + "/steps")) === "break") break;
         }
         return "normal";
       }
@@ -1027,7 +1132,7 @@ class ScenarioExecution {
             scenarioError("scenario_deadline", `repeat 达到 deadlineTick ${step.deadlineTick}`);
           }
           if (step.index !== undefined) this.assign(step.index, index);
-          if ((await this.executeSteps(step.steps)) === "break") break;
+          if ((await this.executeSteps(step.steps, "iteration/" + index + "/steps")) === "break") break;
         }
         return "normal";
       }
@@ -1039,14 +1144,18 @@ class ScenarioExecution {
   private async stepTicks(count: number): Promise<void> {
     const before = await this.status();
     if (before.tick > 2_147_483_647 - count) scenarioError("scenario_tick_overflow", "Tick 达到整数上限");
-    const target = before.tick + count;
-    await this.request("control", { action: "step", count });
+    const receipt = jsonObject(await this.request("control", { action: "step", count }), "step");
+    const target = receipt["targetTick"] ?? before.tick + count;
+    if (typeof target !== "number" || !Number.isSafeInteger(target) || target < before.tick + count)
+      scenarioError("scenario_invalid_response", "步进返回的目标 Tick 无效");
     const deadline = Date.now() + this.waitTimeoutMs;
     for (;;) {
-      await this.refreshEvents();
+      await this.refreshEvents(deadline);
       const current = await this.status();
       if (current.tick >= target) {
-        await this.refreshEvents();
+        const started = performance.now();
+        try { await this.refreshEvents(deadline); }
+        finally { this.eventMetrics.drainMs += performance.now() - started; }
         return;
       }
       if (Date.now() >= deadline) scenarioError("scenario_wait_timeout", `等待 Tick ${target} 超时`);
@@ -1126,7 +1235,11 @@ export async function runSimulatorScenario(
           }
         }
       }
-      return jsonPayload(response);
+      if (type === "events") {
+        const last = (response as { items: SimulatorEvent[] }).items.at(-1);
+        if (last) options.progress?.(last.tick);
+      }
+      return response as JsonValue;
     },
     { ...options, resumeEvents: true },
   ).catch(error => {
@@ -1289,7 +1402,24 @@ export async function loadSimulatorScenarioFile(root: string, input: string): Pr
     }
     throw error;
   }
-  const scenario = SimulatorScenarioSchema.parse(parsed);
+  const checked = SimulatorScenarioSchema.safeParse(parsed);
+  if (!checked.success) {
+    // 只展开与实际步骤类型相符的联合分支，避免整棵 Zod 错误树掩盖字段路径。
+    let issue = checked.error.issues[0]!;
+    while (issue.code === "invalid_union") {
+      const branch = issue.unionErrors.find(error => !error.issues.some(i => i.code === "invalid_literal"
+        && (i.path.at(-1) === "type" || i.path.at(-1) === "kind")));
+      if (!branch?.issues[0]) break;
+      issue = branch.issues[0];
+    }
+    const field = issue.path.join(".");
+    const value = issue.path.reduce<unknown>((item, key) =>
+      item && typeof item === "object" && Object.hasOwn(item, key) ? (item as Record<string, unknown>)[key] : undefined, parsed);
+    const actual = (JSON.stringify(value) ?? "未提供").slice(0, 160);
+    throw new SimulatorScenarioError("scenario_invalid_schema", "场景字段 " + (field || "根对象")
+      + " 无效，实际值 " + actual + "，" + issue.message, { field, actual, rule: issue.message });
+  }
+  const scenario = checked.data;
   const payload = JSON.parse(JSON.stringify(scenario)) as JsonValue;
   return {
     path,

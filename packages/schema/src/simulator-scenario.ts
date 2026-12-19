@@ -20,7 +20,7 @@ import {
 
 export const SIMULATOR_SCENARIO_VERSION = "1.0" as const;
 
-const ScenarioNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u);
+const ScenarioNameSchema = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, "标识符应以英文字母或下划线开头，仅含英文字母、数字或下划线，最多 128 字符，例如 slot_1");
 const LogicBooleanExpressionSchema = z.string().min(1).max(4096).refine(
   (value) => !/\bself\.memory\./iu.test(value),
   { message: "单位 Memory 必须使用 memory.<name>，不能使用 self.memory.<name>" },
@@ -309,7 +309,7 @@ export const SimulatorScenarioQuerySchema = z.discriminatedUnion("kind", [
     offset: z.number().int().min(0).max(10_000).optional(),
     limit: z.number().int().min(1).max(1_000).optional(),
   }).strict(),
-  z.object({ kind: z.literal("unitActions"), unitId: SimulatorScenarioUnitIdSchema }).strict(),
+  z.object({ kind: z.literal("unitActions"), unitId: SimulatorScenarioUnitIdSchema, actionSection: z.string().trim().regex(/^action_.+/u).optional() }).strict(),
   z.object({ kind: z.literal("unit"), unitId: SimulatorScenarioUnitIdSchema }).strict(),
   z.object({ kind: z.literal("unitRuntime"), unitId: SimulatorScenarioUnitIdSchema }).strict(),
   z.object({ kind: z.literal("projectiles"), ...SimulatorProjectilesPayloadSchema.shape }).strict(),
@@ -334,15 +334,23 @@ const SimulatorScenarioBindUnitSchema = z.object({
   type: z.literal("bindUnit"),
   alias: ScenarioNameSchema,
   selector: z.object({
+    hostAlias: ScenarioNameSchema.optional(),
+    slot: z.string().trim().min(1).max(512).optional(),
     unitType: z.string().min(1).max(512).optional(),
     teamId: SimulatorScenarioNumberSchema.optional(),
     tags: z.array(SimulatorScenarioTagSchema).min(1).max(128).optional(),
-  }).strict().refine((value) => Object.keys(value).length > 0, "单位选择器不能为空"),
+  }).strict().refine((value) => Object.keys(value).length > 0, "单位选择器不能为空")
+    .refine(v => (v.hostAlias === undefined) === (v.slot === undefined), "必须同时指定宿主 hostAlias 和挂点 slot"),
 }).strict();
 
 const LogicStepSchema = SimulatorLogicTraceSchema.omit({kind:true}).extend({
   type:z.literal("logicTrace"), unitId:SimulatorScenarioUnitIdSchema.optional(), bind:ScenarioNameSchema.optional(),
 }).strict();
+
+const RejectionSchema = z.enum([
+  "action_locked", "action_not_visible", "insufficient_resources", "action_rejected",
+  "action_not_queued", "action_not_cancellable", "invalid_build_placement", "invalid_action_target",
+]);
 
 export type SimulatorScenarioStep =
   | z.infer<typeof LogicStepSchema>
@@ -359,6 +367,7 @@ export type SimulatorScenarioStep =
   | {
       readonly type: "mutation";
       readonly mutation: SimulatorScenarioMutation;
+      readonly expectRejection?: z.infer<typeof RejectionSchema>;
       readonly bind?: string;
     }
   | { readonly type: "query"; readonly query: z.infer<typeof SimulatorScenarioQuerySchema>; readonly bind: string }
@@ -417,8 +426,10 @@ export const SimulatorScenarioStepSchema = z.lazy(() => {
     z.object({
       type: z.literal("mutation"),
       mutation: SimulatorScenarioMutationSchema,
+      expectRejection: RejectionSchema.optional(),
       bind: ScenarioNameSchema.optional(),
-    }).strict(),
+    }).strict().refine(v => !v.expectRejection || ["queueAction", "executePositionAction"].includes(v.mutation.kind),
+      "expectRejection 仅用于队列或坐标行动"),
     z.object({
       type: z.literal("query"),
       query: SimulatorScenarioQuerySchema,
@@ -487,6 +498,8 @@ export const SimulatorScenarioSchema = z
   .object({
     schemaVersion: z.literal(SIMULATOR_SCENARIO_VERSION),
     name: z.string().min(1).max(256),
+    group: z.string().trim().min(1).max(128).optional(),
+    supersedes: z.array(Sha256Schema).min(1).max(64).optional(),
     map: RelativePathSchema.optional(),
     noNukes: z.boolean().optional(),
     aiDifficulty: SimulatorAiDifficultySchema.optional(),
@@ -572,6 +585,8 @@ export const SimulatorScenarioRunEvidenceSchema = z.object({
   bindingCount: z.number().int().nonnegative(),
   observedOnlyBindings: z.array(z.string()).optional(),
   assertions: z.array(JsonValueSchema),
+  expectedRejectionCount: z.number().int().nonnegative().optional(),
+  eventMetrics: JsonValueSchema.optional(),
 }).strict();
 
 const SimulatorScenarioRunErrorSchema = z.object({
@@ -592,6 +607,7 @@ export const SimulatorScenarioRunRecordSchema = z.object({
   }).strict().nullable().optional(),
   previousRun: z.string().optional(),
   engineTickMetrics: SimulatorTickMetricsResultSchema.optional(),
+  timingMs: z.record(z.number().finite().nonnegative()).optional(),
   pinned: z.boolean(),
   startedAt: z.string().datetime({ offset: true }),
   finishedAt: z.string().datetime({ offset: true }),
@@ -648,6 +664,9 @@ export const SimulatorScenarioLoadFailureRecordSchema = z.object({
 }).strict();
 
 export const SimulatorRunProjectionSchema = z.object({
+  group: z.string().optional(), supersedes: z.array(Sha256Schema).optional(),
+  expectedRejectionCount: z.number().int().nonnegative().optional(), failureCode: z.string().optional(),
+  stepPath: z.string().optional(),
   scenarioId: Sha256Schema, projectId: SimulatorModIdSchema, scenario: z.string(), scenarioHash: Sha256Schema.nullable(),
   name: z.string().nullable(), previousRun: z.string().nullable(), phase: z.string().nullable(),
   assertionCount: z.number().int().nonnegative(), engineBuildHash: Sha256Schema.nullable(), toolkitBuildHash: Sha256Schema.nullable(),

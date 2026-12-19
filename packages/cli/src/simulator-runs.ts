@@ -80,9 +80,19 @@ export function projectIdentity(record: RunRecord, fullHash?: unknown) {
 function projectRun(record: RunRecord): SimulatorRunProjection {
   const loaded = record.phase === "load" ? null : record;
   const result = loaded?.result;
-  const assertions = result && typeof result === "object" && !Array.isArray(result) ? result["assertions"] : undefined;
+  const summary = result && typeof result === "object" && !Array.isArray(result) ? result : undefined;
+  const assertions = summary?.["assertions"];
+  const rejectionCount = summary?.["expectedRejectionCount"] ?? loaded?.evidence?.expectedRejectionCount;
+  const details = record.error?.details;
+  const error = details && typeof details === "object" && !Array.isArray(details) ? details : {};
+  const code = typeof error["remoteCode"] === "string" ? error["remoteCode"] : record.error?.code;
   return {
     ...projectIdentity(record), projectId: record.project.id, plan: record.plan ?? null,
+    ...(loaded?.scenario.content.group ? { group: loaded.scenario.content.group } : {}),
+    ...(loaded?.scenario.content.supersedes ? { supersedes: loaded.scenario.content.supersedes } : {}),
+    ...(code ? { failureCode: code } : {}),
+    ...(typeof error["stepPath"] === "string" ? { stepPath: error["stepPath"] } : {}),
+    expectedRejectionCount: typeof rejectionCount === "number" && Number.isSafeInteger(rejectionCount) && rejectionCount >= 0 ? rejectionCount : 0,
     scenarioId: scenarioId(record.project.id, record.scenario.path), scenario: record.scenario.path,
     scenarioHash: loaded?.scenario.hash ?? null, name: loaded?.scenario.name ?? null, previousRun: record.previousRun ?? null,
     phase: record.phase ?? (record.status === "success" ? null : loaded?.engine ? "run" : "startup"),
@@ -261,7 +271,9 @@ export async function latestScenarioRuns(root: string, projectId: string, hash?:
       const p = index?.projection;
       if (index && !p) throw new Error("缺少可校验的场景记录");
       if (!index || !p || p.projectId !== projectId || (hash && p.projectHash !== hash)) return;
-      return { ...p, runId: entry.name, finishedAt: index.finishedAt, ok: index.status === "success", pinned: index.pinned };
+      const outcome = index.status === "failed" ? "failed" : !p.assertionCount ? "observation"
+        : p.expectedRejectionCount ? "expectedRejection" : "passed";
+      return { ...p, runId: entry.name, finishedAt: index.finishedAt, ok: index.status === "success", pinned: index.pinned, outcome };
     } catch (e) {
       issues.push({ path: entry.name, reason: e instanceof Error ? e.message : String(e) });
       return;
@@ -283,16 +295,23 @@ export async function latestScenarioRuns(root: string, projectId: string, hash?:
   const matches = (history ? rows : [...latest.values()]).filter(r => !page?.phase || r.phase === page.phase)
     .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt) || b.runId.localeCompare(a.runId, "en"));
   issues.sort((a, b) => a.path.localeCompare(b.path, "en"));
-  return { total: matches.length, issueCount: issues.length, issues: issues.slice(0, 10),
+  const counts = { passed: 0, expectedRejection: 0, failed: 0, observation: 0 };
+  for (const row of matches) counts[row.outcome as keyof typeof counts]++;
+  return { total: matches.length, counts, issueCount: issues.length, issues: issues.slice(0, 10),
     runs: page ? matches.slice(page.offset, page.offset + page.limit) : matches };
 }
 
 export async function scenarioState(root: string, run: Awaited<ReturnType<typeof latestScenarioRuns>>["runs"][number]) {
+  // 列表只确认文件存在；完整性与记录归属由 run-read 解压验证。
+  const evidenceState = run.phase === "load" ? "notRecorded" : await resolveWritableInsideRoot(root,
+    ".rwmod/simulator/runs/" + run.runId.slice(0, -5) + "-recording/scenario-evidence.json.gz")
+    .then(path => lstat(path)).then(info => info.isFile() && info.size > 0 ? "present" : "invalid")
+    .catch((e: NodeJS.ErrnoException) => e.code === "ENOENT" ? "missing" : "unavailable");
   try {
     const current = await loadSimulatorScenarioFile(root, run.scenario);
-    return { scenarioState: run.scenarioHash === null ? "unverified" : current.hash === run.scenarioHash ? "unchanged" : "changed", currentScenarioHash: current.hash };
+    return { evidenceState, scenarioState: run.scenarioHash === null ? "unverified" : current.hash === run.scenarioHash ? "unchanged" : "changed", currentScenarioHash: current.hash };
   } catch (e) {
-    return { scenarioState: e instanceof SimulatorScenarioError && e.code === "scenario_missing" ? "missing" : "invalid", currentScenarioHash: null };
+    return { evidenceState, scenarioState: e instanceof SimulatorScenarioError && e.code === "scenario_missing" ? "missing" : "invalid", currentScenarioHash: null };
   }
 }
 

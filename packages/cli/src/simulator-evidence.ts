@@ -10,10 +10,17 @@ function object(value: unknown): ObjectValue {
   return value && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : {};
 }
 
-function decoded(path: string, value: unknown) {
+function decoded(path: string, value: unknown, memoryType?: string): unknown {
+  const memory = path.startsWith("/modRuntime/");
+  if (memory && typeof value === "object" && value !== null && !Array.isArray(value)) {
+    if (Object.hasOwn(value, "valueBits")) return decoded(path + "/valueBits", object(value)["valueBits"]);
+    return object(value)["value"];
+  }
+  const element = memoryType === "numberArray" && /\/value\/\d+$/u.test(path);
+  if (memory && !element && !path.endsWith("/valueBits")) return value;
   if (typeof value !== "string" || !/^[0-9a-f]{1,16}$/iu.test(value)) return;
-  const double = /\/customResources\/[^/]+$|^\/teams\/[^/]+\/(?:credits|energy)Bits$/u.test(path);
-  if (!double && (!/^\/units\/[^/]+\/(?:x|y|z|direction|health|maxHealth|armor|shield|maxShield|energy|maxEnergy|buildProgress|experience|moveSpeed|maxTurnSpeed|attackRange|shootDamageMultiplier)Bits$/u.test(path) || value.length > 8)) return;
+  const double = memory && !element || /\/customResources\/[^/]+$|^\/teams\/[^/]+\/(?:credits|energy)Bits$/u.test(path);
+  if (!double && ((!element && !/^\/units\/[^/]+\/(?:x|y|z|direction|health|maxHealth|armor|shield|maxShield|energy|maxEnergy|buildProgress|experience|moveSpeed|maxTurnSpeed|attackRange|shootDamageMultiplier)Bits$/u.test(path)) || value.length > 8)) return;
   const bytes = Buffer.from(value.padStart(double ? 16 : 8, "0"), "hex");
   const n = double ? bytes.readDoubleBE() : bytes.readFloatBE();
   return Number.isFinite(n) ? n : String(n);
@@ -27,8 +34,20 @@ function timeline(data: ObjectValue, args: ParsedArguments) {
   if (alias !== undefined && !Object.hasOwn(aliases, alias)) throw new CliUsageError("未知单位别名：" + alias);
   if (team !== undefined && !/^-?\d+$/u.test(team)) throw new CliUsageError("队伍 ID 须为整数");
   const id = alias === undefined ? team : aliases[alias];
-  const prefix = (alias === undefined ? "/teams/" : "/units/") + id;
   const field = option(args, "field")?.replace(/^\/+/u, "");
+  const memory = alias !== undefined && (field === "variables" || field?.startsWith("variables/"));
+  const prefix = (alias === undefined ? "/teams/" : memory ? "/modRuntime/" : "/units/") + id;
+  const variable = memory && field?.split("/")[1];
+  const variablePath = variable ? prefix + "/variables/" + variable : undefined;
+  let memoryType: string | undefined;
+  const descend = (value: JsonValue | undefined, suffix: string) => {
+    for (const raw of suffix.split("/")) {
+      const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
+      if (!value || typeof value !== "object" || !Object.hasOwn(value, key)) return undefined;
+      value = (value as ObjectValue)[key];
+    }
+    return value;
+  };
   const wanted = field ? prefix + "/" + field : prefix;
   const number = (key: string, initial: number) => integerOption(args, key, initial, { min: 0, max: 2147483647 });
   const start = number("from-tick", 0), end = number("to-tick", 2147483647);
@@ -46,27 +65,35 @@ function timeline(data: ObjectValue, args: ParsedArguments) {
       const c = object(row), path = c["path"];
       if (typeof path !== "string" || (path !== prefix && !path.startsWith(prefix + "/"))) continue;
       if (path === prefix && c["after"] === null) removedAt = tick;
+      if (variablePath) {
+        const typePath = variablePath + "/type";
+        if (path === typePath || typePath.startsWith(path + "/")) {
+          const type = (v: JsonValue | undefined) => path === typePath ? v : descend(v, typePath.slice(path.length + 1));
+          const observed = type(c["after"]) ?? type(c["before"]);
+          memoryType = typeof observed === "string" ? observed : undefined;
+        }
+      }
       if (path !== wanted && !path.startsWith(wanted + "/") && !wanted.startsWith(path + "/")) continue;
       let before = c["before"], after = c["after"];
       if (wanted.startsWith(path + "/")) {
-        for (const key of wanted.slice(path.length + 1).split("/")) {
-          before = object(before)[key]; after = object(after)[key];
-        }
+        const suffix = wanted.slice(path.length + 1);
+        before = descend(before, suffix);
+        after = descend(after, suffix);
         if (before === undefined && after === undefined) continue;
       }
       seen = true;
       if (tick < start || tick > end || before === after) continue;
       const key = path.length < wanted.length ? wanted : path;
-      lastChange = { tick, path: key, before: before ?? null, after: after ?? null };
-      if (total++ >= offset && changes.length < limit) changes.push({
-        ...lastChange,
-        beforeValue: decoded(key, before), afterValue: decoded(key, after)
-      });
+      const beforeValue = decoded(key, before, memoryType), afterValue = decoded(key, after, memoryType);
+      lastChange = { tick, path: key, before: before ?? null, after: after ?? null, beforeValue, afterValue,
+        ...(memory ? { memoryType: memoryType ?? (key.endsWith("/valueBits") ? "number" : null) } : {}),
+        ...(typeof beforeValue === "number" && typeof afterValue === "number" ? { delta: afterValue - beforeValue } : {}) };
+      if (total++ >= offset && changes.length < limit) changes.push(lastChange);
     }
   }
   return {
     alias, team, id, field, removedAt, fieldObserved: seen, total, offset, limit, changes,
-    ...(lastChange && field ? { lastChange: { ...lastChange, afterValue: decoded(lastChange.path, lastChange.after) } } : {})
+    ...(lastChange && field ? { lastChange } : {})
   };
 }
 
@@ -89,7 +116,8 @@ export async function compareRuns(runs: string, names: readonly string[], select
     [key, Object.hasOwn(object(value), "value") ? object(value)["value"]! : value]));
   const first = observed(left), second = observed(right);
   const bindings = [...keys].filter(key => different(first, second, key)).map(name => ({
-    name, before: first[name] ?? null, after: second[name] ?? null, missing: [!Object.hasOwn(left, name), !Object.hasOwn(right, name)],
+    name, before: first[name] ?? null, after: second[name] ?? null,
+    ...(typeof first[name] === "number" && typeof second[name] === "number" ? { delta: second[name] - first[name] } : {}), missing: [!Object.hasOwn(left, name), !Object.hasOwn(right, name)],
   }));
   const assertionsPassed = [a, b].map(data => {
     const rows = data["assertions"];
