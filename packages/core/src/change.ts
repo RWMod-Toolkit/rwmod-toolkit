@@ -294,6 +294,10 @@ export async function prepareHookSync(index: ProjectIndex, event: Exclude<HookTr
   const result = await deriveHooks(index, index, [], new Map(), ctx, event, signal);
   if (result.report.derived.some((e) => isAllUnitsTemplate(e.path))) blocked("全局模板需在普通计划中显式授权 globalTemplate");
   const auto = event !== "check" && ctx.rules.every((item) => item.rule.kind === "check" || item.binding.auto.includes(event));
+  if (event === "check" && !result.operations.length && !result.report.complete) {
+    return { status: "incomplete" as const, changedPaths: [], auto: false, report: result.report,
+      message: "外部程序及其下游未核验，可在已信任的环境中运行 hooks sync --preview-only" };
+  }
   if (!result.operations.length) return { status: "noChange" as const, changedPaths: [], auto, report: result.report };
   const staged = await stageInput(index, { intent: "同步项目派生配置", operations: result.operations }, signal ? { signal } : {});
   const plan = await finalizePlan(index, staged, result.candidate, { ctx, ...result });

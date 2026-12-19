@@ -38,12 +38,19 @@ rwmod hooks sync --apply --project . --json
 
 - `plan` 为安装默认模式。普通编辑、MCP 计划和视觉草稿先暂存用户修改，再按层计算派生内容。最终一次预检、一次 `change apply`、一份历史。无需第二次确认。`metadata.hooks` 提供输入摘要、命中原因、诊断和自动差异。数值从 58 到 59 只改原价，到 65 才改分档。
 - `sync` 命令对账已登记的同步规则。未授权自动应用时返回 `planned`，计划保存在 `.rwmod/plans`。可指定 `--output` 或 `--full-plan`。显式 `--apply` 或所有参与派生写入的包都登记 `sync` 时按现有权限应用。`--preview-only` 总是优先，不保存计划或写入。无差异返回 `noChange`，不生成空历史。实际写入返回 `applied` 和事务 ID。同步产生派生修改时仍须通过自动计划的检查，缺少执行授权会阻止写入。
-- `check` 只读检查声明式规则，发现漂移时非零退出并报告 `RWMOD_HOOK_DRIFT`。`blocked` 表示规则或权限阻止了计划，`failed` 表示执行失败。通过 `error.details` 定位规则和目标。只读检查不会执行外部程序，有这类规则时用可信环境中的 `sync --preview-only` 复核。
-- 可选 `--auto plan,sync,watch,sim-sync`。`watch` 还需启动前台 `rwmod hooks watch --project .`。事件写入 stderr，Ctrl+C 停止。按项目合并保存事件，仅跟踪配置、资源和登记的规则输入。规则包更新后重启监听以刷新文件清单。恢复历史后先复核，再显式同步。`sim-sync` 在 CLI 和 MCP 热同步前核对并应用，失败会阻止同步。工具包的普通查询、索引、打包和内存 watcher 不自动写源。
-- `hooks disable --id <包>` 保留登记，重新 `install` 启用。`hooks uninstall --id <包>` 移除登记，保留清单、源码、生成结果和历史。规则来源、授权范围或可执行依赖更新后用同一个 `install` 重新登记。数据文件内容变化只需重新预演。
+- `check` 只读检查声明式规则，发现漂移时非零退出并报告 `RWMOD_HOOK_DRIFT`。`blocked` 表示规则或权限阻止了计划，`failed` 表示执行失败。通过 `error.details` 定位规则和目标。`check` 不运行外部程序，仍检查独立声明。`report.skipped` 列出工具及其依赖下游，`verifiedCount` 只数实际执行的规则。`report.complete=false` 时检查不完整，即使退出码为零也不能作为全部通过的依据。需要在可信环境中用 `sync --preview-only` 复核。
+- 可选 `--auto plan,sync,watch,sim-sync`。`watch` 还需启动前台 `rwmod hooks watch --project .`。事件写入 stderr，Ctrl+C 停止。按项目合并保存事件，仅跟踪配置、资源和登记的规则输入。出现 `restartRequired` 表示登记变化，重启监听后复核新的监听范围。恢复历史后先复核，再显式同步。`sim-sync` 在 CLI 和 MCP 热同步前核对并应用，失败会阻止同步。工具包的普通查询、索引、打包和内存 watcher 不自动写源。
+- `hooks disable --id <包>` 保留登记，重新 `install` 启用。`hooks uninstall --id <包>` 移除登记，保留清单、源码、生成结果和历史。规则来源、授权范围或可执行依赖更新后用同一个 `install` 重新登记。数据文件内容变化只需重新预演。首次安装默认启用 plan，重装省略 `--auto` 会保留包的原有模式，`updates` 给出新旧模式。可在一个 install 内重复传入 `--manifest`，所有包均通过校验后才更新登记。先运行 `hooks list` 检查来源目录、摘要是否匹配和依赖缺失情况，脚本和解释器有变化时先复核再信任。
 - MCP 可用 `hooks_list`、`hooks_explain`、`hooks_check`。可申请变更的项目另有 `hooks_sync`，支持 `previewOnly` 和 `apply`。启用写权限仍需项目原有的首次授权流程。Rust 原生端遇到启用的规则或带规则证据的计划会报 `RWMOD_HOOK_UNSUPPORTED`，请使用 Node CLI/MCP。
 
 ## 输入、条件和输出
+
+### 编写和排查
+
+- `hooks explain --id <规则或包> --target <写槽或路径> --limit 10` 显示当前输入、来源、受管片段和上次缓存后的变化。集合按读槽限制 1 至 100 行，默认 10 行。数据文件仅显示摘要变化，预期生成值以同步预演为准。
+- `hooks explain --id <规则或包> --section-prefix action_item` 在对应文件逐键检查编号节的漏槽、多余槽、重复项和非数字后缀。结果仅供审阅，特殊用途编号可以有意不派生。写入范围始终由具体清单决定。
+- 读取 `report.rules` 的 `inputChanged`、`executed`、`skipReason`、`outputChanged` 区分缓存跳过、核对无变化和真实改动。规则计时含投影与计算，`rescanMs` 为派生后的重扫时间，初次加载项目另计。`inputBytes` 统计 sources 各读槽的 UTF-8 字节。文件摘要在 `report.summary.files`，变更值见计划操作。
+- `data` 保留嵌套 JSON 键序，空白不影响规则投影。工具可看到的行号与字节范围也会使缓存失效。位置只用于定位，生成逻辑应使用业务值，避免把派生自身导致的位置变化当成新输入。
 
 单个规则即可作为清单。多条规则使用 `{"apiVersion":1,"id":"cost","version":"1","rules":[...]}`。各规则带独立的 `apiVersion`、`id`、`kind`、`reads` 和 `compute`。`events` 默认是 `plan` 和 `sync`，启用 watch 或 sim-sync 的包可复用 sync 规则。用 `dependsOn` 声明额外的前置规则 ID。默认根据读写位置和继承推断依赖，同层按 ID 排序，检查规则读取最终候选。循环、写入范围重叠、手改受管内容和同位置不同值均阻止提交。
 
@@ -73,12 +80,19 @@ rwmod hooks sync --apply --project . --json
 将 `compute` 设为 `{"op":"tool","entry":"derive.mjs","interpreter":"node","dependencies":[],"args":[],"timeoutMs":5000}`。也可指定本机解释器绝对路径或省略解释器直接执行已登记入口。写目标用 `as` 命名，单一输出默认 `value`。
 
 ```js
-let body = "";
-for await (const chunk of process.stdin.setEncoding("utf8")) body += chunk;
-const { inputs, targets } = JSON.parse(body);
-const value = inputs.price <= 30 ? "低" : inputs.price <= 60 ? "中" : "高";
-const edits = targets.value.value === value ? [] : [{ target: "value", value }];
-process.stdout.write(JSON.stringify({ edits, diagnostics: [] }));
+async function derive(compute) {
+  let body = "";
+  for await (const chunk of process.stdin.setEncoding("utf8")) body += chunk;
+  const request = JSON.parse(body);
+  const { values, diagnostics = [] } = compute(request);
+  const edits = Object.entries(values)
+    .filter(([target, value]) => request.targets[target].value !== value)
+    .map(([target, value]) => ({ target, value }));
+  process.stdout.write(JSON.stringify({ edits, diagnostics }));
+}
+await derive(({ inputs }) => ({
+  values: { value: inputs.price <= 30 ? "低" : inputs.price <= 60 ? "中" : "高" },
+}));
 ```
 
 协议类型由 `@rwmod/schema` 的 `HookManifestSchema`、`HookToolInputSchema`、`HookToolResultSchema` 提供。输入包含 `apiVersion,ruleId,inputs,sources,targets`，可通过 `sources` 查看投影来源。诊断包含 `code,severity,message`，可附 `location,related,expected,actual`。核心标注项目规则来源与规则 ID。输出至少包含 `edits` 或 `diagnostics` 数组，无变化时可返回 `{"edits":[]}`。输出不能指定任意路径、ChangeOperation 或授权。应用时复核签名和输入摘要，不重新执行程序。

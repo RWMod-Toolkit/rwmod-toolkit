@@ -20,10 +20,60 @@ export function blocked(message: string, details: Record<string, unknown> = {}):
 }
 export const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 export const lower = (s: string) => s.toLocaleLowerCase("en");
+const fileCache = new WeakMap<ProjectIndex, Map<string, ProjectIndex["configFiles"][number] | null>>();
+const referenceCache = new WeakMap<ProjectIndex, Map<string, ProjectIndex["references"][number][]>>();
 export function configFile(index: ProjectIndex, path: string) {
-  const files = index.configFiles.filter((f) => pathKey(f.path) === pathKey(path));
-  if (files.length > 1 || (files[0] && files[0].path !== path)) blocked("配置路径存在别名或大小写不符：" + path);
-  return files[0];
+  let files = fileCache.get(index);
+  if (!files) {
+    files = new Map();
+    for (const file of index.configFiles) {
+      const key = pathKey(file.path);
+      files.set(key, files.has(key) ? null : file);
+    }
+    fileCache.set(index, files);
+  }
+  const file = files.get(pathKey(path));
+  if (file === null || (file && file.path !== path)) blocked("配置路径存在别名或大小写不符：" + path);
+  return file;
+}
+
+export function fileReferences(index: ProjectIndex, path: string) {
+  let refs = referenceCache.get(index);
+  if (!refs) {
+    refs = new Map();
+    for (const r of index.references) {
+      const consumer = r.consumerPath ?? r.path;
+      const rows = refs.get(consumer) ?? [];
+      rows.push(r);
+      refs.set(consumer, rows);
+    }
+    referenceCache.set(index, refs);
+  }
+  return refs.get(path) ?? [];
+}
+
+type Collection = Extract<HookRead, { mode: "collection" }>;
+const collectionCache = new WeakMap<ProjectIndex, Map<string, ProjectIndex["configFiles"]>>();
+export function collectionFiles(index: ProjectIndex, pattern: string) {
+  let cache = collectionCache.get(index);
+  if (!cache) collectionCache.set(index, cache = new Map());
+  const files = cache.get(pattern) ?? index.configFiles.filter(file => matchesGlob(file.path, pattern));
+  cache.set(pattern, files);
+  return files;
+}
+
+function globMatcher(pattern?: string) {
+  const memo = new Map<string, boolean>();
+  return (text = "") => {
+    if (!pattern) return true;
+    if (!memo.has(text)) memo.set(text, matchesGlob(text, pattern));
+    return memo.get(text)!;
+  };
+}
+
+export function collectionMatcher(s: Collection) {
+  const sectionMatch = globMatcher(s.section), keyMatch = globMatcher(s.key);
+  return (section?: string, key?: string) => sectionMatch(section) && keyMatch(key);
 }
 type Key = Extract<HookTarget, { ownership: "key" }> | Extract<HookRead, { mode: "raw" }>;
 function property(doc: RwmodDocument, s: Key): PropertyNode | undefined {
@@ -119,13 +169,11 @@ export function selectInput(index: ProjectIndex, s: HookRead, data: Map<string, 
   if (s.mode === "data") return { value: data.get(s.path) };
   if (s.mode === "collection") {
     const value = [];
-    for (const file of index.configFiles) {
-      if (!matchesGlob(file.path, s.path)) continue;
-      const matches = (section?: string, key?: string) =>
-        (!s.section || matchesGlob(section ?? "", s.section)) && (!s.key || matchesGlob(key ?? "", s.key));
+    const matches = collectionMatcher(s);
+    for (const file of collectionFiles(index, s.path)) {
       if (s.targetKind) {
-        for (const r of index.references)
-          if ((r.consumerPath ?? r.path) === file.path && r.targetKind === s.targetKind && matches(r.section, r.propertyKey)) {
+        for (const r of fileReferences(index, file.path))
+          if (r.targetKind === s.targetKind && matches(r.section, r.propertyKey)) {
             value.push({ path: file.path, section: r.section, key: r.propertyKey, value: r.target, ids: r.resolvedSymbolIds });
           }
       } else if (s.effective) {

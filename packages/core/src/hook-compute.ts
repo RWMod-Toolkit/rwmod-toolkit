@@ -3,9 +3,7 @@ import { mkdir, mkdtemp, rm, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   sha256,
-  HookToolInputSchema,
   HookToolResultSchema,
-  type HookToolInput,
   type HookToolResult,
   type HookRule,
 } from "@rwmod/schema";
@@ -14,7 +12,7 @@ import { digest, json, runtimePath, type InstalledRule } from "./hook-registry.j
 import { resolveWritableInsideRoot } from "./paths.js";
 
 type Tool = Extract<HookRule["compute"], { op: "tool" }>;
-async function runTool(root: string, item: InstalledRule, c: Tool, input: HookToolInput, signal?: AbortSignal) {
+async function runTool(root: string, item: InstalledRule, c: Tool, payload: string, signal?: AbortSignal) {
   const { folder, binding } = item;
   const parent = await resolveWritableInsideRoot(root, ".rwmod/hooks-state/tmp");
   await mkdir(parent, { recursive: true });
@@ -96,12 +94,18 @@ async function runTool(root: string, item: InstalledRule, c: Tool, input: HookTo
           reject(
             new HookError("RWMOD_HOOK_TOOL_FAILED", "钩子程序失败：" + String(e), {
               status: "failed",
+              entry: c.entry,
+              reason: failure === "运行超时" ? "timeout" : failure === "输出超过 4 MiB" ? "outputLimit"
+                : failure ? "process" : code !== 0 ? "exit" : e instanceof SyntaxError ? "invalidJson" : "invalidResult",
+              exitCode: code,
+              inputBytes: Buffer.byteLength(payload),
+              outputBytes: size,
               stderr: Buffer.concat(err).toString("utf8").slice(-2000),
             }),
           );
         }
       });
-      child.stdin.end(JSON.stringify(input));
+      child.stdin.end(payload);
     });
   } finally {
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
@@ -134,7 +138,8 @@ export async function calculate(
   const c = rule.compute;
   if (c.op === "tool") {
     if (!allowTools) blocked("只读检查不执行本机程序，请使用已授权的同步预演", { ruleId: rule.id });
-    const payload = HookToolInputSchema.parse(json({ apiVersion: 1, ruleId: rule.id, inputs, targets, sources }));
+    // 出站对象由已校验的规则和内置选择器构造。只序列化一次，避免对大量集合逐字段重复解析。
+    const payload = JSON.stringify({ apiVersion: 1, ruleId: rule.id, inputs, targets, sources });
     const result = await runTool(root, item, c, payload, signal);
     if (rule.kind === "check" && result.edits.length) blocked("检查规则不得返回编辑");
     return result;

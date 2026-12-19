@@ -10,7 +10,7 @@ import {
   syncHooks,
   watchHooks,
 } from "@rwmod/core";
-import { assertNoUnknownOptions, CliUsageError, integerOption, option, requiredOption, type ParsedArguments } from "./args.js";
+import { assertNoUnknownOptions, CliUsageError, integerOption, option, optionValues, requiredOption, type ParsedArguments } from "./args.js";
 import { resolveProjectArtifact, writeCanonicalJson } from "./io.js";
 
 export async function runHooksCommand(
@@ -22,15 +22,14 @@ export async function runHooksCommand(
   if (args.positionals.length) throw new CliUsageError("hooks 不接受位置参数");
   if (action === "install") {
     assertNoUnknownOptions(args, ["project", "manifest", "auto"], ["trust-tool"]);
-    const auto = (option(args, "auto") ?? "plan")
-      .split(",")
+    const auto = option(args, "auto")?.split(",")
       .map((x) => x.trim())
       .filter(Boolean)
       .map((s) => HookEventSchema.parse(s));
     return manageHooks(project, {
       action,
-      manifest: requiredOption(args, "manifest"),
-      auto,
+      manifests: optionValues(args, "manifest"),
+      ...(auto ? { auto } : {}),
       trustTool: args.flags.has("trust-tool"),
     });
   }
@@ -39,8 +38,14 @@ export async function runHooksCommand(
     return manageHooks(project, { action, id: requiredOption(args, "id") });
   }
   if (action === "list" || action === "explain") {
-    assertNoUnknownOptions(args, action === "list" ? ["project"] : ["project", "id"]);
-    return hookStatus(await loadProjectConfig(project), action === "list" ? undefined : requiredOption(args, "id"));
+    assertNoUnknownOptions(args, action === "list" ? ["project"] : ["project", "id", "target", "section-prefix", "limit"]);
+    if (action === "list") return hookStatus(await loadProjectConfig(project));
+    const target = option(args, "target"), sectionPrefix = option(args, "section-prefix");
+    const index = target || sectionPrefix ? await scanProject(project) : await loadProjectConfig(project);
+    return hookStatus(index, requiredOption(args, "id"), {
+      ...(target ? { target } : {}), ...(sectionPrefix ? { sectionPrefix } : {}),
+      limit: integerOption(args, "limit", 10, { min: 1, max: 100 }),
+    });
   }
   if (action === "check") {
     assertNoUnknownOptions(args, ["project"]);

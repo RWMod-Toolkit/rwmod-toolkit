@@ -1,7 +1,7 @@
 import { watchFile, unwatchFile } from "node:fs";
 import { join } from "node:path";
 import { applyChangePlan, ChangeApplyError, prepareHookSync } from "./change.js";
-import { hookStatus, loadHooks } from "./hook-registry.js";
+import { automaticHooks, loadHooks, registryFile } from "./hook-registry.js";
 import { blocked } from "./hook-selectors.js";
 import { acquireLockFile } from "./project-lock.js";
 import { resolveWritableInsideRoot } from "./paths.js";
@@ -10,7 +10,7 @@ import { scanProject } from "./scan.js";
 import { runWithVisualActivity } from "./visual-client.js";
 import type { ProjectIndex } from "./types.js";
 
-export { hookStatus, manageHooks } from "./hook-registry.js";
+export { automaticHooks, hookStatus, manageHooks } from "./hook-registry.js";
 export { HookError } from "./hook-selectors.js";
 
 export async function syncHooks(
@@ -40,6 +40,7 @@ export async function syncHooks(
     planHash: plan.planHash,
     planId: plan.planId,
     transactionId: applied.transactionId,
+    rollback: { command: "history restore", transactionId: applied.transactionId },
     projectHash: applied.projectHash,
   };
 }
@@ -47,7 +48,7 @@ export async function syncHooks(
 export async function syncHooksForSimulator(project: string) {
   const { loadProjectConfig } = await import("./config.js");
   const loaded = await loadProjectConfig(project);
-  if (!(await hookStatus(loaded)).packages?.some((p) => p.enabled && p.auto.includes("sim-sync"))) return;
+  if (!(await automaticHooks(loaded, "sim-sync")).length) return;
   const result = await syncHooks(await scanProject(loaded.configPath), "sim-sync");
   if (result.status === "planned") blocked("仿真同步前仍有未应用的派生修改");
   return result;
@@ -98,6 +99,13 @@ export async function watchHooks(index: ProjectIndex, signal: AbortSignal, notif
   });
   const files = new Set<string>();
   const invalidate = () => refresh();
+  const registry = registryFile(index.root);
+  const registrationChanged = async () => {
+    try {
+      if ((await loadHooks(index, "watch"))?.registry.key === ctx.registry.key) return;
+      notify({ status: "restartRequired", message: "登记已变化，请重启 hooks watch 以重新加载监听范围" });
+    } catch (error) { notify({ status: "blocked", message: String(error) }); }
+  };
   try {
     for (const { binding, folder, rule } of ctx.rules) {
       files.add(join(index.root, binding.manifest));
@@ -105,12 +113,14 @@ export async function watchHooks(index: ProjectIndex, signal: AbortSignal, notif
       const c = rule.compute;
       if (c.op === "tool") for (const dep of [c.entry, ...c.dependencies]) files.add(join(folder, dep));
     }
+    watchFile(registry, { interval: 500 }, registrationChanged);
     for (const file of files) watchFile(file, { interval: 500 }, invalidate);
     await watcher.start();
     notify({ status: "watching", pid: process.pid, projectId: index.config.projectId });
     if (!signal.aborted) await new Promise<void>((done) => signal.addEventListener("abort", () => done(), { once: true }));
   } finally {
     watcher.stop();
+    unwatchFile(registry, registrationChanged);
     for (const file of files) unwatchFile(file, invalidate);
     clearTimeout(timer);
     await running;

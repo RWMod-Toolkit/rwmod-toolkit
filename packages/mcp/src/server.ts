@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   describeAssetVisual,
-  hookStatus, prepareHookSync, syncHooks,
+  automaticHooks, hookStatus, prepareHookSync, syncHooks,
   ChangeApplyError,
   compileConfigCandidates,
   controlVisualServer,
@@ -626,7 +626,7 @@ export async function createRwmodMcpServer(
       if (action === "capabilities") return visualRecord(visualCapabilityResult);
       if (action === "assets") return runWithVisualActivity(index.root, { operation: "assets", kind: "scan" }, async () => ({ ok: true, data: index.assets.map(({ path, contentHash, size, visual }) => ({ path, contentHash, size, visual: visual ?? null })), diagnostics: [], warnings: [], artifacts: [] }), { editIntent: false });
       if (action==="plan" && !changeProjectIds.has(projectId) &&
-          (await hookStatus(index)).packages?.some(pkg=>pkg.enabled && pkg.trustedExternal && pkg.auto.includes("plan"))) {
+          (await automaticHooks(index, "plan")).some(pkg => pkg.trustedExternal)) {
         throw new Error("只读 MCP 不能通过视觉草稿执行本机钩子程序");
       }
       if (action === "plan") return runWithVisualActivity(index.root, { operation: "plan" }, async () => ({
@@ -1541,17 +1541,21 @@ export async function createRwmodMcpServer(
     "hooks_explain",
     {
       title: "解释项目钩子",
-      description: "列出规则输入、计算条件与目标。",
-      inputSchema: z.object({ projectId: ProjectIdSchema, id: z.string().min(1) }).strict(),
+      description: "列出规则输入、计算条件与目标，按目标查看当前值，按节前缀核对编号与写槽。",
+      inputSchema: z.object({ projectId: ProjectIdSchema, id: z.string().min(1), target: z.string().min(1).optional(),
+        sectionPrefix: z.string().min(1).optional(), limit: z.number().int().min(1).max(100).optional() }).strict(),
       annotations: ReadOnlyAnnotations,
     },
-    async ({ projectId, id }) => execute(async () => hookStatus(await context.getProjectIndex(projectId), id)),
+    async ({ projectId, id, target, sectionPrefix, limit }) => execute(async () =>
+      hookStatus(await context.getProjectIndex(projectId), id, {
+        ...(target ? { target } : {}), ...(sectionPrefix ? { sectionPrefix } : {}), ...(limit ? { limit } : {}),
+      })),
   );
   server.registerTool(
     "hooks_check",
     {
       title: "检查项目派生内容",
-      description: "按最新快照检查声明式规则，不执行外部程序，不写入。",
+      description: "只读检查独立声明规则，外部工具及其下游在 report.skipped 列出。report.complete=false 表示未完整检查。",
       inputSchema: z.object({ projectId: ProjectIdSchema }).strict(),
       annotations: ReadOnlyAnnotations,
     },
@@ -1561,7 +1565,7 @@ export async function createRwmodMcpServer(
         const result = await prepareHookSync(index, "check", request.mcpReq.signal);
         if (!result.plan) return result;
         const { plan, ...summary } = result;
-        return { ...summary, stale: true, operations: plan.operations };
+        return { ...summary, code: "RWMOD_HOOK_DRIFT", stale: true, operations: plan.operations };
       }),
   );
 
