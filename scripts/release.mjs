@@ -166,6 +166,7 @@ function includeTracked(path) {
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     "rwmod.mjs",
+    "release/extensions.lock.json",
     "tsconfig.base.json",
     "tsconfig.json",
   ]);
@@ -235,8 +236,8 @@ function variantDescription(kind) {
     pro: "包含 core、基础 rustedwarfare-rwmod 知识库和已构建的 rwmod-simulator 便携目录；模式库和 CodeGraph 保持可选。",
     ultimate: "包含 pro、进阶模式库、视觉扩展和可直接运行的 CodeGraph RWMod。实际扩展版本请查看包内 release.json。",
   };
-  const simulator = kind === "core" ? "" : `\n\n登记内置仿真器：\n\n\`\`\`powershell\n$simulatorHome = (Resolve-Path .\\extensions\\rwmod-simulator).Path\nnode .\\rwmod.mjs sim link $simulatorHome --json\nnode .\\rwmod.mjs sim status --json\n\`\`\``;
-  const codegraph = kind !== "ultimate" ? "" : `\n\nultimate 已包含无需 npm install 的补丁版 CodeGraph（含 Windows x64 原生 Rust 提取内核）；运行入口和来源信息以 \`extensions/codegraph-rwmod/release.json\` 为准。Agent 应优先使用该扩展，扩展不可用时工具包仍可完整运行。`;
+  const simulator = kind === "core" ? "" : "\n\n内置模拟器随包解析。用 sim status 查看来源，用 sim link managed 恢复随包解析。";
+  const codegraph = kind !== "ultimate" ? "" : `\n\nultimate 已包含无需 npm install 的补丁版 CodeGraph；运行入口和来源信息以 \`extensions/codegraph-rwmod/release.json\` 为准。Agent 应优先使用该扩展，扩展不可用时工具包仍可完整运行。`;
   const rustCli = rustCliBinary === undefined ? "" : `\n\n内置 Rust 原生 CLI/MCP：\`.\\bin\\rwmod.exe\`（无需 Node.js 即可运行静态分析、有效配置、引用与 MCP stdio，启用条件同步的项目请用 Node 入口编辑，视觉渲染由 \`node .\\rwmod.mjs\` 与 \`rwmod-visual\` 提供）。`;
   return `# rwmod-toolkit ${metadata.version} ${kind}\n\n${descriptions[kind]}\n\n要求：Windows x64 与 Node.js >=22。部署 ZIP 已携带 CLI/MCP 的生产依赖，首次启动不需要 Corepack、pnpm 或联网。\n\n解压后在 \`rwmod-toolkit/\` 目录运行：\n\n\`\`\`powershell\nnode .\\rwmod.mjs --help\nnode .\\rwmod.mjs install --skills-dir <.agents/skills>\n\`\`\`\n\n使用显式 install 安装 Agent Skill 到标准 .agents/skills 目录。单项目 MCP 直接运行 \`node .\\rwmod.mjs mcp stdio --config <项目\\rwmod.config.json>\`；只有多项目白名单才需要另建 \`rwmod.mcp.json\`。${rustCli}${simulator}${codegraph}\n\n成品不包含 .git、.rwmod、.codegraph、日志、数据库、本地知识覆盖、来源模组或本机绝对路径。`;
 }
@@ -694,14 +695,6 @@ try {
   await verifyArchive();
   await smokeTest();
 
-  const skillArtifacts = [];
-  for (const path of (await filesUnder(skillsOutput)).sort()) {
-    const bytes = await readFile(path);
-    // GitHub 的发行附件没有子目录，校验清单使用下载后的文件名。
-    const artifact = basename(path);
-    await copy(path, join(artifacts, artifact));
-    skillArtifacts.push({ artifact, bytes: bytes.length, sha256: sha256(bytes) });
-  }
   const artifactBytes = await readFile(artifactPath);
   const sourceByPath = new Map(sources.map((source) => [source.repository, source]));
   const commit = sourceByPath.get(root).commit;
@@ -730,12 +723,11 @@ try {
     artifact: artifactName,
     bytes: artifactBytes.length,
     sha256: sha256(artifactBytes),
-    skills: skillArtifacts,
+    skills: [],
   };
   await writeFile(releasePath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   await writeFile(checksumsPath, [
     `${manifest.sha256}  ${artifactName}`,
-    ...skillArtifacts.map((item) => `${item.sha256}  ${item.artifact}`),
     "",
   ].join("\n"), "ascii");
   const variants = [];
@@ -779,7 +771,6 @@ try {
   await writeFile(releasePath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   await writeFile(checksumsPath, [
     `${manifest.sha256}  ${artifactName}`,
-    ...skillArtifacts.map((item) => `${item.sha256}  ${item.artifact}`),
     ...variants.map((item) => `${item.sha256}  ${item.artifact}`),
     ...(rustCliEntry !== undefined ? [`${rustCliEntry.sha256}  ${rustCliEntry.artifact}`] : []),
     "",

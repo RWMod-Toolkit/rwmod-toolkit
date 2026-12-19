@@ -140,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(jq -er --arg commit "$GITHUB_SHA" 'select(.commit == $commit and .dirty == false) | .version' artifacts/release.json)
-          assets=(artifacts/*.tar.gz artifacts/*.zip artifacts/*.skill artifacts/release.json artifacts/SHA256SUMS.txt)
+          assets=(artifacts/*.tar.gz artifacts/*.zip artifacts/release.json artifacts/SHA256SUMS.txt)
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" || "$GITHUB_REF" == refs/tags/v* ]]; then
             tag="v$version"
             if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "$tag" ]]; then
