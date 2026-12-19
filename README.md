@@ -17,7 +17,7 @@
 
 ## 下载哪一包
 
-v0.7.0 提供 Core、Agent、Pro、Ultimate 和 8 个技能文件。Pro 和 Ultimate 内置模拟器 v0.6.0，Ultimate 另含视觉扩展 v0.4.0 和 CodeGraph-RWMod v0.8.0。下表说明各档的内容。请在[工具包发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases)查看目标版本实际提供的附件。文件名中的 `<版本>` 对应本体版本。下载后可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <文件>` 对照同一发布中的 `SHA256SUMS.txt`。
+**推荐 Windows x64 用户下载 [Ultimate 完整版](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases/latest)**，一次获得编辑、知识与配方查询、工程图、画板、动画预览和原版仿真功能。v0.7.5 提供 Core、Agent、Pro、Ultimate。Pro 和 Ultimate 内置模拟器 v0.6.5，Ultimate 另含视觉扩展 v0.4.5 和 CodeGraph-RWMod v0.8.5。下表说明各档的内容。请在[工具包发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases)查看目标版本实际提供的附件。文件名中的 `<版本>` 对应本体版本。下载后可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <文件>` 对照同一发布中的 `SHA256SUMS.txt`。
 
 | 文件后缀 | 适合 | 包含内容 |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ v0.7.0 提供 Core、Agent、Pro、Ultimate 和 8 个技能文件。Pro 和 Ulti
 | `-ultimate.zip` | 同时需要编辑、画面预览、工程图和仿真 | Pro 加进阶配方、视觉扩展和 CodeGraph-RWMod |
 | `-windows-x64-rust.zip`（可选） | 运行独立原生 CLI/MCP | 仅在发布清单含 `rustCli` 时提供。使用条件同步、视觉或仿真时请用 Node.js 入口 |
 
-Agent 包和三档部署 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。`.skill` 文件为 Agent 提供操作指引，执行命令还需可用的工具包。
+Agent 包和三档部署 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。各档都内置 Agent 技能，可直接运行 `install` 安装，无需单独下载技能文件。
 
 ## 机制索引与示例
 
@@ -115,13 +115,11 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 ## 用模拟器验证行为
 
-模拟器基于 [yomi2539/RWX](https://github.com/yomi2539/RWX) 的还原工作。Windows x64 桌面便携包已构建，带有运行所需的 JRE 与原生库，接入时无需下载引擎源码。模拟器仓库提供引擎和接入层源码。运行资源与依赖详见[模拟器构建说明](https://github.com/RWMod-Toolkit/rwmod-simulator#从源码构建)。使用已含模拟器的 Pro 或 Ultimate 时可直接登记内置目录。单独安装时，将 `$simulatorHome` 改成直接包含 `rwmod-simulator.exe` 的目录。下例在工作目录内保存本机映射，请勿将它提交到模组仓库。
+模拟器基于 [yomi2539/RWX](https://github.com/yomi2539/RWX) 的还原工作。Windows x64 桌面便携包已构建，带有运行所需的 JRE 与原生库，接入时无需下载引擎源码。模拟器仓库提供引擎和接入层源码。运行资源与依赖详见[模拟器构建说明](https://github.com/RWMod-Toolkit/rwmod-simulator#从源码构建)。Pro 和 Ultimate 默认解析随包模拟器。用 `sim link <目录>` 固定外部程序，用 `sim link managed` 切回随包解析。升级后通过 `sim status` 核对实际选择和旧会话，热重载不能更换运行中的引擎。下例在工作目录内保存本机映射，请勿将它提交到模组仓库。
 
 ```powershell
 $mod = ".\my-mod"
 $local = ".\.rwmod\sim-local.json"
-$simulatorHome = (Resolve-Path -LiteralPath ".\extensions\rwmod-simulator").Path
-node .\rwmod.mjs sim link $simulatorHome --local-config $local --json
 node .\rwmod.mjs sim init --project $mod --id my-mod --local-config $local --json
 node .\rwmod.mjs sim status --project $mod --local-config $local --json
 node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --json
@@ -139,6 +137,12 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 离线查询可使用 `rwmod project unit-actions --project <config> --path <unit.ini> --json`。它展开 `copyFrom` 与目录级 `all-units.template`，读取 `action_`、`hiddenAction_` 和 `canBuild_` 的标题、描述、价格原文、生产目标、可见/锁定条件及属性来源证据。结果明确标记 `static:true`，不对 LogicBoolean、资源或科技锁定作运行时猜测。
 
 查看近期结果可用 `rwmod sim run-list --history --offset 0 --limit 10 --project <项目>`。本地汇总 `.rwmod/simulator/runs/history-cache.json` 可从原始记录和单条索引重建。置顶和清理仍会核对单条记录。运行结果中的 `timingMs` 以毫秒计，批次列出项目指纹和输入准备耗时，单场列出启动、运行、停止和记录等阶段。启动细项包含在启动总耗时内，并行任务的等待时间可能重叠。
+
+### 核对版本和场景结果
+
+`sim status` 和 MCP 的 `sim_status` 显示组件选择依据。已有会话使用自己的引擎构建。完整同步会先核对全部目标，随后可能提交已授权的钩子事务。GUI 更新单位可用 `reload-units` 或 `quick-reload`，完整切换请重启。若收到 `simulator_refresh_unconfirmed`，请重启该会话。
+
+测试行动是否按设计被锁定，可给对应的 mutation 步骤加 `"expectRejection":"action_locked"`，再断言资源和队列没有变化。历史记录用 `sim run-list --compare-current` 核对版本。详见[场景与证据说明](skills/rwmod-simulator/references/cli.md#运行和判读场景)。
 
 ### 后台操作模拟器
 
@@ -201,7 +205,7 @@ node .\rwmod.mjs --help
 1. 在干净的工作区核对本体、知识库和模式库的提交。先生成知识库与模式库发布产物。模拟器、视觉扩展与 CodeGraph-RWMod 的正式标签、提交及产物角色由 [extensions.lock.json](release/extensions.lock.json) 固定。
 2. 单独构建 Core 和 Agent 时可设置 `RWMOD_RELEASE_VARIANTS=core`，无需下载独立扩展。构建完整套件时，使用 `node scripts/download-extension-releases.mjs` 获取锁定的正式包，核对 Git 标签实际指向、发布状态和清单。标签或资产未就绪时构建会失败。扩展源码的最新提交不会自动替换聚合包里的旧版本。
 3. 运行 `corepack pnpm run release`。本地流程执行类型检查、测试、构建、技能校验和解包烟雾测试。CI 可复用同一次提交已经通过的验证。仅本地验收可用 `RWMOD_ALLOW_DIRTY_RELEASE=1`，禁止上传带 `dirty: true` 的正式包。
-4. 核对 `artifacts/` 下的归档、八个 `.skill` 文件、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。仅在构建时存在原生二进制（默认 `target/release` 或 `RWMOD_RUST_BIN` 指定）才会额外封装 Rust CLI。发布前核对实际平台和程序版本。
+4. 核对 `artifacts/` 下的归档、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。仅在构建时存在原生二进制（默认 `target/release` 或 `RWMOD_RUST_BIN` 指定）才会额外封装 Rust CLI。发布前核对实际平台和程序版本。
 
 正式聚合会核验扩展版本、提交、能力、产物角色、字节数及 SHA-256。三项扩展的公开正式包尚未全部就绪时，CI 仅执行可独立完成的检查。每个部署 ZIP 都包含 `PACKAGE-README.md` 和包内文件清单。第三方库、知识数据和游戏资产的授权范围请分别查阅各模块的 `LICENSE`、`NOTICE` 与相关许可文件。
 
