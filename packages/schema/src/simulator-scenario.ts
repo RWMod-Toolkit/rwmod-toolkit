@@ -665,7 +665,7 @@ export const SimulatorScenarioLoadFailureRecordSchema = z.object({
 
 export const SimulatorRunProjectionSchema = z.object({
   group: z.string().optional(), supersedes: z.array(Sha256Schema).optional(),
-  expectedRejectionCount: z.number().int().nonnegative().optional(), failureCode: z.string().optional(),
+  expectedRejectionCount: z.number().int().nonnegative(), failureCode: z.string().optional(),
   stepPath: z.string().optional(),
   scenarioId: Sha256Schema, projectId: SimulatorModIdSchema, scenario: z.string(), scenarioHash: Sha256Schema.nullable(),
   name: z.string().nullable(), previousRun: z.string().nullable(), phase: z.string().nullable(),
