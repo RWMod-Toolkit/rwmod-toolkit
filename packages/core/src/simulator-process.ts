@@ -5,6 +5,8 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { SimulatorSessionIdSchema, type SimulatorSessionRegistration, type SimulatorAiDifficulty } from "@rwmod/schema";
 import { loadProjectConfig } from "./config.js";
 import { readSimulatorInputs } from "./simulator-inputs.js";
+import { syncHooksForSimulator } from "./hooks.js";
+import { SimulatorRemoteError } from "./simulator-client.js";
 import { acquireLockFile } from "./project-lock.js";
 import { resolveWritableInsideRoot } from "./paths.js";
 import { openSimulatorSession, type SimulatorExecuteOptions } from "./simulator-operation.js";
@@ -14,6 +16,7 @@ import {
   loadSimulatorLocalConfig,
   resolveSimulatorSources,
   resolveSimulatorMap,
+  simulatorInstallation,
 } from "./simulator-local.js";
 import {
   readSimulatorSessionSummary,
@@ -51,6 +54,7 @@ interface StartupTimings {
 
 export interface StartedSimulatorSession {
   readonly timingMs: StartupTimings;
+  readonly component: Awaited<ReturnType<typeof simulatorInstallation>>;
   readonly inputs?: ReturnType<typeof inputSummary>;
   readonly sessionId: string;
   readonly pid: number;
@@ -78,6 +82,7 @@ export interface StartSimulatorGuiOptions {
 
 export interface StartedSimulatorGui {
   readonly timingMs: StartupTimings;
+  readonly component: Awaited<ReturnType<typeof simulatorInstallation>>;
   readonly inputs?: ReturnType<typeof inputSummary>;
   readonly sessionId: string;
   readonly pid: number;
@@ -95,22 +100,6 @@ function checkSnapshotHash(actual: string | undefined, expected: string) {
   if (actual !== undefined && actual !== expected) throw Object.assign(
     new Error("隔离输入与预检项目指纹不一致，请检查已变化的源码、被排除的配置或素材后重试"),
     { code: "simulator_input_mismatch" });
-}
-
-async function findLauncher(home: string): Promise<string> {
-  const names = process.platform === "win32"
-    ? ["rwmod-simulator.exe"]
-    : ["rwmod-simulator", join("bin", "rwmod-simulator")];
-  for (const name of names) {
-    const candidate = join(home, name);
-    try {
-      if ((await stat(candidate)).isFile()) return candidate;
-    } catch (error) {
-      const code = error instanceof Error && "code" in error ? String(error.code) : "";
-      if (code !== "ENOENT") throw error;
-    }
-  }
-  throw new Error(`仿真器目录中找不到启动器：${home}`);
 }
 
 async function delay(milliseconds: number): Promise<void> {
@@ -237,23 +226,20 @@ export async function startSimulatorGui(
     throw new Error("timeoutMs 必须是 500 到 120000 之间的整数");
   }
   const loaded = await loadProjectConfig(project);
-  const local = await loadSimulatorLocalConfig(
-    options.localConfigPath ?? defaultSimulatorLocalConfigPath(),
-  );
-  if (local.simulatorHome === undefined) {
-    throw new Error("尚未执行 rwmod sim link 注册仿真器目录");
-  }
+  const localPath = options.localConfigPath ?? defaultSimulatorLocalConfigPath();
+  const local = await loadSimulatorLocalConfig(localPath);
+  const component = await simulatorInstallation(localPath, local);
   const inputStart = performance.now();
   const inputs = await resolveSimulatorSources(loaded, local, options.modIds);
   try {
-    return await launchGui(loaded, local.simulatorHome, inputs, options, width, height, timeoutMs, inputStart);
+    return await launchGui(loaded, component, inputs, options, width, height, timeoutMs, inputStart);
   } catch (error) {
     await inputs.dispose();
     throw error;
   }
 }
 
-async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, home: string,
+async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, component: StartedSimulatorGui["component"],
   inputs: Awaited<ReturnType<typeof resolveSimulatorSources>>, options: StartSimulatorGuiOptions,
   width: number, height: number, timeoutMs: number, inputStart: number) {
   const preflight = performance.now();
@@ -266,7 +252,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
   const noNukes = options.noNukes ?? loaded.config.simulator.noNukes;
   const projectHash = options.projectHash ?? await scanProjectHash(loaded.configPath);
   checkSnapshotHash(inputs.snapshotProjectHash, projectHash);
-  const launcher = await findLauncher(home);
+  const { selectedHome: home, launcher } = component;
   await requireGuiNatives(home);
   const sessionDirectory = await simulatorSessionDirectory(project);
   const runDirectory = join(dirname(sessionDirectory), "runs");
@@ -321,6 +307,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
     await inputs.retain(child.pid, false);
     await waitForGuiReady(child, logPath, timeoutMs);
     registration = await readSimulatorSession(project, sessionId);
+    if (registration.pid !== child.pid) await inputs.retain(registration.pid, false);
   } catch (error) {
     await terminateGuiProcess(child);
     throw error;
@@ -332,6 +319,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
       spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
     },
     sessionId,
+    component,
     pid: registration.pid,
     registrationPath: join(sessionDirectory, `${sessionId}.json`),
     logPath,
@@ -352,12 +340,11 @@ export async function prepareSimulatorSession(
 ) {
   const loaded = source ?? await loadProjectConfig(project);
   const local = await loadSimulatorLocalConfig(localConfigPath);
-  const simulatorHome = local.simulatorHome;
-  if (simulatorHome === undefined) throw new Error("尚未执行 rwmod sim link 注册仿真器目录");
-  const launcher = await findLauncher(simulatorHome);
+  const component = await simulatorInstallation(localConfigPath, local);
+  const { selectedHome: simulatorHome, launcher } = component;
   const inputStart = performance.now();
   const resolved = await resolveSimulatorSources(loaded, local);
-  return { loaded, simulatorHome, launcher, inputMs: Math.round(performance.now() - inputStart), ...resolved };
+  return { loaded, simulatorHome, launcher, component, inputMs: Math.round(performance.now() - inputStart), ...resolved };
 }
 
 export async function startSimulatorSession(
@@ -457,12 +444,17 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
   while (Date.now() < deadline) {
     const session = await readSimulatorSessionSummary(loaded.configPath, sessionId);
     if (session?.compatible === true) {
+      if (session.pid !== child.pid) {
+        try { await preparation.retain(session.pid, !!options.preparation); }
+        catch (error) { await terminateGuiProcess(child); throw error; }
+      }
       return {
         timingMs: {
           inputs: options.preparation ? 0 : preparation.inputMs, preflight: Math.round(spawning - preflight),
           spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
         },
         sessionId: session.sessionId,
+        component: preparation.component,
         inputs: inputSummary(preparation),
         pid: session.pid,
         registrationPath: join(sessionDirectory, `${session.sessionId}.json`),
@@ -489,28 +481,136 @@ export async function acquireSimulatorInputLock(root: string, sessionId: string,
   return acquireLockFile(path, operation, true);
 }
 
+type RefreshOperation = "sync" | "reload_units" | "quick_reload";
+type LoadedProject = Awaited<ReturnType<typeof loadProjectConfig>>;
+
+async function checkRefreshCapability(loaded: LoadedProject, registration: SimulatorSessionRegistration,
+  operation: RefreshOperation, timeoutMs?: number) {
+  const id = registration.sessionId;
+  if (registration.projectId !== loaded.config.projectId) throw new Error("会话不属于当前项目：" + id);
+  const status = await openSimulatorSession(registration).execute("status", {}, { timeoutMs: timeoutMs ?? 5000 });
+  if (!status.running || status.failed) throw new Error("会话已停止或发生故障：" + id);
+  if (operation === "sync" && status.mode === "gui") {
+    throw Object.assign(new Error("GUI 不支持完整同步。仅更新单位可用 reload-units 或 quick-reload，增删文件或模组请重启窗口。"),
+      { code: "unsupported_request", details: { sessionId: id, mode: status.mode, supported: ["reload_units", "quick_reload"] } });
+  }
+}
+
+async function preflightRefresh(loaded: LoadedProject, registration: SimulatorSessionRegistration) {
+  const id = registration.sessionId;
+  const path = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/inputs/" + id);
+  const backup = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/inputs/" + id + ".old");
+  const stage = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/inputs/" + id + ".next");
+  if (await stat(backup).then(() => true, () => false) && !await stat(path).then(() => true, () => false)) {
+    await rename(backup, path);
+  }
+  const previous = await readSimulatorInputs(loaded.root, id);
+  if (!previous.refreshed && registration.dependencyHash && previous.dependencyHash !== registration.dependencyHash)
+    throw new Error("输入清单与会话登记不一致，请重启会话：" + id);
+  return { registration, previous, path, backup, stage };
+}
+
+function refreshError(error: unknown) {
+  return {
+    message: error instanceof Error ? error.message : String(error),
+    code: error instanceof Error && "code" in error ? String(error.code) : "simulator_refresh_failed",
+    ...(error instanceof Error && "details" in error ? { details: error.details } : {}),
+  };
+}
+
+type PreparedRefresh = Awaited<ReturnType<typeof preflightRefresh>>;
+
+async function applyRefresh(loaded: LoadedProject, local: Awaited<ReturnType<typeof loadSimulatorLocalConfig>>,
+  prepared: PreparedRefresh, operation: RefreshOperation, options?: SimulatorExecuteOptions) {
+  const { registration, previous, stage, path, backup } = prepared;
+  const { sessionId: id } = registration;
+  await rm(stage, { recursive: true, force: true });
+  const mods = operation === "sync" ? undefined : previous.dependencies.map(dep => dep.id);
+  const next = await resolveSimulatorSources(loaded, local, mods, registration);
+  const session = openSimulatorSession(registration);
+  const hashes = { previousDependencyHash: previous.dependencyHash, nextDependencyHash: next.dependencyHash };
+  let sent = false;
+  const request = { ...options, onSent() { sent = true; options?.onSent?.(); } };
+  let result;
+  try {
+    result = operation === "sync"
+      ? await session.execute("sync", { mods: Object.entries(next.sources).map(([id, path]) => ({ id, path })) }, request)
+      : await session.execute(operation, {}, request);
+  } catch (error) {
+    const failure = refreshError(error);
+    if (sent && !(error instanceof SimulatorRemoteError)) {
+      // status 不提供当前输入摘要，不能用 Tick 或状态哈希猜测请求已生效。
+      const status = await session.execute("status", {}, { timeoutMs: 1000 }).catch(() => undefined);
+      throw Object.assign(new Error("引擎未确认输入切换，已保留两版输入，请重启会话"), {
+        code: "simulator_refresh_unconfirmed", details: { sessionId: id, ...hashes, tick: status?.tick, failure },
+      });
+    }
+    await rename(path, stage);
+    await rename(backup, path);
+    await rm(stage, { recursive: true, force: true });
+    throw Object.assign(new Error(failure.message), { code: failure.code,
+      details: { sessionId: id, ...hashes, inputRestored: true, remote: failure.details } });
+  }
+  try {
+    await rm(backup, { recursive: true, force: true });
+  } catch (cause) {
+    throw Object.assign(new Error("引擎已确认输入，清理旧快照失败，请重启会话", { cause }),
+      { code: "simulator_refresh_cleanup_failed", details: { sessionId: id, ...hashes, result } });
+  }
+  return { ...result, ...hashes };
+}
+
 /** 刷新与引擎读入在同一会话锁内完成，保持稳定根路径以支持快速热加载。 */
 export async function refreshSimulatorSession(project: string, localConfigPath: string,
-  registration: SimulatorSessionRegistration, operation: "sync" | "reload_units" | "quick_reload", options?: SimulatorExecuteOptions) {
+  registration: SimulatorSessionRegistration, operation: RefreshOperation, options?: SimulatorExecuteOptions) {
   const loaded = await loadProjectConfig(project);
-  const id = SimulatorSessionIdSchema.parse(registration.sessionId);
-  const path = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/inputs/" + id);
-  const lock = await acquireSimulatorInputLock(loaded.root, id, operation);
+  await checkRefreshCapability(loaded, registration, operation, options?.timeoutMs);
+  const lock = await acquireSimulatorInputLock(loaded.root, registration.sessionId, operation);
   try {
-    const backup = path + ".old";
-    if (await stat(backup).then(() => true, () => false)) {
-      if (await stat(path).then(() => true, () => false)) await rm(backup, { recursive: true });
-      else await rename(backup, path);
-    }
-    const previous = await readSimulatorInputs(loaded.root, id);
-    await rm(path + ".next", { recursive: true, force: true });
-    const local = await loadSimulatorLocalConfig(localConfigPath);
-    const mods = operation === "sync" ? undefined : previous.dependencies.map(dep => dep.id);
-    const next = await resolveSimulatorSources(loaded, local, mods, registration);
-    const session = openSimulatorSession(registration);
-    if (operation !== "sync") return await session.execute(operation, {}, options);
-    return await session.execute("sync", { mods: Object.entries(next.sources).map(([id, path]) => ({ id, path })) }, options);
+    const target = await preflightRefresh(loaded, registration);
+    return await applyRefresh(loaded, await loadSimulatorLocalConfig(localConfigPath), target, operation, options);
   } finally {
     await lock.release();
+  }
+}
+
+/** 所有目标都必须通过预检，才可提交一次共享的源码事务。 */
+export async function syncSimulatorSessions(project: string, localConfigPath: string, sessionIds: readonly string[], timeoutMs: number) {
+  const loaded = await loadProjectConfig(project);
+  const local = await loadSimulatorLocalConfig(localConfigPath);
+  const started = sessionIds.length ? null : await startSimulatorSession(project, { localConfigPath, timeoutMs, startPaused: true });
+  const locks = [];
+  try {
+    const ids = started ? [started.sessionId] : [...new Set(sessionIds)];
+    const registrations = await Promise.all(ids.map(id => readSimulatorSession(project, id)));
+    for (const registration of registrations) await checkRefreshCapability(loaded, registration, "sync", timeoutMs);
+    const targets = [];
+    for (const registration of registrations) {
+      locks.push(await acquireSimulatorInputLock(loaded.root, registration.sessionId, "sync"));
+      targets.push(await preflightRefresh(loaded, registration));
+    }
+    const hooks = await syncHooksForSimulator(project);
+    const synced = [];
+    const failures = [];
+    for (const target of targets) {
+      const { sessionId } = target.registration;
+      try {
+        const result = await applyRefresh(loaded, local, target, "sync", { timeoutMs });
+        synced.push({ sessionId, result });
+      } catch (error) {
+        failures.push({ sessionId, ...refreshError(error) });
+      }
+    }
+    const response = { started, synced, ...(hooks ? { hooks } : {}) };
+    if (failures.length) throw Object.assign(new Error(failures[0]!.message),
+      { code: failures[0]!.code, details: { ...response, failures } });
+    return response;
+  } catch (error) {
+    if (!started) throw error;
+    const failure = refreshError(error);
+    throw Object.assign(new Error(failure.message), { code: failure.code,
+      details: { started, ...(typeof failure.details === "object" ? failure.details : { failure }) } });
+  } finally {
+    await Promise.all(locks.map(lock => lock.release()));
   }
 }

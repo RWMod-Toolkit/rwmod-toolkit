@@ -188,6 +188,9 @@ export type SimulatorNativeChecksum = z.infer<typeof SimulatorNativeChecksumSche
 export const SimulatorStatusSchema = z
   .object({
     mode: z.literal("gui").optional(),
+    acceptedTick: z.number().int().nonnegative().optional(),
+    targetTick: z.number().int().nonnegative().optional(),
+    completed: z.boolean().optional(),
     tick: z.number().int().nonnegative(),
     epoch: z.number().int().nonnegative(),
     seed: z.number().int().min(-2_147_483_648).max(2_147_483_647),
@@ -393,7 +396,10 @@ export const SimulatorGuiPayloadSchema = z.discriminatedUnion("action", [
 
 const frameSize = { width: z.number().int().positive(), height: z.number().int().positive() };
 export const SimulatorGuiResultSchema = z.union([
-  z.object({ ...frameSize, action: z.literal("screenshot"), png: z.string().max(8 * 1024 * 1024).startsWith("iVBORw0KGgo") }).strict(),
+  z.object({ ...frameSize, action: z.literal("screenshot"), frame: z.object({
+    number: z.number().int().positive(), tick: z.number().int().nonnegative(), paused: z.boolean(),
+    selectedUnitIds: z.array(z.string().regex(/^\d+$/u)),
+  }).strict().optional(), png: z.string().max(8 * 1024 * 1024).startsWith("iVBORw0KGgo") }).strict(),
   z.object({ ...frameSize, action: z.enum(["click", "scroll"]) }).strict(),
 ]);
 
@@ -769,6 +775,7 @@ export const SimulatorUnitActionsResultSchema = z.object({
     actionType: z.string().min(1).max(128),
     displayType: z.string().min(1).max(128),
     visible: z.literal(true),
+    lockMessage: z.string().max(1024).optional(),
     locked: z.boolean(),
     affordable: z.boolean(),
     queueCount: z.number().int().nonnegative(),
@@ -1155,6 +1162,7 @@ export const SimulatorLocalConfigSchema = z
   .object({
     schemaVersion: SchemaVersionSchema,
     simulatorHome: z.string().min(1).optional(),
+    simulatorSource: z.enum(["managed", "external"]).optional(),
     sources: z.record(SimulatorModIdSchema, z.string().min(1)).default({}),
     projects: z.record(SimulatorModIdSchema, z.string().min(1)).default({}),
     archives: z

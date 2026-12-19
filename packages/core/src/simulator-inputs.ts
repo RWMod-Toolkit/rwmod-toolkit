@@ -86,6 +86,10 @@ function dependencyHash(dependencies: SimulatorScenarioRunDependency[]) {
 
 export async function readSimulatorInputs(root: string, sessionId: string) {
   const directory = await resolveWritableInsideRoot(root, inputRoot + "/" + SimulatorSessionIdSchema.parse(sessionId));
+  if (await lstat(directory + ".old").then(() => true, error => {
+    if (error.code === "ENOENT") return false;
+    throw error;
+  })) throw Object.assign(new Error("上次输入切换未确认，请重启会话：" + sessionId), { code: "simulator_refresh_unconfirmed" });
   const manifest = await resolveWritableInsideRoot(root, inputRoot + "/" + sessionId + "/manifest.json");
   const saved = JSON.parse(await readFile(manifest, "utf8").catch(error => {
     if (error.code === "ENOENT") throw Object.assign(new Error("会话缺少独立的输入清单，请重新启动长驻会话：" + sessionId), { code: "simulator_input_missing" });
@@ -187,7 +191,7 @@ export async function resolveSimulatorSources(
       await rename(directory, backup);
       try { await rename(stage, directory); }
       catch (error) { await rename(backup, directory); throw error; }
-      await rm(backup, { recursive: true, force: true });
+      // 仅在引擎明确确认之后由刷新调用方清理上一版。
     }
     return {
       id, sources, dependencies, snapshotProjectHash, dependencyHash: hash,

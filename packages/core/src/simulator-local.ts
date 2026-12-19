@@ -9,6 +9,8 @@ import {
   SimulatorModIdSchema,
   type SimulatorLocalConfig,
 } from "@rwmod/schema";
+import { resolveSimulatorComponent } from "./simulator-component.js";
+import { acquireLockFile } from "./project-lock.js";
 import { loadProjectConfig } from "./config.js";
 import { prepareSimulatorArchive } from "./simulator-archive.js";
 export { resolveSimulatorSources, hashSimulatorSource } from "./simulator-inputs.js";
@@ -85,6 +87,7 @@ export async function loadSimulatorLocalConfig(
 async function saveSimulatorLocalConfig(
   config: SimulatorLocalConfig,
   configPath: string,
+  expected: SimulatorLocalConfig,
 ): Promise<void> {
   const absolutePath = resolve(configPath);
   const parsed = validateAbsolutePaths(SimulatorLocalConfigSchema.parse(config), absolutePath);
@@ -100,15 +103,21 @@ async function saveSimulatorLocalConfig(
     directory,
     `.${basename(absolutePath)}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
   );
+  const lock = await acquireLockFile(absolutePath + ".lock", "sim-link", true);
   try {
     await writeFile(temporaryPath, `${JSON.stringify(stable, null, 2)}\n`, {
       encoding: "utf8",
       flag: "wx",
     });
+    if (JSON.stringify(await loadSimulatorLocalConfig(absolutePath)) !== JSON.stringify(expected)) {
+      throw new Error("登记文件已变更，请重试");
+    }
     await rename(temporaryPath, absolutePath);
   } catch (error) {
     await rm(temporaryPath, { force: true });
     throw error;
+  } finally {
+    await lock.release();
   }
 }
 
@@ -127,9 +136,10 @@ export async function linkSimulatorHome(
   const current = await loadSimulatorLocalConfig(configPath);
   const updated = SimulatorLocalConfigSchema.parse({
     ...current,
-    simulatorHome: await existingDirectory(directory),
+    simulatorSource: directory === "managed" ? "managed" : "external",
+    simulatorHome: directory === "managed" ? undefined : await existingDirectory(directory),
   });
-  await saveSimulatorLocalConfig(updated, configPath);
+  await saveSimulatorLocalConfig(updated, configPath, current);
   return updated;
 }
 
@@ -188,7 +198,7 @@ export async function linkSimulatorSource(
     projects,
     archives,
   });
-  await saveSimulatorLocalConfig(updated, configPath);
+  await saveSimulatorLocalConfig(updated, configPath, current);
   return {
     config: updated,
     dependencyId: sourceId,
@@ -210,14 +220,25 @@ async function pathExists(path: string | undefined): Promise<boolean> {
   }
 }
 
+export async function simulatorInstallation(configPath: string, config: SimulatorLocalConfig) {
+  const fallback = resolve(configPath) === resolve(defaultSimulatorLocalConfigPath()) || config.simulatorSource === "external"
+    ? undefined : loadSimulatorLocalConfig;
+  return resolveSimulatorComponent(config, configPath, fallback);
+}
+
 export async function getSimulatorLocalStatus(
   configPath = defaultSimulatorLocalConfigPath(),
 ): Promise<unknown> {
   const config = await loadSimulatorLocalConfig(configPath);
+  const component = await simulatorInstallation(configPath, config).catch(error => ({
+    ...error.details, verified: false, error: { code: error.code, message: error.message },
+  }));
+  const home = component.selectedHome ?? config.simulatorHome;
   return {
     configPath: resolve(configPath),
-    simulatorHome: config.simulatorHome,
-    simulatorHomeExists: await pathExists(config.simulatorHome),
+    component,
+    simulatorHome: home,
+    simulatorHomeExists: await pathExists(home),
     sources: await Promise.all(
       Object.entries(config.sources)
         .sort(([left], [right]) => left.localeCompare(right, "en"))
