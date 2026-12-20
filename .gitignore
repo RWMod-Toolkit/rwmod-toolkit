@@ -21,6 +21,8 @@ benchmarks/corpus/
 # RWMod 项目运行状态
 .rwmod/
 .codegraph/
+.codegraph-rwmod/
+.codegraph-rwmod-wsl/
 .playwright-cli/
 *.bak
 

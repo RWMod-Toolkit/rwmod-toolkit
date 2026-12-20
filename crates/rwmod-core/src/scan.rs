@@ -20,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const EXCLUDED_DIRECTORIES: &[&str] = &[".git", ".hg", ".svn", ".rwmod", "node_modules"];
+const EXCLUDED_DIRECTORIES: &[&str] = &[".git", ".hg", ".svn", ".rwmod", ".codegraph", ".codegraph-rwmod", ".codegraph-rwmod-wsl", "node_modules"];
 
 fn is_excluded_directory(name: &str) -> bool {
     EXCLUDED_DIRECTORIES

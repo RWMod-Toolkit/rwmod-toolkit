@@ -52,6 +52,7 @@ export function normalizeMutableProjectPath(
   const lower = path.toLocaleLowerCase("en");
   if (
     path === "." ||
+    lower.split("/").some(part => /^\.codegraph(?:-rwmod(?:-wsl)?)?$/u.test(part)) ||
     (lower === "rwmod.config.json" && options.allowProjectConfig !== true) ||
     PROTECTED_PATH_PREFIXES.some((prefix) => `${lower}/`.startsWith(prefix)) ||
     lower.endsWith(".bak")

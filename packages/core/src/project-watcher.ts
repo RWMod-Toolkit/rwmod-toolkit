@@ -5,7 +5,7 @@ import { loadProjectConfig } from "./config.js";
 import { scanProject } from "./scan.js";
 import type { ProjectIndex } from "./types.js";
 
-const IGNORED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".rwmod", ".release", ".codegraph", "node_modules"]);
+const IGNORED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".rwmod", ".release", ".codegraph", ".codegraph-rwmod", ".codegraph-rwmod-wsl", "node_modules"]);
 
 export interface ProjectIndexWatcherStatus {
   readonly projectRoot: string;
@@ -155,7 +155,7 @@ export class ProjectIndexWatcher implements Disposable {
   #event(event: "rename" | "change", filename: string): void {
     const relativePath = filename.length === 0 ? "" : relative(this.#projectRoot, join(this.#projectRoot, filename));
     if (!this.#watching) return;
-    if (/^\.codegraph(?:[\\/]codegraph\.db(?:-wal)?)?$/iu.test(relativePath)) this.#options.onGraphChange?.();
+    if (/^\.codegraph(?:-rwmod(?:-wsl)?)?(?:[\\/](?:codegraph\.db(?:-wal)?|rebuild\.pid|writer\.pid|codegraph\.lock))?$/iu.test(relativePath)) this.#options.onGraphChange?.();
     if (ignored(relativePath)) return;
     if (filename !== "" && this.#index !== undefined) {
       const absolute = resolve(this.#projectRoot, relativePath);

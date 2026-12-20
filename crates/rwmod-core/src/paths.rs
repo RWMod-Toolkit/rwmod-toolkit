@@ -53,6 +53,7 @@ pub fn normalize_mutable_project_path(
     let path = normalize_relative_path(input)?;
     let lower = path.to_lowercase();
     if path == "."
+        || lower.split('/').any(|part| matches!(part, ".codegraph" | ".codegraph-rwmod" | ".codegraph-rwmod-wsl"))
         || (lower == "rwmod.config.json" && !allow_project_config)
         || PROTECTED_PATH_PREFIXES
             .iter()

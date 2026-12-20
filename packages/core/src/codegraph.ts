@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,7 +35,10 @@ export interface RwmodCodeGraphCapability {
 export interface RwmodCodeGraphStatus {
   readonly available: boolean;
   readonly preferredForRead: boolean;
-  readonly reason: "not_found" | "not_initialized" | "reindex_required" | "pending_changes" | "missing_rwmod_nodes" | "index_incomplete" | "ready";
+  readonly reason: "not_found" | "not_initialized" | "reindex_required" | "pending_changes" | "missing_rwmod_nodes" | "index_incomplete" | "index_incompatible" | "writer_locked" | "empty_index" | "ready";
+  readonly indexPath?: string;
+  readonly writer?: { pid: number; role: "index" | "sync" | "fallback" | "daemon" | "direct" };
+  readonly guidance?: string;
   readonly projectRoot: string;
   readonly modRoot: string;
   readonly capability?: RwmodCodeGraphCapability;
@@ -410,16 +413,48 @@ export async function getRwmodCodeGraphStatus(
   return statusForExtension(paths, found, options);
 }
 
+// 锁文件只作诊断。过期清理由原生锁持有方负责，工具包不抢锁或停进程。
+async function activeWriter(directory: string): Promise<RwmodCodeGraphStatus["writer"]> {
+  for (const file of ["rebuild.pid", "codegraph.lock", "writer.pid"]) {
+    try {
+      const path = join(directory, file);
+      const info = await lstat(path);
+      if (!info.isFile() || info.size > 4096) continue;
+      const lock = JSON.parse(await readFile(path, "utf8"));
+      const pid = file === "codegraph.lock" ? lock : lock?.pid;
+      if (!Number.isSafeInteger(pid) || pid < 1) continue;
+      try { process.kill(pid, 0); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") continue; }
+      const role = file === "rebuild.pid" ? "index" : file === "codegraph.lock" ? "sync"
+        : lock.mode === "daemon" || lock.mode === "fallback" ? lock.mode : "direct";
+      return { pid, role };
+    } catch { /* 写者已离开或尚未完成登记。 */ }
+  }
+  return undefined;
+}
+
 async function statusForExtension(paths: CodeGraphProjectPaths, found: RwmodCodeGraphCapability, options: CodeGraphStatusOptions) {
   let status = await executeCodeGraphJson(found, ["status", "--json", paths.projectRoot]) as Readonly<Record<string, JsonValue>>;
   const graphProjectRoot = reportedProjectRoot(status, paths);
+  const indexPath = typeof status["indexPath"] === "string" ? status["indexPath"] : undefined;
+  const writer = indexPath ? await activeWriter(indexPath) : undefined;
+  const current = parseStatus(paths, found, status, false);
+  if (writer?.role === "index" || writer?.role === "sync" || status["rebuildInProgress"] === true) {
+    return { ...current, ready: false, preferredForRead: false, reason: "writer_locked" as const,
+      ...(writer ? { writer } : {}), guidance: "专用索引正在写入，请等待完成再重试。不要移除锁文件。" };
+  }
+  if (!current.initialized && indexPath && resolve(indexPath) !== resolve(graphProjectRoot, ".codegraph") &&
+      (await stat(join(graphProjectRoot, ".codegraph", "codegraph.db")).catch(() => undefined))?.isFile()) {
+    return { ...current, reason: "index_incompatible" as const, guidance: "现有通用索引与专用索引隔离，请用补丁版 init 创建独立索引。" };
+  }
   const index = reportedIndex(status);
   const synced = status["initialized"] === true && options.sync === true && index?.["reindexRecommended"] !== true;
   if (synced) {
     await executeCodeGraph(found, ["sync", graphProjectRoot]);
     status = await executeCodeGraphJson(found, ["status", "--json", graphProjectRoot]) as Readonly<Record<string, JsonValue>>;
   }
-  return parseStatus(paths, found, status, synced);
+  const result = synced ? parseStatus(paths, found, status, true) : current;
+  return writer ? { ...result, writer, guidance: "MCP 持有自动同步权。完整重建前请关闭对应会话或由其正常退出。" } : result;
 }
 
 function parseStatus(paths: CodeGraphProjectPaths, found: RwmodCodeGraphCapability,
@@ -439,8 +474,10 @@ function parseStatus(paths: CodeGraphProjectPaths, found: RwmodCodeGraphCapabili
       ? "reindex_required"
       : hasPending(pending)
         ? "pending_changes"
-        : !languages.includes("rwmod")
-          ? "missing_rwmod_nodes"
+        : status["fileCount"] === 0 && indexState === "complete"
+          ? "empty_index"
+          : !languages.includes("rwmod")
+          ? languages.length ? "index_incompatible" : "missing_rwmod_nodes"
           : indexState !== "complete" ? "index_incomplete" : "ready";
   const ready = reason === "ready";
   return {
@@ -450,7 +487,11 @@ function parseStatus(paths: CodeGraphProjectPaths, found: RwmodCodeGraphCapabili
     ...paths,
     projectRoot: graphProjectRoot,
     capability: found,
-    ...((reason === "missing_rwmod_nodes" || reason === "reindex_required") ? { rebuildCommand: [process.execPath, found.entryPath, "index", graphProjectRoot] } : {}),
+    ...(typeof status["indexPath"] === "string" ? { indexPath: status["indexPath"] } : {}),
+    ...(reason === "index_incompatible" ? { guidance: "索引未包含 RWMod 语言，请核对补丁入口和项目根目录后重建。" } : {}),
+    ...(reason === "empty_index" ? { guidance: "索引为空，请核对模组目录、配置扩展名与排除范围。" } : {}),
+    ...(!initialized || ["missing_rwmod_nodes", "index_incompatible", "reindex_required"].includes(reason)
+      ? { rebuildCommand: [process.execPath, found.entryPath, initialized ? "index" : "init", graphProjectRoot] } : {}),
     initialized,
     ready,
     synced,
@@ -465,6 +506,7 @@ function readyCodeGraph(status: RwmodCodeGraphStatus) {
   if (!status.available || status.capability === undefined) {
     throw new Error("未发现具备 rwmod 语言能力的 codegraph-rwmod 扩展");
   }
+  if (!status.ready && status.guidance) throw Object.assign(new Error(status.guidance), { code: status.reason, details: status });
   if (!status.initialized) throw new Error(`CodeGraph 项目尚未初始化：${status.projectRoot}`);
   if (status.reindexRecommended === true) {
     throw new Error(`CodeGraph RWMod 索引需要完整重建，请用补丁版执行 index "${status.projectRoot}"`);
@@ -537,7 +579,13 @@ export async function batchRwmodCodeGraph(pathOrDirectory: string, requests: rea
   }
 
   const payload = JSON.stringify({ modRoot: paths.modRoot, requests: items });
-  const raw = await executeCodeGraphJson(found, ["rwmod-batch", "--path", paths.projectRoot], payload);
+  const raw = await executeCodeGraphJson(found, ["rwmod-batch", "--path", paths.projectRoot], payload).catch(async error => {
+    // 保持正常批量查询单进程，仅在索引错误时补充可操作的恢复信息。
+    if (error instanceof Error && /LockUnavailableError|RebuildInProgressError|writer lock|索引|尚未初始化/u.test(error.message)) {
+      readyCodeGraph(await statusForExtension(paths, found, {}));
+    }
+    throw error;
+  });
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw["results"]) ||
       raw["results"].length !== items.length || !raw["status"] || typeof raw["status"] !== "object" ||
       Array.isArray(raw["status"])) throw new Error("codegraph-rwmod 批量响应无效");

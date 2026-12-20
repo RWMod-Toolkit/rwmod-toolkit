@@ -15,7 +15,7 @@ description: 使用独立的 codegraph-rwmod 补丁版 CodeGraph 为 RWMod/Luke 
 
 读取 `codegraph-rwmod/baseline.json` 和 `patch-manifest.json`，确认 `languageId` 是 `rwmod`、补丁文件存在。检查项目配置中的 `modRoot`、`configExtensions`、`customExtensions`、`assetExtensions`，并用实际文件核对这些值：
 
-- `modRoot` 必须位于项目根内；项目根是生成 `.codegraph` 的目录，不一定等于模组源码目录。
+- `modRoot` 必须位于项目根内；项目根是生成 `.codegraph-rwmod` 的目录，不一定等于模组源码目录。
 - `.ini` 与 `.template` 已内置，只把确实承载 RWMod 文本的额外扩展加入配置。
 - 素材扩展从实际引用和文件中归纳，不盲抄示例；`.xls/.xlsx/.xlsm/.xlsb` 永远不是源码或素材。
 - 配置已存在时保留其他字段。缺少配置时，只有任务允许创建项目配置才新增标准 `rwmod.config.json`；不要改用 `codegraph.json` 冒充 RWMod 配置。
@@ -40,7 +40,8 @@ npm run build --prefix upstream
 
 先运行 `node "<入口>" status --json "<项目根>"`，再按状态选择唯一需要的动作：
 
-- 尚未初始化：`node "<入口>" init "<项目根>"`。
+- 用 `graph-status` 的 `indexPath` 核对实际目录。专用库用 `.codegraph-rwmod/`，WSL 访问 Windows 盘时用 `.codegraph-rwmod-wsl/`。仅有旧 `.codegraph/` 时保留原库，避免把专用入口与通用 MCP 混用。
+- 尚未初始化或只有旧目录（`index_incompatible` 且 `initialized=false`）时执行 `node "<入口>" init "<项目根>"`。`empty_index` 表示零文件，核对配置与排除项。`writer_locked` 时查看 `writer` 与 `guidance`，等待写者结束后重试。
 - 配置、补丁版本或扫描边界变化，或 `index.reindexRecommended=true`：`node "<入口>" index "<项目根>"`。切换到 CodeGraph 1.6.7 补丁后，对旧索引用同一个入口执行完整重建。中断后重试这条命令。
 - 只有普通源码或素材增删改且完整索引仍兼容：`node "<入口>" sync "<项目根>"`。
 
@@ -66,6 +67,6 @@ node "<入口>" query "<一个实际 Unit 名>" --path "<项目根>" --json
 
 涉及动画/效果时，额外抽查 `animation_*`、`effect_*`、`projectile_*` 和 `asset` 节点，并用 `rwmod-toolkit` 的 `describe_asset_visual` 对同一 `assetUse` 引用核对整图像素、单帧和 `total_frames`。CodeGraph 证明的是语法关系，不证明 20 像素地块换算或运行时帧时序；两类证据必须分开报告。
 
-不匹配时先修正入口、项目根或配置，再运行完整 `index`；不要直接修改 `.codegraph` 数据库。交付时报告补丁基线提交、项目根、`modRoot`、文件/节点/边数量、语言列表、抽查符号和明确排除项。只有实际遇到三引号多行值时，才披露其错误恢复边界。
+不匹配时先修正入口、项目根或配置，再运行完整 `index`；不要直接修改数据库。交付时报告补丁基线提交、项目根、`modRoot`、文件/节点/边数量、语言列表、抽查符号和明确排除项。只有实际遇到三引号多行值时，才披露其错误恢复边界。
 
-用户明确要求清理 CodeGraph 缓存时，先停止索引进程并列出精确目标；`.codegraph` 是可重建索引，但普通排错不要用删除数据库代替 `sync/index`。可清理仓库 `dist`、`upstream/dist` 等构建产物；不得删除补丁、`baseline.json`、`patch-manifest.json`、RWMod 源码或素材。废弃目录按主 `rwmod` Skill 的安全清理边界处理。
+用户明确要求清理 CodeGraph 缓存时，先停止索引进程并列出精确目标；仅处理 `indexPath` 指向的专用库，保留通用 `.codegraph`，但普通排错不要用删除数据库代替 `sync/index`。可清理仓库 `dist`、`upstream/dist` 等构建产物；不得删除补丁、`baseline.json`、`patch-manifest.json`、RWMod 源码或素材。废弃目录按主 `rwmod` Skill 的安全清理边界处理。

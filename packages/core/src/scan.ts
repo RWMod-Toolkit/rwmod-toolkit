@@ -15,7 +15,7 @@ export function indexedProjectHash(config: ProjectConfig, files: { path: string;
   return sha256(canonicalJson({ config: JSON.parse(JSON.stringify(config)) as JsonValue, files }));
 }
 
-const EXCLUDED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".rwmod", "node_modules"]);
+const EXCLUDED_DIRECTORIES = new Set([".git", ".hg", ".svn", ".rwmod", ".codegraph", ".codegraph-rwmod", ".codegraph-rwmod-wsl", "node_modules"]);
 const NAMED_SECTION_PREFIXES = [
   "action_", "hiddenaction_", "turret_", "projectile_", "effect_", "animation_",
   "attachment_", "decal_", "resource_", "global_resource_", "leg_", "arm_",
@@ -164,7 +164,8 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions, 
   const files = new Map(discovered.files.map((file) => [file.path, file]));
   for (const [path, content] of options.overlay ?? []) {
     if (content === null) { files.delete(path); continue; }
-    if (!includedByRules(path, loaded.config.packing.include, loaded.config.packing.exclude)) continue;
+    if (path.split("/").slice(0, -1).some(dir => EXCLUDED_DIRECTORIES.has(dir.toLowerCase())) ||
+        !includedByRules(path, loaded.config.packing.include, loaded.config.packing.exclude)) continue;
     const extension = extname(path).toLocaleLowerCase("en");
     const kind = configExtensions.has(extension) ? "config" : assetExtensions.has(extension) ? "asset" : undefined;
     if (kind !== undefined) files.set(path, { path, absolutePath: resolve(root, path), kind });
