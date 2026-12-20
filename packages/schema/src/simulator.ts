@@ -188,6 +188,9 @@ export type SimulatorNativeChecksum = z.infer<typeof SimulatorNativeChecksumSche
 export const SimulatorStatusSchema = z
   .object({
     mode: z.literal("gui").optional(),
+    requestedSpeed: z.number().finite().optional(),
+    gameSpeed: z.number().finite().optional(),
+    gameTimeMillis: z.number().int().optional(),
     acceptedTick: z.number().int().nonnegative().optional(),
     targetTick: z.number().int().nonnegative().optional(),
     completed: z.boolean().optional(),
@@ -340,6 +343,8 @@ export const SimulatorCommandResultSchema = z
   .strict();
 
 export const SimulatorControlPayloadSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("fastForward"), speed: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4), z.literal(5), z.literal(10)]) }).strict(),
+  z.object({ action: z.literal("restoreSpeed") }).strict(),
   z.object({ action: z.literal("pause") }).strict(),
   z.object({ action: z.literal("resume") }).strict(),
   z.object({ action: z.literal("step"), count: z.number().int().min(1).max(1_000_000).default(1) }).strict(),
@@ -574,6 +579,7 @@ export const SimulatorMutationPayloadSchema = z.union([
     kind: z.literal("triggerAction"),
     unitId: SimulatorUnitIdSchema,
     actionName: z.string().trim().min(1).max(512),
+    mode: z.enum(["direct", "conditional"]).optional(),
   }).strict(),
   SimulatorResourceMutationPayloadSchema,
   SimulatorMemoryMutationPayloadSchema,
@@ -655,6 +661,9 @@ export const SimulatorMutationResultSchema = z.discriminatedUnion("kind", [
     unitId: SimulatorUnitIdSchema,
     actionName: z.string().min(1).max(512),
     triggered: z.boolean(),
+    mode: z.enum(["direct", "conditional"]).optional(),
+    hasCondition: z.boolean().optional(),
+    bypassed: z.array(z.string()).optional(),
   }).strict(),
   z.object({
     kind: z.literal("resource"),
@@ -1206,6 +1215,10 @@ export const SimulatorSessionRegistrationSchema = z
     projectHash: Sha256Schema.optional(),
     dependencyHash: Sha256Schema.optional(),
     initialStateHash: Sha256Schema.optional(),
+    opening: z.object({
+      mode: z.enum(["gui", "headless"]), tick: z.number().int().nonnegative(), gameTimeMillis: z.number().int(),
+      teamsHash: Sha256Schema, unitsHash: Sha256Schema, rngHash: Sha256Schema,
+    }).strict().optional(),
     engineVersion: z.string().min(1).max(64).optional(),
     engineSource: z.enum(["classpath", "jpackage"]).optional(),
     seed: z.number().int().min(-2_147_483_648).max(2_147_483_647),

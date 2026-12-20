@@ -32,6 +32,7 @@ export interface SimulatorSessionSummary {
   readonly projectHash?: string;
   readonly dependencyHash?: string;
   readonly initialStateHash?: string;
+  readonly opening?: SimulatorSessionRegistration["opening"];
   readonly engineVersion?: string;
   readonly engineSource?: "classpath" | "jpackage";
   readonly startedAt: string;
@@ -104,6 +105,7 @@ async function parseSessionSummary(path: string): Promise<Omit<SimulatorSessionS
     projectHash: candidate["projectHash"],
     dependencyHash: candidate["dependencyHash"],
     initialStateHash: candidate["initialStateHash"],
+    opening: candidate["opening"],
     engineVersion: candidate["engineVersion"],
     engineSource: candidate["engineSource"],
     startedAt: candidate["startedAt"],
@@ -117,6 +119,7 @@ async function parseSessionSummary(path: string): Promise<Omit<SimulatorSessionS
     port: listed.data.port,
     projectId: listed.data.projectId,
     map: listed.data.map,
+    opening: listed.data.opening,
     seed: listed.data.seed,
     ...(listed.data.requestedNoNukes === undefined ? {} : { requestedNoNukes: listed.data.requestedNoNukes }),
     ...(listed.data.noNukes === undefined ? {} : { noNukes: listed.data.noNukes }),

@@ -53,6 +53,8 @@ interface StartupTimings {
 }
 
 export interface StartedSimulatorSession {
+  readonly opening?: SimulatorSessionRegistration["opening"];
+  readonly initialStateHash?: string | undefined;
   readonly timingMs: StartupTimings;
   readonly component: Awaited<ReturnType<typeof simulatorInstallation>>;
   readonly inputs?: ReturnType<typeof inputSummary>;
@@ -81,6 +83,8 @@ export interface StartSimulatorGuiOptions {
 }
 
 export interface StartedSimulatorGui {
+  readonly opening?: SimulatorSessionRegistration["opening"];
+  readonly initialStateHash?: string | undefined;
   readonly timingMs: StartupTimings;
   readonly component: Awaited<ReturnType<typeof simulatorInstallation>>;
   readonly inputs?: ReturnType<typeof inputSummary>;
@@ -320,6 +324,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
     },
     sessionId,
     component,
+    opening: registration.opening, initialStateHash: registration.initialStateHash,
     pid: registration.pid,
     registrationPath: join(sessionDirectory, `${sessionId}.json`),
     logPath,
@@ -454,6 +459,7 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
           spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
         },
         sessionId: session.sessionId,
+        opening: session.opening, initialStateHash: session.initialStateHash,
         component: preparation.component,
         inputs: inputSummary(preparation),
         pid: session.pid,

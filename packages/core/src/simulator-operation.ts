@@ -188,7 +188,10 @@ export function openSimulatorSession(registration: SimulatorSessionRegistration)
       options: SimulatorExecuteOptions = {},
     ): Promise<SimulatorOperationResult<O>> {
       const codec = OPERATION_CODECS[operation];
-      const payload = asJsonValue(codec.input.parse(input));
+      const command = codec.input.parse(input) as SimulatorOperationInput<O>;
+      // 老引擎会忽略额外字段。使用独立请求种类，避免把有条件触发静默降级成直调。
+      const conditional = operation === "mutate" && "kind" in command && command.kind === "triggerAction" && command.mode === "conditional";
+      const payload = asJsonValue(conditional ? { ...command, kind: "triggerConditionalAction" } : command);
       const result = await sendSimulatorRequest(
         registration,
         operation,
@@ -198,6 +201,9 @@ export function openSimulatorSession(registration: SimulatorSessionRegistration)
         options.onSent,
       );
       const parsed = codec.result.parse(result) as SimulatorOperationResult<O>;
+      if (conditional && (!("kind" in parsed) || parsed.kind !== "triggerAction" || parsed.mode !== "conditional")) {
+        throw new Error("模拟器未返回条件执行回执");
+      }
       const offset = "offset" in input ? input.offset : undefined;
       if ((operation === "units" && offset !== undefined) ||
           (operation === "unit_actions" && (offset !== undefined || "limit" in input && input.limit !== undefined))) {

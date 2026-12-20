@@ -66,6 +66,7 @@ export interface SimulatorScenarioExecutionResult {
   readonly stepsExecuted: number;
   readonly commandsScheduled: number;
   readonly eventCount: number;
+  readonly intervention?: "observation" | "directed" | "debugTrigger";
   readonly expectedRejectionCount?: number;
   readonly eventMetrics?: { pages: number; jsonBytes: number; elapsedMs: number; drainMs: number; lastTick: number | null };
   readonly stateTimeline: readonly SimulatorStateCheckpoint[];
@@ -117,6 +118,7 @@ export interface SimulatorScenarioRunResult extends SimulatorScenarioExecutionRe
   readonly projectHash?: string;
   readonly dependencyHash?: string;
   readonly initialStateHash?: string;
+  readonly opening?: SimulatorSessionRegistration["opening"];
   readonly engineVersion?: string;
   readonly engineSource?: "classpath" | "jpackage";
   readonly noNukes?: boolean;
@@ -303,6 +305,7 @@ class ScenarioExecution {
   private eventCursor = 0;
   private reliableEvents = false;
   private clientSequence = 0;
+  private intervention: "observation" | "directed" | "debugTrigger" = "observation";
   private expectedRejectionCount = 0;
   private readonly eventMetrics = { pages: 0, jsonBytes: 0, elapsedMs: 0, drainMs: 0, lastTick: null as number | null };
   private step: Record<string, JsonValue> = {};
@@ -364,6 +367,7 @@ class ScenarioExecution {
         stepsExecuted: this.stepsExecuted,
         commandsScheduled: this.commandsScheduled,
         eventCount: this.events.length,
+        intervention: this.intervention,
         expectedRejectionCount: this.expectedRejectionCount,
         eventMetrics: this.eventMetrics,
         ...this.logicEvidence(),
@@ -443,6 +447,7 @@ class ScenarioExecution {
       stepsExecuted: this.stepsExecuted,
       commandsScheduled: this.commandsScheduled,
       eventCount: this.events.length,
+      intervention: this.intervention,
       expectedRejectionCount: this.expectedRejectionCount,
       eventMetrics: this.eventMetrics,
       ...this.logicEvidence(),
@@ -726,6 +731,7 @@ class ScenarioExecution {
           kind: mutation.kind,
           unitId: this.resolveUnitId(mutation.unitId),
           actionName: mutation.actionName,
+          ...(mutation.mode ? { mode: mutation.mode } : {}),
         });
       case "resource":
         return SimulatorMutationPayloadSchema.parse({
@@ -881,6 +887,11 @@ class ScenarioExecution {
 
   private async executeStep(step: SimulatorScenarioStep): Promise<Flow> {
     this.countStep();
+    // 只统计执行到的步骤，不因未进入的分支而把自然观察判作调试。
+    if (step.type === "mutation" && step.mutation.kind === "triggerAction") this.intervention = "debugTrigger";
+    else if (this.intervention === "observation" && (step.type === "spawn" || step.type === "command" || step.type === "unsafe"
+      || (step.type === "mutation" && !("operation" in step.mutation && step.mutation.operation === "read"))))
+      this.intervention = "directed";
     switch (step.type) {
       case "sequence":
         return this.executeSteps(step.steps);
@@ -1201,6 +1212,7 @@ export async function runSimulatorScenario(
     ...(projectHash === undefined ? {} : { projectHash }),
     ...(dependencyHash === undefined ? {} : { dependencyHash }),
     ...(registration.initialStateHash === undefined ? {} : { initialStateHash: registration.initialStateHash }),
+    ...(registration.opening ? { opening: registration.opening } : {}),
     ...(registration.engineVersion === undefined ? {} : { engineVersion: registration.engineVersion }),
     ...(registration.engineSource === undefined ? {} : { engineSource: registration.engineSource }),
     ...(registration.noNukes === undefined ? {} : { noNukes: registration.noNukes }),

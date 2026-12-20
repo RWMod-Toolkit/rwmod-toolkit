@@ -539,16 +539,17 @@ export function createSimulatorMcpServer(
 
   server.registerTool("sim_control", {
     title: "控制仿真会话",
-    description: "暂停、恢复、单步或停止仿真；tick-metrics-* 控制无头会话的引擎更新时间采样。",
+    description: "GUI 可用 fastForward 设置 speed（1、2、3、4、5、10）或 restoreSpeed 恢复原速度。暂停、恢复、单步或停止仿真；tick-metrics-* 控制无头会话的引擎更新时间采样。",
     inputSchema: z.object({
       sessionId: SessionIdSchema,
-      action: z.enum(["pause", "resume", "step", "stop", "tick-metrics-start", "tick-metrics-read", "tick-metrics-stop"]),
+      action: z.enum(["pause", "resume", "step", "stop", "fastForward", "restoreSpeed", "tick-metrics-start", "tick-metrics-read", "tick-metrics-stop"]),
       count: z.number().int().min(1).max(1_000_000).optional(),
+      speed: z.number().int().optional(),
       timeoutMs: TimeoutSchema,
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: MutatingAnnotations,
-  }, async ({ sessionId, action, count, timeoutMs }, request) => execute(async () => {
+  }, async ({ sessionId, action, count, speed, timeoutMs }, request) => execute(async () => {
     if (action === "tick-metrics-start" || action === "tick-metrics-read" || action === "tick-metrics-stop") {
       const sampling = action === "tick-metrics-start" ? "start" : action === "tick-metrics-read" ? "read" : "stop";
       return sessionRequest(runtime, sessionId, "tick_metrics", { action: sampling }, timeoutMs);
@@ -556,6 +557,7 @@ export function createSimulatorMcpServer(
     const payload = SimulatorControlPayloadSchema.parse({
       action,
       ...(action === "step" ? { count: count ?? 1 } : {}),
+      ...(action === "fastForward" ? { speed } : {}),
     });
     return sessionRequest(runtime, sessionId, "control", payload, timeoutMs);
   }, request.mcpReq.signal));
@@ -795,18 +797,19 @@ export function createSimulatorMcpServer(
   ));
 
   server.registerTool("sim_trigger_action", {
-    title: "无条件触发单位行动",
-    description: "按 [action_名称] 或 [hiddenAction_名称] 的节名后缀直接完成指定行动，不检查价格、可见性、锁定或顶层 requireConditional。",
+    title: "调试触发单位行动",
+    description: "按 [action_名称] 或 [hiddenAction_名称] 的节名后缀直接完成指定行动，跳过价格、队列、可见性、锁定。mode 为 conditional 时按原版检查顶层 requireConditional，默认 direct 跳过。",
     inputSchema: z.object({
       sessionId: SessionIdSchema,
       unitId: UnitIdSchema,
       actionName: z.string().trim().min(1).max(512),
+      mode: z.enum(["direct", "conditional"]).optional(),
       timeoutMs: TimeoutSchema,
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: MutatingAnnotations,
-  }, async ({ sessionId, unitId, actionName, timeoutMs }, request) => execute(
-    () => mutationRequest(runtime, sessionId, { kind: "triggerAction", unitId, actionName }, timeoutMs),
+  }, async ({ sessionId, unitId, actionName, mode, timeoutMs }, request) => execute(
+    () => mutationRequest(runtime, sessionId, { kind: "triggerAction", unitId, actionName, ...(mode ? { mode } : {}) }, timeoutMs),
     request.mcpReq.signal,
   ));
 

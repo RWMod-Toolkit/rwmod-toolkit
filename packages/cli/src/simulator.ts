@@ -1,7 +1,7 @@
 export { cleanupSimulatorRuns } from "./simulator-runs.js";
 import { mapWithConcurrency, cleanupSimulatorRuns, publishRun, pinRun, scenarioState, writeJsonFile, importLocalSimulatorScenario, latestScenarioRuns, scenarioId } from "./simulator-runs.js";
 import { readJson, resolveProjectArtifact, writeArtifact } from "./io.js";
-import { compareRuns, readRun } from "./simulator-evidence.js";
+import { batchEvidence, compareRuns, openingReport, readRun } from "./simulator-evidence.js";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
@@ -512,8 +512,8 @@ export async function runSimulatorCommand(
       return session.execute("query", SimulatorQueryPayloadSchema.parse({ kind: "logicBoolean", unitId, expression }), { timeoutMs });
     }
     const [action, count] = arguments_.positionals;
-    if (arguments_.positionals.length !== (action === "step" && count !== undefined ? 2 : 1)) throw new CliUsageError("sim control <pause|resume|step|stop> [count]");
-    return session.execute("control", SimulatorControlPayloadSchema.parse({ action, ...(count === undefined ? {} : { count: Number(count) }) }), { timeoutMs });
+    if (arguments_.positionals.length !== (action === "fastForward" || action === "step" && count !== undefined ? 2 : 1)) throw new CliUsageError("sim control <pause|resume|step|stop|fastForward|restoreSpeed> [步数或档位]");
+    return session.execute("control", SimulatorControlPayloadSchema.parse({ action, ...(action === "fastForward" ? { speed: Number(count) } : count === undefined ? {} : { count: Number(count) }) }), { timeoutMs });
   }
 
   if (subcommand === "spawn") {
@@ -765,13 +765,14 @@ export async function runSimulatorCommand(
   }
 
   if (subcommand === "trigger-action") {
-    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms"]);
+    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms", "mode"]);
     const [unitId, actionName] = requirePositionals(
       arguments_,
       2,
       "sim trigger-action 必须提供单位 ID 和行动名",
     );
-    return sendMutation(arguments_, { kind: "triggerAction", unitId, actionName });
+    const mode = option(arguments_, "mode");
+    return sendMutation(arguments_, { kind: "triggerAction", unitId, actionName, ...(mode === undefined ? {} : { mode }) });
   }
 
   if (subcommand === "resource") {
@@ -924,6 +925,11 @@ export async function runSimulatorCommand(
     return openSimulatorSession(await targetSimulatorSession(arguments_)).execute("tick_metrics", SimulatorTickMetricsPayloadSchema.parse({ action }), {
       timeoutMs: integerOption(arguments_, "timeout-ms", 5_000, { min: 100, max: 60_000 }),
     });
+  }
+
+  if (subcommand === "opening") {
+    assertNoUnknownOptions(arguments_, ["project"]);
+    return openingReport(resolve(option(arguments_, "project") ?? process.cwd()), arguments_.positionals);
   }
 
   if (subcommand === "run-compare") {
@@ -1245,6 +1251,7 @@ export async function runSimulatorCommand(
           savedRecordPath = recordPath;
           return { ok: failure === undefined, phase: failure === undefined ? null : failurePhase, timingMs,
             initialStateHash: registration?.initialStateHash ?? null, dependencyHash: registration?.dependencyHash ?? null,
+            evidence: batchEvidence(fullEvidence),
             stop: record.stop, inputChanges, scenarioHash: loaded.hash, engineBuildHash: record.engine?.engineBuildHash ?? null,
             requestedMap: map, recordPath, runId: basename(recordPath), scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty, engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
             expectedRejectionCount: Number(summarized?.["expectedRejectionCount"] ?? partial?.["expectedRejectionCount"] ?? 0),
@@ -1268,6 +1275,7 @@ export async function runSimulatorCommand(
             } catch (failure) { recordError = errorRecord(failure); }
           }
           return {
+            evidence: batchEvidence(null), initialStateHash: null, dependencyHash: null, engineBuildHash: null,
             ok: false, phase, timingMs, stop: started ? stop : null, inputChanges, recordPath: savedRecordPath, runId: savedRecordPath === null ? null : basename(savedRecordPath),
             scenario: scenarioPath, scenarioId: id, previousRun, requestedNoNukes, requestedAiDifficulty,
             engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
@@ -1308,9 +1316,15 @@ export async function runSimulatorCommand(
         timingMs: { project: projectMs, inputs: snapshot?.inputMs ?? null },
         inputs: snapshot ? { verification: "host-isolated", dependencyHash: snapshot.dependencyHash, sources: snapshot.dependencies.map(({ sourcePath: _, ...item }) => item) } : null,
         projectId: index.config.projectId, projectHash, plan, toolkit, jobs, counts, failureGroups: [...groups.values()],
-        runs: compact ? runs.map(({ assertions, result, error, recordPath, engineTickMetrics, ...run }) => ({
+        evidenceSummary: runs.map(run => ({
+          runId: run.runId, scenario: run.scenario, recordPath: run.recordPath, evidencePath: run.evidencePath,
+          map: run.map, seed: run.seed, dependencyHash: run.dependencyHash, engineBuildHash: run.engineBuildHash,
+          initialStateHash: run.initialStateHash, assertionCount: run.assertionCount, assertionsPassed: run.assertionsPassed,
+          ok: run.ok, phase: run.phase, ...run.evidence,
+        })),
+        runs: compact ? runs.map(({ assertions, result, error, recordPath, engineTickMetrics, evidence, ...run }) => ({
           ...run, error: error ? briefError(error) : null,
-        })) : runs
+        })) : runs.map(({ evidence, ...run }) => run)
       };
       const failed = runs.filter((run) => !run.ok);
       if (failed.length > 0) {
@@ -1444,5 +1458,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

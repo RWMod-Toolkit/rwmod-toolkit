@@ -99,6 +99,10 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 
 ## 运行和判读场景
 
+- `sim opening <会话ID或运行记录名> [另一个会话ID或运行记录名]` 导出引擎登记时的模式、逻辑 Tick、游戏时钟、队伍、单位及随机状态摘要。两个输入时检查地图、种子、房间、构建、项目、依赖和初态，返回首个差异与缺失字段。GUI 与无头模式的起点可能不同。对照场景效果还要看 `sim run-compare` 的输入隔离和断言，不可仅凭种子相同断定可比。
+- `sim run` 的 `evidenceSummary` 逐场列出记录和压缩证据路径、构建与依赖、地图、断言、首尾状态及检查点数量。按实际执行过的步骤区分无干预观察 observation、定向操作 directed、调试触发 debugTrigger。第一条失败断言附最多 8 条近期相关变化，长值仅给片段。它们是定位线索，不能证明因果。原始值用 `sim run-read --full` 核对。
+- `sim trigger-action <单位ID> <节名后缀> --mode conditional` 交给引擎检查顶层 requireConditional。默认 direct 跳过该条件，后续连锁保留原版行为。场景和 `sim_trigger_action` 都支持 mode。查看 triggered、hasCondition、bypassed 区分结果。两种调试方式都不校验价格、可见性、锁定和队列。
+
 - Pro 与 Ultimate 优先使用经校验的随包模拟器。明确固定的外部目录继续生效。旧登记指向失效路径时，先用 `sim status` 或 `sim_status` 核对来源，再查看会话的实际 engineBuildHash。用 `sim link managed` 切回随包解析。切换工具包不会替换正在运行的进程。
 - `sim sync` 可调用已授权的同步钩子并提交事务。独立无头会话可以完整同步。GUI 只支持单位热重载，目录或模组变化需要重启。批次共享输入不能单独刷新。若返回 `simulator_refresh_unconfirmed`，保留现场并重启，避免把未确认的输入当作新结果。
 - `sim control step 130` 返回的 acceptedTick 是接收时间，targetTick 包括尚未执行的预算。按同一会话、同一 epoch 的状态等待目标时刻；超时后先查状态，不重复发起步进。场景可分别用 `--startup-timeout-ms`、`--timeout-ms`、`--wait-timeout-ms` 设置启动、单请求和等待时限。地图覆盖值与场景指定地图解析为不同目标时会拒绝运行。
@@ -107,6 +111,8 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 - `sim run-list --compare-current` 比较本页记录与当前项目哈希。可用 group 和 supersedes 标注场景分组与被取代的场景 ID。观察、预期拒绝、成功和失败分别展示。证据标为 present 仅说明存在非空文件，读取时还会解压校验。
 
 ## 在后台查看和操作 GUI
+
+- GUI 可执行 `sim control fastForward 5`（1、2、3、4、5、10 倍）和 `sim control restoreSpeed`。MCP 使用 `sim_control` 的 action 与 speed。首次切换会保存原速度和暂停状态，结束前调用 restoreSpeed。用 requestedSpeed、gameSpeed 和 gameTimeMillis 核对，按逻辑 Tick 观察进度。
 
 - 已有会话先用 `sim list` 确认。读取列表优先调用 `sim_units`、`sim_unit_actions` 或 CLI 的 `sim units`、`sim unit-actions <unitId>`，用 `offset` 和 `limit` 翻页。需要稳定翻页时先暂停，并按原状态恢复。能用单位 ID 和动作 ID 完成的操作直接走语义接口。
 - 对于需要观察界面的操作，使用 `sim_screenshot`、`sim_click`、`sim_scroll`。CLI 对应 `sim screenshot`、`sim click <x> <y>`、`sim scroll <x> <y> <steps>`。它们只操作当前模拟器，通常无需激活窗口或移动系统鼠标。截图以游戏画面左上角为原点，按实际像素定位。正数向上，负数向下，滚轮落在地图上会缩放镜头。

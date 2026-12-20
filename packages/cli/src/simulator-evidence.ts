@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import { resolveWritableInsideRoot } from "@rwmod/core";
+import { loadProjectConfig, readSimulatorSession, resolveWritableInsideRoot } from "@rwmod/core";
 import { canonicalJson, SIMULATOR_RUN_RECORD_VERSION, type JsonValue } from "@rwmod/schema";
 import { CliUsageError, integerOption, option, type ParsedArguments } from "./args.js";
 import { cachedIndex, parseRun, projectIdentity } from "./simulator-runs.js";
@@ -97,6 +97,73 @@ function timeline(data: ObjectValue, args: ParsedArguments) {
   };
 }
 
+const openingKeys = ["projectId", "projectHash", "dependencyHash", "engineBuildHash", "map", "seed", "noNukes",
+  "aiDifficulty", "mode", "tick", "gameTimeMillis", "teamsHash", "unitsHash", "rngHash", "initialStateHash"] as const;
+
+function openingFields(value: unknown) {
+  // 会话登记含本地凭据，只取允许公开的开局字段。
+  const data = object(value), opening = object(data["opening"]);
+  return Object.fromEntries(openingKeys.map(key => [key, opening[key] ?? data[key] ?? null]));
+}
+
+function compareOpening(left: unknown, right: unknown) {
+  const a = openingFields(left), b = openingFields(right);
+  const missing = openingKeys.filter(key => a[key] == null || b[key] == null);
+  const field = openingKeys.find(key => a[key] !== b[key]);
+  return { comparable: !field && missing.length === 0, missing,
+    firstDifference: field ? { field, before: a[field], after: b[field] } : null };
+}
+
+export async function openingReport(project: string, names: readonly string[]) {
+  if (names.length < 1 || names.length > 2) throw new CliUsageError("sim opening 需要一个或两个会话 ID 或运行记录名");
+  const loaded = await loadProjectConfig(project);
+  const items = await Promise.all(names.map(async name => {
+    if (!name.startsWith("run-")) return { name, ...openingFields(await readSimulatorSession(project, name)) };
+    if (!/^run-[^/\\:]+\.json$/u.test(name) || name.endsWith(".index.json")) throw new CliUsageError("运行记录必须是 run-*.json 文件名");
+    const root = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/runs");
+    const record = object(await readRun(root, name.slice(0, -5), { flags: new Set(), options: new Map(), positionals: [] }));
+    const summary = record["result"] ?? record["evidence"];
+    if (!summary) throw new CliUsageError("运行记录缺少开局证据：" + name);
+    return { name, ...openingFields(summary) };
+  }));
+  return { items, ...(items.length === 2 ? { comparison: compareOpening(items[0], items[1]) } : {}) };
+}
+
+export function batchEvidence(value: unknown) {
+  const data = object(value);
+  const frames = data["stateTimeline"];
+  const assertions = data["assertions"];
+  const failed = Array.isArray(assertions) && assertions.find(row => object(row)["passed"] === false);
+  const firstFailure = failed ? object(failed) : null;
+  const recentChanges = [];
+  if (firstFailure && Array.isArray(frames)) {
+    const ids = firstFailure["unitIds"];
+    for (let i = frames.length - 1; i >= 0 && recentChanges.length < 8; i--) {
+      const frame = object(frames[i]), changes = frame["changes"];
+      if (!Array.isArray(changes)) continue;
+      for (const row of changes) {
+        const change = object(row), path = change["path"];
+        if (typeof path !== "string") continue;
+        const match = /^\/(modRuntime|units|teams)\/(\d+)(?:\/(variables|customResources|healthBits|shieldBits)(?:\/.*)?)?$/u.exec(path);
+        if (!match || (match[1] !== "teams" && Array.isArray(ids) && ids.length && !ids.includes(match[2]!))) continue;
+        const preview = (v: JsonValue | undefined) => {
+          const text = JSON.stringify(v ?? null);
+          return text.length > 256 ? { truncated: true, excerpt: text.slice(0, 256) } : v ?? null;
+        };
+        recentChanges.push({ tick: frame["tick"], path, before: preview(change["before"]), after: preview(change["after"]) });
+        if (recentChanges.length >= 8) break;
+      }
+    }
+  }
+  return {
+    intervention: data["intervention"] ?? null,
+    inputVerification: data["inputVerification"] ?? null,
+    checkpointCount: Array.isArray(frames) ? frames.length : 0,
+    startTick: data["startTick"] ?? null, endTick: data["endTick"] ?? null, finalStateHash: data["stateHash"] ?? null,
+    ...(firstFailure ? { firstFailure, recentChanges } : {}),
+  };
+}
+
 export async function compareRuns(runs: string, names: readonly string[], selected: readonly string[]) {
   const [a, b] = await Promise.all(names.map(async name => {
     const data = object(await readRun(runs, name.slice(0, -5), { flags: new Set(["full"]), options: new Map(), positionals: [] }));
@@ -131,12 +198,13 @@ export async function compareRuns(runs: string, names: readonly string[], select
   const verified = [a, b].every(data => data["inputVerification"] === "host-isolated"
     && Array.isArray(data["stateTimeline"]) && object(data["stateTimeline"][0])["stateHash"] === data["initialStateHash"]
     && data["consistencyProofAvailable"] === true && !data["hashConflict"]);
-  return { runs: names, inputs, sources: [a["sources"] ?? null, b["sources"] ?? null],
-    verified, comparable: verified && !inputs.length && initialStateEqual, initialStateEqual,
+  const opening = compareOpening(a, b);
+  return { runs: names, inputs, opening, sources: [a["sources"] ?? null, b["sources"] ?? null],
+    verified, comparable: verified && !inputs.length && initialStateEqual && !opening.firstDifference, initialStateEqual,
     initialStateHashes: [a["initialStateHash"] ?? null, b["initialStateHash"] ?? null],
     assertionsPassed, assertionsEqual, bindings,
     bindingMetadataChanges: [...keys].filter(key => !different(first, second, key) && different(left, right, key)),
-    firstDifference: inputs[0]?.field ??
+    firstDifference: inputs[0]?.field ?? opening.firstDifference?.field ??
       (!initialStateEqual ? "initialStateHash" : !assertionsEqual ? "assertions" : bindings[0]?.name ?? null) };
 }
 

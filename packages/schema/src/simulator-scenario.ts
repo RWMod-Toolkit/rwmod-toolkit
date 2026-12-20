@@ -2,6 +2,7 @@ import { z } from "zod";
 import { JsonValueSchema, RelativePathSchema, Sha256Schema } from "./common.js";
 import { SimulatorAiDifficultySchema, SimulatorModIdSchema } from "./project.js";
 import {
+  SimulatorSessionRegistrationSchema,
   SimulatorMemoryOperationSchema,
   SimulatorMemoryScalarValueSchema,
   SimulatorEffectsPayloadSchema,
@@ -97,6 +98,7 @@ export const SimulatorScenarioMutationSchema = z.union([
     kind: z.literal("triggerAction"),
     unitId: SimulatorScenarioUnitIdSchema,
     actionName: z.string().trim().min(1).max(512),
+    mode: z.enum(["direct", "conditional"]).optional(),
   }).strict(),
   z.object({
     kind: z.literal("resource"),
@@ -548,6 +550,8 @@ export const SimulatorScenarioRunPlanSchema = z.object({
 }).strict();
 
 export const SimulatorScenarioRunEvidenceSchema = z.object({
+  opening: SimulatorSessionRegistrationSchema.shape.opening,
+  intervention: z.enum(["observation", "directed", "debugTrigger"]).optional(),
   sessionId: z.string().optional(),
   projectId: SimulatorModIdSchema.optional(),
   map: z.string().optional(),
