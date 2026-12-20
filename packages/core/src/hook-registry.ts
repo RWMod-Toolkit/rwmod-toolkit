@@ -5,6 +5,7 @@ import { dirname, isAbsolute, join, relative, parse, sep } from "node:path";
 import {
   canonicalJson,
   HookManifestSchema,
+  HookTargetSchema,
   sha256,
   type HookRule,
   type HookEvent,
@@ -12,7 +13,7 @@ import {
   type JsonValue,
 } from "@rwmod/schema";
 import { normalizeRelativePath, normalizeMutableProjectPath, resolveWritableInsideRoot } from "./paths.js";
-import { blocked, configFile, readTarget, selectInput, text } from "./hook-selectors.js";
+import { blocked, configFile, readTarget, selectInput, text, type CollectionStats } from "./hook-selectors.js";
 import { acquireProjectLock, PROJECT_WRITE_LOCK_PATH } from "./project-lock.js";
 import { scanProject } from "./scan.js";
 import { isConfigCandidatePath } from "./pack.js";
@@ -38,7 +39,7 @@ export type Registry = {
   packages: Binding[];
   last?: { projectHash: string; transactionId: string; restored: boolean; checked?: string[]; inputs?: string };
 };
-export type InstalledRule = { planCheck?: boolean; rule: HookRule; binding: Binding; folder: string; data: Map<string, unknown> };
+export type InstalledRule = { captureRule?: HookRule; planCheck?: boolean; rule: HookRule; binding: Binding; folder: string; data: Map<string, unknown> };
 export type HookContext = { registry: Registry; rules: InstalledRule[]; inactive: InstalledRule[]; packageInputs: Record<string, string>; fingerprint: string; inputs: string };
 export type HookTrigger = HookEvent | "check";
 export const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
@@ -130,6 +131,37 @@ export async function runtimePath(folder: string, c: Extract<HookRule["compute"]
   if (!isAbsolute(c.interpreter)) blocked("解释器请使用 node 或已安装程序的绝对路径");
   return realpath(c.interpreter);
 }
+// 只有命中的编号可以进入工具的 targets，文件路径和键名始终固定。
+export function expandHookTargets(index: ProjectIndex, rule: HookRule): HookRule {
+  if (!rule.writes.some(t => t.ownership === "key" && t.capture)) return rule;
+  const writes: HookTarget[] = [];
+  const slots = new Set<string>(), keys = new Set<string>();
+  function add(t: HookTarget) {
+    const key = targetId(t);
+    if (writes.length >= 4096 || slots.has(t.as) || keys.has(key)) blocked("捕获目标重复或超过上限", { ruleId: rule.id, target: t });
+    slots.add(t.as);
+    keys.add(key);
+    writes.push(t);
+  }
+  for (const t of rule.writes) {
+    if (t.ownership !== "key" || !t.capture) { add(t); continue; }
+    const { capture, ...base } = t;
+    const selector = rule.reads.find(s => s.as === capture.input);
+    if (selector?.mode !== "collection") blocked("找不到捕获集合", { capture });
+    const { value } = selectInput(index, selector, new Map());
+    if (!Array.isArray(value)) blocked("捕获源必须是集合", { capture });
+    for (const row of value) {
+      const section = row.section;
+      if (!section?.startsWith(capture.prefix)) continue;
+      const n = section.slice(capture.prefix.length);
+      if (!/^(?:0|[1-9][0-9]*)$/u.test(n) || +n < capture.min || +n > capture.max)
+        blocked("捕获编号不合法或超出授权范围", { ruleId: rule.id, section, capture });
+      add(HookTargetSchema.parse({ ...base, as: t.as.replaceAll("{n}", n), section: t.section.replaceAll("{n}", n) }));
+    }
+  }
+  return { ...rule, writes };
+}
+
 async function inspectPackage(
   index: Pick<ProjectIndex, "root" | "config">,
   manifest: string,
@@ -177,6 +209,7 @@ async function inspectPackage(
 export async function loadHooks(
   index: Pick<ProjectIndex, "root" | "config">,
   event: HookTrigger,
+  candidate?: ProjectIndex,
 ): Promise<HookContext | undefined> {
   const registry = await registered(index);
   if (!registry?.packages.some((p) => p.enabled)) return;
@@ -193,7 +226,9 @@ export async function loadHooks(
       blocked("规则清单、程序或依赖已变化，请重新 install：" + binding.id);
     sources.push([binding.id, binding.digest, binding.auto, [...pkg.data].map(([path, d]) => [path, d.hash])]);
     packageInputs[binding.id] = digest(sources.at(-1));
-    for (const rule of pkg.rules) {
+    for (const declared of pkg.rules) {
+      const snapshot = candidate ?? ("configFiles" in index ? index as ProjectIndex : undefined);
+      const rule = snapshot ? expandHookTargets(snapshot, declared) : declared;
       if (seen.has(rule.id)) blocked("规则 ID 重复：" + rule.id);
       seen.add(rule.id);
       const selected =
@@ -212,6 +247,7 @@ export async function loadHooks(
       }
       (planCheck ? planChecks : rules).push({
         rule,
+        ...(rule !== declared ? { captureRule: declared } : {}),
         binding,
         planCheck,
         folder: pkg.folder,
@@ -282,7 +318,7 @@ export async function manageHooks(
           cache: old?.digest === p.digest ? old.cache : {},
         };
         for (const r of p.rules)
-          for (const t of r.writes) {
+          for (const t of expandHookTargets(index, r).writes) {
             normalizeMutableProjectPath(t.path);
             if (!isConfigCandidatePath(index.config, t.path)) blocked("受管目标不在项目配置范围内", { ruleId: r.id, target: t });
             await resolveWritableInsideRoot(index.root, t.path);
@@ -344,10 +380,11 @@ function explainRule(index: ProjectIndex, item: InstalledRule, options: ExplainO
   const limit = options.limit ?? 10;
   const targets = item.rule.writes.filter(t => !options.target || t.as === options.target || t.path === options.target);
   const inputs = item.rule.reads.map(s => {
-    const input = selectInput(index, s, item.data);
+    const stats: Record<string, CollectionStats> = {};
+    const input = selectInput(index, s, item.data, stats);
     const changed = item.binding.cache[item.rule.id]?.[s.as] !== sha256(JSON.stringify({ selector: s, ...input }));
     if (s.mode === "data") return { selector: s, changed };
-    if (Array.isArray(input.value)) return { selector: s, changed, total: input.value.length, rows: input.value.slice(0, limit) };
+    if (Array.isArray(input.value)) return { selector: s, changed, stats: stats[s.as], total: input.value.length, rows: input.value.slice(0, limit) };
     return { selector: s, changed, ...input };
   });
   const outputs = targets.slice(0, limit).map(t => {
@@ -398,7 +435,7 @@ export async function hookStatus(index: Pick<ProjectIndex, "root" | "config"> | 
       .filter(({ rule, binding }) => (rule.id === id || binding.id === id) &&
         (!options.target || rule.writes.some(t => t.as === options.target || t.path === options.target)))
       .map(item => ({ rule: item.rule, package: summary(item.binding),
-        ...("configFiles" in index && (options.target || options.sectionPrefix) ? explainRule(index, item, options) : {}) }));
+        ...("configFiles" in index ? explainRule(index, item, options) : {}) }));
     if (!rules?.length) blocked("未找到启用的规则、包或指定目标：" + id);
     return { directory, rules, last: registry?.last ?? null };
   }

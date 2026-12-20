@@ -41,12 +41,13 @@ rwmod hooks sync --apply --project . --json
 - `check` 只读检查声明式规则，发现漂移时非零退出并报告 `RWMOD_HOOK_DRIFT`。`blocked` 表示规则或权限阻止了计划，`failed` 表示执行失败。通过 `error.details` 定位规则和目标。`check` 不运行外部程序，仍检查独立声明。`report.skipped` 列出工具及其依赖下游，`verifiedCount` 只数实际执行的规则。`report.complete=false` 时检查不完整，即使退出码为零也不能作为全部通过的依据。需要在可信环境中用 `sync --preview-only` 复核。
 - 可选 `--auto plan,sync,watch,sim-sync`。`watch` 还需启动前台 `rwmod hooks watch --project .`。事件写入 stderr，Ctrl+C 停止。按项目合并保存事件，仅跟踪配置、资源和登记的规则输入。出现 `restartRequired` 表示登记变化，重启监听后复核新的监听范围。恢复历史后先复核，再显式同步。`sim-sync` 在 CLI 和 MCP 热同步前核对并应用，失败会阻止同步。工具包的普通查询、索引、打包和内存 watcher 不自动写源。
 - `hooks disable --id <包>` 保留登记，重新 `install` 启用。`hooks uninstall --id <包>` 移除登记，保留清单、源码、生成结果和历史。规则来源、授权范围或可执行依赖更新后用同一个 `install` 重新登记。数据文件内容变化只需重新预演。首次安装默认启用 plan，重装省略 `--auto` 会保留包的原有模式，`updates` 给出新旧模式。可在一个 install 内重复传入 `--manifest`，所有包均通过校验后才更新登记。先运行 `hooks list` 检查来源目录、摘要是否匹配和依赖缺失情况，脚本和解释器有变化时先复核再信任。
-- MCP 可用 `hooks_list`、`hooks_explain`、`hooks_check`。可申请变更的项目另有 `hooks_sync`，支持 `previewOnly` 和 `apply`。启用写权限仍需项目原有的首次授权流程。Rust 原生端遇到启用的规则或带规则证据的计划会报 `RWMOD_HOOK_UNSUPPORTED`，请使用 Node CLI/MCP。
+- MCP 可用 `hooks_list`、`hooks_explain`、`hooks_graph`、`hooks_check`。可申请变更的项目另有 `hooks_sync`，支持 `previewOnly` 和 `apply`。启用写权限仍需项目原有的首次授权流程。Rust 原生端遇到启用的规则或带规则证据的计划会报 `RWMOD_HOOK_UNSUPPORTED`，请使用 Node CLI/MCP。
 
 ## 输入、条件和输出
 
 ### 编写和排查
 
+- `hooks graph --project . --json` 或 MCP `hooks_graph` 只读查看已启用规则间的依赖边，不运行外部程序。每对规则给出一条成因，`consumer`、`section`、`key`、`inheritance` 指向消费位置。显式依赖记为 declared，动态节名和无法限定的写入区间会保守建边。候选配置生成后会再次检查依赖环。
 - `hooks explain --id <规则或包> --target <写槽或路径> --limit 10` 显示当前输入、来源、受管片段和上次缓存后的变化。集合按读槽限制 1 至 100 行，默认 10 行。数据文件仅显示摘要变化，预期生成值以同步预演为准。
 - `hooks explain --id <规则或包> --section-prefix action_item` 在对应文件逐键检查编号节的漏槽、多余槽、重复项和非数字后缀。结果仅供审阅，特殊用途编号可以有意不派生。写入范围始终由具体清单决定。
 - 读取 `report.rules` 的 `inputChanged`、`executed`、`skipReason`、`outputChanged` 区分缓存跳过、核对无变化和真实改动。规则计时含投影与计算，`rescanMs` 为派生后的重扫时间，初次加载项目另计。`inputBytes` 统计 sources 各读槽的 UTF-8 字节。文件摘要在 `report.summary.files`，变更值见计划操作。
@@ -62,6 +63,20 @@ rwmod hooks sync --apply --project . --json
 | `block` | `path,start,end` 指定两行唯一的完整注释。只读写中间正文 |
 | `collection` | 对配置路径、节和键使用受限 glob，如 `path:"units/**/*.ini",section:"core",key:"name"`。可用 `effective:true` 或 `targetKind:"unit"` 收集继承值或引用 |
 | `data` | `path` 为清单目录内单独登记的 JSON，相对路径用正斜杠。内容摘要也参与计划有效性判断 |
+
+有效集合默认只读取可加载的 INI。读取模板或 `dont_load:true` 的有效值时加 `"includeTemplates":true`。用 `"minMatches":1` 在外部程序运行前拒绝空集合。`hooks explain` 和预演的 `report.rules[].collections` 会显示路径命中数、可加载数、跳过的模板数、返回条数及空集合原因。
+
+工具规则可按编号展开固定写槽。先声明只匹配每节一个属性的 collection 读槽，再引用它的名字。
+
+```json
+{
+  "as":"label{n}", "path":"units/menu.ini", "ownership":"key",
+  "section":"action_item{n}", "key":"description", "missing":"create",
+  "capture":{"input":"items","prefix":"action_item","min":1,"max":64}
+}
+```
+
+例如 items 读到 action_item3 的 text 时会生成 label3。编号使用无前导零的十进制整数。路径和键名固定，槽名与节名各含 `{n}`。授权区间和展开数量均最多 4096。重复、越界或非法编号会中止。检查预演的 expandedTargets 后再应用。新匹配项只能创建缺失键，已有内容需复核并重新登记。
 
 字段通过 `as` 命名。普通选择器可用 `optional:true`，派生规则遇到缺失项跳过。`decode.type` 取 `number`、`text` 或 `list`。指定 `resource` 时必须能唯一提取。`when.changedAny` 允许普通计划在全部输入、规则和目标都未变时跳过派生。清单里未列入该数组的输入发生变化也会复核。业务条件用 `when.input` 和 `when.equals`，不匹配默认保留，`otherwise:report` 发提示，`otherwise:clear` 只允许清理受管块。
 

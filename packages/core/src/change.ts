@@ -251,7 +251,6 @@ export async function prepareChangePlan(
 ): Promise<ChangePlan> {
   if (input.metadata?.["hooks"] !== undefined) blocked("metadata.hooks 仅由计划准备器生成");
   const initial = await stageInput(index, input, options);
-  const ctx = await loadHooks(index, "plan");
   const changedPaths = [...initial.context.staged.keys()].sort((a, b) => a.localeCompare(b, "en"));
   const { context } = initial;
   const candidate = await scanProject(index.configPath, {
@@ -261,6 +260,7 @@ export async function prepareChangePlan(
   }).catch((error: unknown) => {
     throw preflightFailure("candidate", error, changedPaths);
   });
+  const ctx = await loadHooks(index, "plan", candidate);
   if (!ctx?.rules.length) return finalizePlan(index, initial, candidate);
   if (input.operations.some(op => op.kind === "enableWritePermission") && !changedPaths.some(path => path !== PROJECT_CONFIG_PATH)) {
     blocked("启用写权限需要用户的实际编辑，不能只靠钩子补齐");

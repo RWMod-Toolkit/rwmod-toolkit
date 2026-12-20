@@ -11,6 +11,7 @@ import { runWithVisualActivity } from "./visual-client.js";
 import type { ProjectIndex } from "./types.js";
 
 export { automaticHooks, hookStatus, manageHooks } from "./hook-registry.js";
+export { hookGraph } from "./hook-engine.js";
 export { HookError } from "./hook-selectors.js";
 
 export async function syncHooks(

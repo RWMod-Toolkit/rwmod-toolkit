@@ -46,13 +46,17 @@ export const HookReadSchema = z.discriminatedUnion("mode", [
       key: name.optional(),
       targetKind: name.optional(),
       effective: z.boolean().default(false),
+      includeTemplates: z.boolean().optional(),
+      minMatches: z.number().int().nonnegative().safe().optional(),
     })
     .strict(),
   z.object({ as: id, mode: z.literal("data"), path }).strict(),
 ]);
 const slot = { as: id.default("value"), missing: z.enum(["error", "skip", "create"]).default("error") };
 export const HookTargetSchema = z.union([
-  z.object({ ...slot, ownership: z.literal("key").default("key"), ...prop }).strict(),
+  z.object({ ...slot, ownership: z.literal("key").default("key"), ...prop,
+    capture: z.object({ input: id, prefix: name, min: z.number().int().nonnegative().safe(), max: positive }).strict().optional(),
+  }).strict(),
   z.object({ ...slot, ownership: z.literal("line"), ...line }).strict(),
   z.object({ ...slot, ownership: z.literal("block"), ...block }).strict(),
   z.object({ ...slot, ownership: z.literal("file"), path: path.refine((p) => p.toLowerCase().endsWith(".template")) }).strict(),
@@ -138,6 +142,14 @@ export const HookRuleSchema = z
       issue("派生必须有目标，检查不能写入");
     if (r.compute.op !== "tool" && (r.compute.op === "assert" ? outputs.size !== 0 : outputs.size !== 1))
       issue("计算与输出数量不符");
+    for (const t of r.writes) {
+      if (t.ownership !== "key" || !t.capture) continue;
+      const { input, min, max } = t.capture;
+      const source = r.reads.find(s => s.as === input);
+      if (r.compute.op !== "tool" || source?.mode !== "collection" || source.targetKind ||
+          !t.section.includes("{n}") || !t.as.includes("{n}") || min > max || max - min >= 4096)
+        issue("捕获写槽需要工具规则、属性集合、含 {n} 的节和槽名，以及最多 4096 个连续编号");
+    }
     const c = r.compute;
     if (
       c.op === "bucket" &&

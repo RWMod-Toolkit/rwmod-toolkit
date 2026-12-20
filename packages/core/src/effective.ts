@@ -47,6 +47,22 @@ function fileParents(index: EffectiveIndex, file: IndexedConfigFile): readonly s
   return effectiveLookups(index).parents.get(pathKey(file.path)) ?? [];
 }
 
+export function inheritancePath(index: EffectiveIndex, consumer: string, source: string): string[] {
+  const { parents, directoryTemplates } = effectiveLookups(index);
+  const seen = new Set<string>();
+  const queue = [[consumer]];
+  for (const chain of queue) {
+    const last = pathKey(chain.at(-1)!);
+    if (last === pathKey(source)) return chain;
+    if (seen.has(last)) continue;
+    seen.add(last);
+    for (const parent of parents.get(last) ?? []) queue.push([...chain, parent]);
+    const template = chain.length === 1 ? directoryTemplates.get(last) : undefined;
+    if (template) queue.push([...chain, template]);
+  }
+  return [consumer];
+}
+
 function findFile(index: EffectiveIndex, path: string): IndexedConfigFile | undefined {
   return effectiveLookups(index).files.get(pathKey(path));
 }

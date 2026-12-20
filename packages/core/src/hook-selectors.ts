@@ -1,7 +1,7 @@
 import { matchesGlob } from "node:path";
 import { findProperties, type RwmodDocument, type PropertyNode, type ByteSpan } from "@rwmod/parser";
 import { sha256, type HookRead, type HookTarget } from "@rwmod/schema";
-import { resolveEffective } from "./effective.js";
+import { isLoadableEntry, resolveEffective } from "./effective.js";
 import { pathKey } from "./paths.js";
 import { splitTopLevelAssignments } from "./value-list.js";
 import type { ProjectIndex } from "./types.js";
@@ -165,12 +165,15 @@ function decode(value: string, s: Extract<HookRead, { decode?: unknown }>) {
   return Number(v);
 }
 
-export function selectInput(index: ProjectIndex, s: HookRead, data: Map<string, unknown>) {
+export type CollectionStats = { paths: number; loadable: number; skippedTemplates: number; matches: number; reason?: string };
+export function selectInput(index: ProjectIndex, s: HookRead, data: Map<string, unknown>, stats?: Record<string, CollectionStats>) {
   if (s.mode === "data") return { value: data.get(s.path) };
   if (s.mode === "collection") {
     const value = [];
     const matches = collectionMatcher(s);
-    for (const file of collectionFiles(index, s.path)) {
+    const files = collectionFiles(index, s.path);
+    const loadable = files.filter(isLoadableEntry).length;
+    for (const file of files) {
       if (s.targetKind) {
         for (const r of fileReferences(index, file.path))
           if (r.targetKind === s.targetKind && matches(r.section, r.propertyKey)) {
@@ -178,7 +181,7 @@ export function selectInput(index: ProjectIndex, s: HookRead, data: Map<string, 
           }
       } else if (s.effective) {
         const effective = resolveEffective(index, file.path);
-        if (effective.loadable)
+        if (effective.loadable || s.includeTemplates)
           for (const p of effective.properties) if (matches(p.section, p.key)) value.push({ path: file.path, ...p });
       } else
         for (const n of file.document.nodes)
@@ -186,6 +189,11 @@ export function selectInput(index: ProjectIndex, s: HookRead, data: Map<string, 
             value.push({ path: file.path, section: n.section, key: n.key, value: n.value, line: n.line });
           }
     }
+    const skippedTemplates = s.effective && !s.includeTemplates && !s.targetKind ? files.length - loadable : 0;
+    const summary = { paths: files.length, loadable, skippedTemplates, matches: value.length,
+      ...(value.length ? {} : { reason: !files.length ? "noPaths" : skippedTemplates === files.length ? "templatesExcluded" : "noMatchingKeys" }) };
+    if (stats) stats[s.as] = summary;
+    if (value.length < (s.minMatches ?? 0)) blocked("集合输入未达到最小命中数：" + s.as, { selector: s, ...summary });
     return { value };
   }
   const doc = configFile(index, s.path)?.document;

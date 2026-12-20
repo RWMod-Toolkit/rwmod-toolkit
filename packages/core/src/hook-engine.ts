@@ -2,14 +2,15 @@ import { matchesGlob } from "node:path";
 import { applyTextEdits, setPropertyEdit, type TextEdit } from "@rwmod/parser";
 import { sha256 } from "@rwmod/schema";
 import type { ChangeOperation, ChangePlan, HookTarget, HookRead, HookToolResult, JsonValue } from "@rwmod/schema";
-import { resolveEffective } from "./effective.js";
+import { inheritancePath, resolveEffective } from "./effective.js";
 import { scanProject } from "./scan.js";
 import { pathKey, normalizeMutableProjectPath } from "./paths.js";
 import { calculate } from "./hook-compute.js";
-import { collectionMatcher, collectionFiles, fileReferences, blocked, configFile, HookError, lower, readTarget, selectInput, text, type TargetValue } from "./hook-selectors.js";
+import { collectionMatcher, collectionFiles, fileReferences, blocked, configFile, HookError, lower, readTarget, selectInput, text, type CollectionStats, type TargetValue } from "./hook-selectors.js";
 import {
   attest,
   digest,
+  expandHookTargets,
   json,
   loadHooks,
   saveRegistry,
@@ -23,76 +24,132 @@ import type { ProjectIndex } from "./types.js";
 
 type Input = Extract<HookRead, { mode: "effective" | "collection" }>;
 
-function effectiveDependencies(index: ProjectIndex, s: Input) {
-  const paths = new Set<string>(), keys = new Set<string>(), symbols = new Set<string>();
-  const copiedSections = new Map<string, Set<string>>();
+type Evidence = {
+  consumer: string;
+  section?: string | undefined;
+  key?: string | undefined;
+  inheritance: string[];
+  reason: string;
+};
+type Dependency = (target: HookTarget) => Evidence | undefined;
+
+function effectiveDependencies(index: ProjectIndex, s: Input): Dependency {
   const matches = s.mode === "collection" ? collectionMatcher(s)
     : (section: string, key: string) => lower(section) === lower(s.section) && lower(key) === lower(s.key);
-  const files = s.mode === "collection" ? collectionFiles(index, s.path) : [configFile(index, s.path)];
-  let dynamic = false;
-  for (const file of files) {
+  const scope = s.mode === "collection" ? collectionFiles(index, s.path) : [configFile(index, s.path)];
+  const byPath = new Map<string, Dependency[]>();
+  let unknown: Evidence | undefined;
+  for (const file of scope) {
     if (!file) continue;
-    const result = resolveEffective(index, file.path);
-    for (const path of result.inheritanceOrder) {
-      const key = pathKey(path);
-      if (paths.has(key)) continue;
-      paths.add(key);
-      // 新文件也可能补齐原本缺失的父模板。
-      for (const ref of fileReferences(index, path))
-        if (ref.kind === "fileInherits" && !ref.external && !ref.resolvedSymbolIds.length) {
-          if (ref.indirect || ref.target.includes("${")) dynamic = true;
-          else paths.add(pathKey(ref.target));
-        }
-    }
+    const consumer = file.path;
+    const result = resolveEffective(index, consumer);
+    const effective = s.mode !== "collection" || result.loadable || s.includeTemplates || s.targetKind;
+    const reads = new Map<string, {section: string; key: string; reason: string}>();
+    const sources = new Map<string, {section: string; key: string; reason: string}>();
+    const sections = new Set<string>();
+    const referencePaths = new Set<string>();
+    const keyId = (section: string, key: string) => lower(section + "\0" + key);
     if (s.mode === "collection" && s.targetKind) {
-      for (const ref of fileReferences(index, file.path)) {
+      const ids = new Set<string>();
+      for (const ref of fileReferences(index, consumer)) {
         if (ref.targetKind !== s.targetKind || !matches(ref.section ?? "", ref.propertyKey ?? "")) continue;
-        paths.add(pathKey(ref.path));
-        for (const id of ref.resolvedSymbolIds) symbols.add(id);
-        if (!ref.resolvedSymbolIds.length && !ref.external) dynamic = true;
+        referencePaths.add(pathKey(ref.path));
+        for (const id of ref.resolvedSymbolIds) ids.add(id);
+        if (!ref.resolvedSymbolIds.length && !ref.external)
+          unknown ??= { consumer, section: ref.section, key: ref.propertyKey, inheritance: [consumer], reason: "unresolvedReference" };
       }
+      for (const symbol of index.symbols) if (ids.has(symbol.symbolId)) referencePaths.add(pathKey(symbol.path));
     }
-    for (const p of result.properties) {
-      if (p.key === "@copyFromSection") {
-        for (const parent of p.value.split(",")) {
-          const key = lower(parent.trim());
-          const consumers = copiedSections.get(key) ?? new Set<string>();
-          consumers.add(p.section);
-          copiedSections.set(key, consumers);
-        }
-      }
+    if (effective) for (const p of result.properties) {
       if (!matches(p.section, p.key)) continue;
-      keys.add(lower(p.sourceSection + "\0" + p.sourceKey));
+      const position = { section: p.section, key: p.key };
+      sections.add(lower(p.section));
+      reads.set(keyId(p.sourceSection, p.sourceKey), { ...position, reason: "effectiveKey" });
+      sources.set(pathKey(p.sourcePath), { ...position, reason: "effectiveSource" });
       for (const expr of p.rawValue.matchAll(/\$\{([^}]*)\}/gu)) {
         for (const [name] of expr[1]!.matchAll(/[\p{L}_][\p{L}\p{N}_]*(?:\.[\p{L}_][\p{L}\p{N}_]*)?/gu)) {
           const [section, key] = name.split(".");
-          keys.add(lower(key ? (section === "section" ? p.section : section) + "\0" + key : name));
+          reads.set(key ? keyId(section === "section" ? p.section : section!, key) : lower(name),
+            { ...position, reason: "macro" });
         }
       }
     }
-  }
-  const references = new Set<string>();
-  if (symbols.size) for (const symbol of index.symbols) if (symbols.has(symbol.symbolId)) references.add(pathKey(symbol.path));
-  function matchesKey(section: string, key: string, seen = new Set<string>()): boolean {
-    if (matches(section, key) || keys.has(lower(section + "\0" + key))) return true;
-    const source = lower(section);
-    if (seen.has(source)) return false;
-    seen.add(source);
-    for (const consumer of copiedSections.get(source) ?? []) if (matchesKey(consumer, key, seen)) return true;
-    return false;
-  }
-  return (t: HookTarget) => {
-    if (dynamic) return true;
-    const path = pathKey(t.path);
-    if (references.has(path)) return true;
-    if (!paths.has(path)) {
-      if (path === "all-units.template") return files.length > 0;
-      if (path.endsWith("/all-units.template")) return files.some(f => f && pathKey(f.path).startsWith(path.slice(0, path.lastIndexOf("/") + 1)));
-      return s.mode === "effective" && path === pathKey(s.path);
+    // 仅沿被读节的拷贝链传播。隐藏行动中引用的独立模板不影响其它节。
+    if (effective) {
+      const sectionMatches = s.mode === "collection" ? collectionMatcher({ ...s, key: undefined })
+        : (name: string) => lower(name) === lower(s.section);
+      const lookup = new Map(result.properties.filter(p => p.key === "@copyFromSection").map(p => [lower(p.section), p]));
+      for (const p of lookup.values()) if (sectionMatches(p.section)) sections.add(lower(p.section));
+      for (const name of sections) {
+        const directive = lookup.get(name);
+        if (!directive) continue;
+        for (const parent of directive.value.split(",")) sections.add(lower(parent.trim()));
+      }
     }
-    if (t.ownership !== "key" || /^(?:@copyFromSection|copyFrom|@copyFrom_skipThisSection|dont_load)$/iu.test(t.key)) return true;
-    const variable = /^@(?:global|define)\s+(.+)$/iu.exec(t.key)?.[1];
-    return matchesKey(t.section, t.key) || (!!variable && keys.has(lower(variable)));
+    const paths = new Set(result.inheritanceOrder.map(pathKey));
+    for (const path of result.inheritanceOrder) {
+      for (const ref of fileReferences(index, path)) {
+        if (ref.kind !== "fileInherits" || ref.external || ref.resolvedSymbolIds.length) continue;
+        if (ref.indirect || ref.target.includes("${"))
+          unknown ??= { consumer, section: ref.section, key: ref.propertyKey, inheritance: [consumer, path], reason: "dynamicParent" };
+        else paths.add(pathKey(ref.target));
+      }
+    }
+    for (const path of referencePaths) paths.add(path);
+    const onTarget: Dependency = t => {
+      const key = pathKey(t.path);
+      const direct = pathKey(consumer) === key;
+      const at = (reason: string, section = s.section, property = s.key): Evidence => ({
+        consumer, section, key: property, reason, inheritance: inheritancePath(index, consumer, t.path),
+      });
+      if (referencePaths.has(key)) return at("reference");
+      if (t.ownership === "key" && direct && lower(t.key) === "dont_load") return at("entryFlag", t.section, t.key);
+      if (!effective) return;
+      if (t.ownership === "block" || t.ownership === "line") return at("unboundedRegion");
+      function property(section: string, name: string) {
+        const macro = /^@(?:global|define)\s+(.+)$/iu.exec(name)?.[1];
+        const cause = reads.get(keyId(section, name)) ?? (macro ? reads.get(lower(macro)) : undefined);
+        if (cause) return at(cause.reason, cause.section, cause.key);
+        if (matches(section, name)) return at("matchedKey", section, name);
+        if (section.includes("${") || name.includes("${")) return at("dynamicSelector", section, name);
+        if (/^copyFrom$/iu.test(name) && lower(section) === "core") return at("parentDirective", section, name);
+        if ((sections.has(lower(section)) || (s.mode === "collection" && (!s.section || matchesGlob(section, s.section))) ||
+            (s.mode === "effective" && lower(section) === lower(s.section))) && /^@copyFrom(?:Section|_skipThisSection)$/iu.test(name))
+          return at("sectionDirective", section, name);
+        return undefined;
+      }
+      if (t.ownership === "key") return property(t.section, t.key);
+      const source = sources.get(key);
+      if (source) return at(source.reason, source.section, source.key);
+      // 整文件按当前实际提供的属性建边。新增或替换后的内容由候选图再次核对。
+      for (const node of configFile(index, t.path)?.document.nodes ?? []) {
+        if (node.kind === "section" && node.name.includes("${")) return at("dynamicSection", node.name);
+        if (node.kind !== "property" || !node.section) continue;
+        const cause = property(node.section, node.key);
+        if (cause) return cause;
+      }
+      return undefined;
+    };
+    for (const path of paths) {
+      const readers = byPath.get(path) ?? [];
+      readers.push(onTarget);
+      byPath.set(path, readers);
+    }
+  }
+  return t => {
+    for (const reader of byPath.get(pathKey(t.path)) ?? []) {
+      const evidence = reader(t);
+      if (evidence) return evidence;
+    }
+    if (unknown) return unknown;
+    const path = pathKey(t.path);
+    if (path === "all-units.template" || path.endsWith("/all-units.template")) {
+      const file = scope.find(f => f && pathKey(f.path).startsWith(path.slice(0, path.lastIndexOf("/") + 1)));
+      if (file && !byPath.has(path)) return { consumer: file.path, section: s.section, key: s.key, inheritance: [file.path, t.path], reason: "directoryTemplate" };
+    }
+    if (s.mode === "effective" && !scope[0] && path === pathKey(s.path))
+      return { consumer: s.path, section: s.section, key: s.key, inheritance: [s.path], reason: "missingConsumer" };
+    return undefined;
   };
 }
 
@@ -118,10 +175,10 @@ function depends(index: ProjectIndex, s: HookRead, t: HookTarget) {
   return !r || !w || (r.startByte < w.endByte && w.startByte < r.endByte);
 }
 
-function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, inactive: InstalledRule[]) {
+function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, inactive: InstalledRule[], inspect = false) {
   const graph = new Map<string, Set<string>>();
-  const edges = new Map<string, { read: string; write: string; path: string }>();
-  const readers = new Map<HookRead, (t: HookTarget) => boolean>();
+  const edges = new Map<string, Evidence & { read: string; write: string; path: string }>();
+  const readers = new Map<HookRead, Dependency>();
   const writers = [...rules, ...inactive].filter(item => item.rule.kind === "derive");
   const skipped = new Map<string, string>();
   for (const { rule } of rules) {
@@ -133,16 +190,25 @@ function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, in
     for (const { rule: other } of writers) {
       for (const s of rule.reads) {
         if (!readers.has(s)) readers.set(s, s.mode === "effective" || (s.mode === "collection" && (s.effective || s.targetKind))
-          ? effectiveDependencies(index, s) : t => depends(index, s, t));
-        const target = other.writes.find(readers.get(s)!);
-        if (!target) continue;
-        deps.add(other.id);
-        edges.set(rule.id + "\0" + other.id, { read: s.as, write: target.as, path: target.path });
-        break;
+          ? effectiveDependencies(index, s) : t => depends(index, s, t) ? {
+              consumer: t.path, inheritance: [t.path], reason: "direct",
+              ...("section" in s ? { section: s.section, key: s.key } : {}),
+            } : undefined);
+        for (const target of other.writes) {
+          const evidence = readers.get(s)!(target);
+          if (!evidence) continue;
+          deps.add(other.id);
+          edges.set(rule.id + "\0" + other.id, { read: s.as, write: target.as, path: target.path, ...evidence });
+          break;
+        }
+        if (edges.has(rule.id + "\0" + other.id)) break;
       }
     }
     graph.set(rule.id, deps);
   }
+  const dependencies = inspect ? [...graph].flatMap(([reader, deps]) => [...deps].map(writer =>
+    ({ reader, writer, reason: "declared", ...edges.get(reader + "\0" + writer) }))) : [];
+  if (inspect) return { layers: [], skipped, dependencies };
   if (check) {
     for (let previous = -1; previous !== skipped.size;) {
       previous = skipped.size;
@@ -163,7 +229,7 @@ function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, in
     if (stack.includes(id)) {
       const cycle = [...stack.slice(stack.indexOf(id)), id];
       blocked("钩子依赖环：" + cycle.join(" → "), { edges: cycle.slice(1).map((dep, i) => ({
-        reader: cycle[i], writer: dep, ...edges.get(cycle[i] + "\0" + dep),
+        reader: cycle[i], writer: dep, reason: "declared", ...edges.get(cycle[i] + "\0" + dep),
       })) });
     }
     const deps = graph.get(id);
@@ -179,7 +245,13 @@ function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, in
     if (skipped.has(r.rule.id)) continue;
     (layers[visit(r.rule.id)] ??= []).push(r);
   }
-  return { layers, skipped };
+  return { layers, skipped, dependencies };
+}
+
+export async function hookGraph(index: ProjectIndex) {
+  const rules = (await loadHooks(index, "check"))?.rules ?? [];
+  const { dependencies } = ordered(index, rules, false, [], true);
+  return { rules: rules.map(r => r.rule.id), edges: dependencies };
 }
 
 type Proposal = { target: HookTarget; prior: TargetValue; value: string; rules: string[] };
@@ -205,6 +277,8 @@ type Observation = {
   skipReason?: string;
   inputBytes: number;
   inputRows: number;
+  collections: Record<string, CollectionStats>;
+  expandedTargets?: HookTarget[];
 };
 type Diagnostic = HookToolResult["diagnostics"][number] & { ruleId: string; source: "project" };
 export type HookReport = {
@@ -259,9 +333,10 @@ function projection(index: ProjectIndex, item: InstalledRule) {
   const inputs: Record<string, unknown> = {},
     sources: Record<string, unknown> = {},
     hashes: Record<string, string> = {};
+  const collections: Record<string, CollectionStats> = {};
   let missing = false, bytes = 0, rows = 0;
   for (const s of item.rule.reads) {
-    const result = selectInput(index, s, item.data);
+    const result = selectInput(index, s, item.data, collections);
     inputs[s.as] = result.value;
     sources[s.as] = { selector: s, ...result };
     // 工具可观察对象键序。位置变化也应使计划缓存失效，但不能因派生改变行号而误报业务输入漂移。
@@ -271,7 +346,7 @@ function projection(index: ProjectIndex, item: InstalledRule) {
     rows += Array.isArray(result.value) ? result.value.length : 1;
     missing ||= "missing" in result && result.missing === true;
   }
-  return { inputs, sources, hashes, missing, bytes, rows };
+  return { inputs, sources, hashes, missing, bytes, rows, collections };
 }
 export async function deriveHooks(
   base: ProjectIndex,
@@ -326,7 +401,9 @@ export async function deriveHooks(
       initial.set(rule.id, current);
       signal?.throwIfAborted();
       try {
-        const { inputs, sources, hashes, missing, bytes, rows } = projection(current, item);
+        if (item.captureRule && current !== user && digest(expandHookTargets(current, item.captureRule).writes) !== digest(rule.writes))
+          blocked("上游派生改变了捕获范围，请拆分同步或调整依赖", { ruleId: rule.id });
+        const { inputs, sources, hashes, missing, bytes, rows, collections } = projection(current, item);
         const targets: Record<string, TargetValue> = {};
         const targetHashes: Record<string, string> = {};
         for (const t of rule.writes) {
@@ -341,6 +418,8 @@ export async function deriveHooks(
         const state: Record<string, string> = { ...hashes, $rule: digest([2, binding.digest]), $target: digest(targets) };
         const changed = Object.keys(state).filter((k) => previous?.[k] !== state[k]);
         const obs: Observation = {
+          collections,
+          ...(item.captureRule ? { expandedTargets: rule.writes } : {}),
           inputBytes: bytes,
           inputRows: rows,
           projectionMs: Math.round(performance.now() - started),
@@ -416,10 +495,14 @@ export async function deriveHooks(
             continue;
           }
           if (prior.value === null && t.missing !== "create") blocked("受管目标不存在", { target: t });
+          // 新匹配的编号只能创建空缺键。已有值须在安装时复核，不能凭同值接管。
+          const newCapture = item.captureRule && !Object.hasOwn(binding.owned, key);
+          if (newCapture && prior.value !== null)
+            blocked("新捕获目标已有内容，请复核并重新安装", { ruleId: rule.id, target: t });
           // 先检查每个登记方的基线，防止后安装的同值规则掩盖手改。
           if (value !== prior.value) {
             const old = readTarget(base, t);
-            if (old.value !== prior.value || binding.owned[key] !== digest(old.value)) {
+            if (old.value !== prior.value || (!newCapture && binding.owned[key] !== digest(old.value))) {
               blocked("受管目标与用户编辑或最近登记的内容冲突", {
                 target: t,
                 expectedHash: binding.owned[key],
@@ -502,12 +585,15 @@ export async function deriveHooks(
     report.scans++;
   }
   report.elapsedMs = Math.round(performance.now() - start);
+  if (report.scans) ordered(current, ctx.rules, event === "check", ctx.inactive ?? []);
   if (report.diagnostics.some((d) => d.severity === "error")) blocked("项目规则检查未通过", { report });
   for (const { target, value } of claims.values())
     if (readTarget(current, target).value !== value) blocked("派生后目标内容不一致", { target });
   for (const obs of report.rules) {
     const item = ctx.rules.find((r) => r.rule.id === obs.id)!;
     if (!report.scans) continue;
+    if (item.captureRule && digest(expandHookTargets(current, item.captureRule).writes) !== digest(item.rule.writes))
+      blocked("派生后捕获范围发生变化", { ruleId: obs.id });
     const final = projection(current, item);
     if (digest(final.hashes) !== digest(obs.inputs)) {
       const stable = (sources: Record<string, unknown>) => item.rule.reads.map(s =>

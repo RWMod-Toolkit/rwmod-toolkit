@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { HookEventSchema } from "@rwmod/schema";
 import {
   HookError,
+  hookGraph,
   hookStatus,
   loadProjectConfig,
   manageHooks,
@@ -41,11 +42,15 @@ export async function runHooksCommand(
     assertNoUnknownOptions(args, action === "list" ? ["project"] : ["project", "id", "target", "section-prefix", "limit"]);
     if (action === "list") return hookStatus(await loadProjectConfig(project));
     const target = option(args, "target"), sectionPrefix = option(args, "section-prefix");
-    const index = target || sectionPrefix ? await scanProject(project) : await loadProjectConfig(project);
+    const index = await scanProject(project);
     return hookStatus(index, requiredOption(args, "id"), {
       ...(target ? { target } : {}), ...(sectionPrefix ? { sectionPrefix } : {}),
       limit: integerOption(args, "limit", 10, { min: 1, max: 100 }),
     });
+  }
+  if (action === "graph") {
+    assertNoUnknownOptions(args, ["project"]);
+    return hookGraph(await scanProject(project));
   }
   if (action === "check") {
     assertNoUnknownOptions(args, ["project"]);
