@@ -111,6 +111,8 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 `summary`、`effective` 和 `references` 共用一份项目快照。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
 
+使用当前源码版的 CodeGraph-RWMod 时，模组索引存放在 `.codegraph-rwmod/`，与通用 `.codegraph/` 分开。旧项目首次切换时运行 `rwmod project graph-status --project <项目> --json`，按返回的 `rebuildCommand` 创建专用索引。遇到 `writer_locked` 请等待写入进程完成，保留原索引和锁文件。
+
 批量命令也可用 `--requests -` 直接接收标准输入中的 UTF-8 JSON 数组，最多 1 MiB。只查有效值的 CLI 批次会跳过全局诊断并保留项目哈希。
 
 ## 用模拟器验证行为
@@ -143,6 +145,8 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 `sim status` 和 MCP 的 `sim_status` 显示组件选择依据。已有会话使用自己的引擎构建。完整同步会先核对全部目标，随后可能提交已授权的钩子事务。GUI 更新单位可用 `reload-units` 或 `quick-reload`，完整切换请重启。若收到 `simulator_refresh_unconfirmed`，请重启该会话。
 
 测试行动是否按设计被锁定，可给对应的 mutation 步骤加 `"expectRejection":"action_locked"`，再断言资源和队列没有变化。历史记录用 `sim run-list --compare-current` 核对版本。详见[场景与证据说明](skills/rwmod-simulator/references/cli.md#运行和判读场景)。
+
+搭配当前源码编译的模拟器，GUI 可用 `sim control fastForward 5` 和 `sim control restoreSpeed` 切换并恢复倍速。用 `sim opening` 比较两次开局，批次查看 `evidenceSummary`。调试子动作可用 `sim trigger-action <单位ID> <行动名> --mode conditional` 核对顶层条件，该操作仍绕过付费与入队。正式玩法验证应通过玩家操作入口。
 
 ### 后台操作模拟器
 
@@ -212,6 +216,8 @@ node .\rwmod.mjs --help
 ## 条件同步钩子
 
 例如多个单位的展示文字随价格分档变化，可以在 `.rwmod/hooks/` 编写规则，使用 `rwmod hooks install` 登记本机授权。启用 `plan` 后，普通编辑和视觉草稿都会根据用户修改后的有效值计算联动差异，合并到同一份 ChangePlan。用 `hooks sync --preview-only` 只看差异，`hooks check` 只检查声明式规则。
+
+用 `hooks graph` 或 MCP `hooks_graph` 查看规则依赖、实际消费位置和继承路径。候选配置在应用前重新检查依赖环。集合可通过 `includeTemplates` 读取不可加载模板的有效值，通过 `minMatches` 拒绝空输入。工具规则支持在指定编号范围内展开写槽，预演中会列出具体目标。
 
 请为 CLI 和 MCP 指定同一个模组外登记目录 `RWMOD_HOOKS_HOME`。外部脚本需要显式信任，运行时拥有当前用户权限。启用规则的项目使用 Node.js 入口，Rust 原生端会拒绝跳过钩子的计划。详见[安装、授权和规则示例](skills/rwmod-author/references/hooks.md)。
 

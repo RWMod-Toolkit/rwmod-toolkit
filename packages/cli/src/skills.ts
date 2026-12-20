@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, opendir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, opendir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { sha256 } from "@rwmod/schema";
 import { zipSync, type Zippable } from "fflate";
@@ -318,6 +318,8 @@ async function installSkills(arguments_: ParsedArguments): Promise<unknown> {
       const files = await collectFiles(check.path);
       const changed: string[] = [];
       const existing = await lstat(destination).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
+      // 本机开发时可让技能目录直接指向正在编辑的源目录。绝不经由其它链接写入。
+      if (existing?.isSymbolicLink() && await realpath(destination) === await realpath(check.path)) continue;
       if (existing && !existing.isDirectory()) throw new Error("技能目标不能是文件或链接：" + destination);
       for (const file of files) {
         const outputPath = join(destination, file.relativePath);

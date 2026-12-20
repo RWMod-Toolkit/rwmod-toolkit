@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   describeAssetVisual,
-  automaticHooks, hookStatus, prepareHookSync, syncHooks,
+  automaticHooks, hookGraph, hookStatus, prepareHookSync, syncHooks,
   ChangeApplyError,
   compileConfigCandidates,
   controlVisualServer,
@@ -206,7 +206,10 @@ const CodeGraphCapabilityOutputSchema = z.object({
 const CodeGraphStatusOutputSchema = z.object({
   available: z.boolean(),
   preferredForRead: z.boolean(),
-  reason: z.enum(["not_found", "not_initialized", "reindex_required", "pending_changes", "missing_rwmod_nodes", "index_incomplete", "ready"]),
+  reason: z.enum(["not_found", "not_initialized", "reindex_required", "pending_changes", "missing_rwmod_nodes", "index_incomplete", "index_incompatible", "writer_locked", "empty_index", "ready"]),
+  indexPath: z.string().optional(),
+  writer: z.object({ pid: z.number().int().positive(), role: z.enum(["index", "sync", "direct", "daemon", "fallback"]) }).optional(),
+  guidance: z.string().optional(),
   projectRoot: z.string(),
   modRoot: z.string(),
   capability: CodeGraphCapabilityOutputSchema.optional(),
@@ -1550,6 +1553,16 @@ export async function createRwmodMcpServer(
       hookStatus(await context.getProjectIndex(projectId), id, {
         ...(target ? { target } : {}), ...(sectionPrefix ? { sectionPrefix } : {}), ...(limit ? { limit } : {}),
       })),
+  );
+  server.registerTool(
+    "hooks_graph",
+    {
+      title: "查看规则依赖图",
+      description: "只读列出规则依赖及实际消费位置，不执行工具。",
+      inputSchema: z.object({ projectId: ProjectIdSchema }).strict(),
+      annotations: ReadOnlyAnnotations,
+    },
+    async ({ projectId }) => execute(async () => hookGraph(await context.getProjectIndex(projectId))),
   );
   server.registerTool(
     "hooks_check",
