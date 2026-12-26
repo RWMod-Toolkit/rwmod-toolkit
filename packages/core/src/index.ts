@@ -23,6 +23,8 @@ export { lockSimulatorRun } from "./project-lock.js";
 export * from "./simulator-local.js";
 export { readSimulatorInputs, cleanSimulatorInputs } from "./simulator-inputs.js";
 export * from "./simulator-client.js";
+export * from "./simulator-batch.js";
+export * from "./simulator-audio.js";
 export * from "./simulator-operation.js";
 export * from "./simulator-live.js";
 export * from "./simulator-trace.js";

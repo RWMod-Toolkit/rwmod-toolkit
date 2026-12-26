@@ -151,3 +151,11 @@ condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","exp
 - `sim run-read <run-文件名.json> --view timeline --alias scout --from-tick 20 --to-tick 60` 查看跨单位事件。--action-id 匹配行动或节并保留有明确父事件的后代。--changes-only 单独看状态变化。仅同 Tick 的事件只能当线索。--view metrics 汇总可观测事件和字段，按干预类型分别统计；缺失的来源、截断和未求值条件不能按零处理。
 - `sim capture --session <id> --unit-id 42 --projectile shell --offsets 0,5,15,30` 在已暂停 GUI 中等待该来源的活动弹体。对于 --effect，--unit-id 按附着对象过滤，未附着特效请省略它。也可用 --effect、--condition <条件文件> 或 --action-section <节名>。最后一种向指定单位正常入队一次，偏移从入队时刻算起，失败时先检查队列，不能重复提交。输出实际 PNG、SVG 拼图与 manifest.json，保留每帧镜头、缩放和 Tick。负偏移不支持。若窗口与触发目标变化，保留已有帧并检查 complete。分辨率或镜头不同的画面不直接比较。
 - 同刻 inspect 由引擎一次读取，字段 unavailable 说明当前无法观测。历史 actionCooldowns.remainingTicks 字段按引擎毫秒处理。等待超时后使用原 sessionId 和 epoch 续等。拒绝码 action_already_queued、action_inactive、action_cooldown 分别对应重复、未激活、冷却；仅有实际价格检查失败时才按 insufficient_resources 判断余额。
+
+## 批次、证据链与声音
+
+- 只需要结论时用 `sim run <场景...> --brief --json`，返回断言、预期拒绝、观察、墙钟时间和 batchId。失败先看 firstFailure，再用 `sim batch-read <batchId> --offset 0 --limit 10` 取各 runId。批次索引留在项目中，明细的 recordPresent、evidencePresent 指示原记录和录制是否仍存在。
+- 如果反复开局花费大，可实测 `sim run <场景...> --jobs 2 --prewarm`。最多额外启动一个 JVM 预加载，建图前等待名额，每局独立退出。比较 timingMs 中的 engine 各阶段和批次墙钟。内存紧张时保持默认。
+- 追踪窗口内用 `sim run-read <runId> --view timeline --compact` 取事件，再用 `sim run-read <runId> --view chain --event-id <编号> --direction both --depth 8 --compact`。紧凑结果按字典还原，遇到缺失的父事件或截断先扩大证据窗口。相同 Tick 不代表因果。
+- batch-read、run-read、inspect 和 audio read 支持 `--select` 点分字段，例如 `--select counts.assertions,runs.0.runId`。MCP 对应 sim_batch_read、sim_chain、sim_audio。客户端能读 structuredContent 时才开启 structuredOnly。
+- 无头场景启用 logicTrace 后查 logic.sound。GUI 用 `sim audio start --session <id>` 开始，随后以相同会话执行 audio read、stop、export。WAV 按提交到后端的音效重建，没有音乐或设备处理。MCP 需要试听时才传 includeAudio。提交成功仅证明后端接收。

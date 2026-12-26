@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
+  readSimulatorBatch, simulatorProjection, simulatorAudio, readSimulatorEventChain,
   defaultSimulatorLocalConfigPath,
   getSimulatorLocalStatus,
   loadProjectConfig,
@@ -44,6 +45,7 @@ import {
   SIMULATOR_RECORD_ID_HELP,
   SimulatorTracePayloadSchema,
   SimulatorLogicReadSchema,
+  type SimulatorEventChainQuery, SimulatorEventChainQuerySchema,
   type SimulatorLogicRead,
   SimulatorUnsafePayloadSchema,
   SimulatorUnitRuntimePayloadSchema,
@@ -168,6 +170,7 @@ const RunScenarioInputSchema = z.object({
   sessionId: SessionIdSchema,
   path: ProjectRelativePathSchema.describe("tests/simulator 或 .rwmod/simulator/scenarios 内的场景").optional(),
   scenario: z.json().optional(),
+  structuredOnly: z.boolean().optional(),
   timeoutMs: TimeoutSchema,
 }).strict().refine((input) => Number(input.path !== undefined) + Number(input.scenario !== undefined) === 1, {
   message: "必须且只能提供 path 或 scenario 之一",
@@ -191,6 +194,9 @@ export interface SimulatorMcpArtifact {
 }
 
 export interface SimulatorMcpRuntime {
+  readChain?(query: SimulatorEventChainQuery): Promise<unknown>;
+  readBatch?(batchId: string, offset: number, limit: number): Promise<unknown>;
+  audio?(sessionId: string, payload: unknown, timeoutMs: number, signal: AbortSignal): ReturnType<typeof simulatorAudio>;
   readLogic?(query:SimulatorLogicRead, sessionId:string|undefined,timeoutMs:number):Promise<unknown>;
   gui?(options: StartSimulatorGuiOptions): Promise<unknown>;
   start(options: StartSimulatorOptions): Promise<unknown>;
@@ -230,10 +236,10 @@ function asJsonObject(value: unknown): JSONObject {
   return json as JSONObject;
 }
 
-function success(value: unknown): CallToolResult {
+function success(value: unknown, structuredOnly = false): CallToolResult {
   const output = asJsonObject({ result: value });
   return {
-    content: [{ type: "text", text: JSON.stringify(output) }],
+    content: structuredOnly ? [] : [{ type: "text", text: JSON.stringify(output) }],
     structuredContent: output,
   };
 }
@@ -253,12 +259,13 @@ function failure(error: unknown): CallToolResult {
 async function execute(
   operation: () => unknown | Promise<unknown>,
   signal: AbortSignal,
+  structuredOnly = false,
 ): Promise<CallToolResult> {
   try {
     signal.throwIfAborted();
     const result = await operation();
     signal.throwIfAborted();
-    return success(result);
+    return success(result, structuredOnly);
   } catch (error) {
     return failure(error);
   }
@@ -297,6 +304,15 @@ export function createLocalSimulatorMcpRuntime(
     identity: async (sessionId) => {
       const { engineBuildHash, projectHash } = await registration(sessionId);
       return { engineBuildHash, projectHash };
+    },
+    readChain: query => readSimulatorEventChain(project, query),
+    readBatch: async (batchId, offset, limit) => {
+      const { root, config } = await loadProjectConfig(project);
+      return readSimulatorBatch(root, config.projectId, batchId, offset, limit);
+    },
+    audio: async (sessionId, input, timeoutMs, signal) => {
+      const { root } = await loadProjectConfig(project);
+      return simulatorAudio(root, openSimulatorSession(await registration(sessionId)), input, timeoutMs, signal);
     },
     readLogic: async (query,id,timeoutMs)=>readSimulatorLogic(project,query,id?openSimulatorSession(await registration(id)):undefined,timeoutMs),
     execute: async <O extends SimulatorOperation>(sessionId: string, operation: O, input: SimulatorOperationInput<O>, options?: SimulatorExecuteOptions) => {
@@ -441,13 +457,58 @@ export function createSimulatorMcpServer(
     epoch: z.number().int().nonnegative().optional(),
     waitTimeoutMs: z.number().int().min(1).max(3600000).optional(),
   };
+  const projection = {
+    select: z.array(z.string().min(1).max(256)).max(64).optional(),
+    structuredOnly: z.boolean().optional().describe("仅当客户端可读取 structuredContent 时启用"),
+  };
+
+  server.registerTool("sim_batch_read", {
+    title: "回查批次", description: "读取本项目 sim run --brief 保存的批次索引，按页核对运行和证据是否仍在。",
+    inputSchema: z.object({ ...projection, batchId: z.string(), offset: z.number().int().nonnegative().default(0),
+      limit: z.number().int().min(1).max(500).default(20) }).strict(),
+    outputSchema: JsonOutputSchema, annotations: ReadOnlyAnnotations,
+  }, async ({ batchId, offset, limit, select, structuredOnly }, request) => execute(async () => {
+    if (!runtime.readBatch) throw new Error("当前运行环境未提供批次索引");
+    return simulatorProjection(await runtime.readBatch(batchId, offset, limit), select ?? []);
+  }, request.mcpReq.signal, structuredOnly));
+
+  server.registerTool("sim_chain", {
+    title: "查询事件关系", description: "沿记录中的显式父事件向上游、下游或双向查证，compact 返回紧凑表格。",
+    inputSchema: z.object({ ...projection, runId: z.string(), eventId: z.string(), epoch: z.number().optional(),
+      direction: z.enum(["upstream", "downstream", "both"]).optional(), depth: z.number().optional(),
+      offset: z.number().optional(), limit: z.number().optional(), compact: z.boolean().optional() }).strict(),
+    outputSchema: JsonOutputSchema, annotations: ReadOnlyAnnotations,
+  }, async ({ select, structuredOnly, ...query }, request) => execute(async () => {
+    if (!runtime.readChain) throw new Error("当前运行环境未提供事件链");
+    return simulatorProjection(await runtime.readChain(SimulatorEventChainQuerySchema.parse(query)), select ?? []);
+  }, request.mcpReq.signal, structuredOnly));
+
+  server.registerTool("sim_audio", {
+    title: "观测 GUI 游戏音效", description: "start 开始新观测，read 读取事件，export 保存事件重建 WAV。includeAudio 仅随 export 返回音频附件。",
+    inputSchema: z.object({ sessionId: SessionIdSchema, action: z.enum(["start", "stop", "status", "read", "export"]),
+      fromTick: z.number().optional(), toTick: z.number().optional(), limit: z.number().optional(),
+      includeAudio: z.boolean().optional(), structuredOnly: z.boolean().optional(), timeoutMs: TimeoutSchema }).strict(),
+    outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, async ({ sessionId, timeoutMs, includeAudio, structuredOnly, ...payload }, request) => {
+    let clip: string | undefined;
+    const reply = await execute(async () => {
+      if (!runtime.audio) throw new Error("当前运行环境未提供声音观测");
+      if (includeAudio && payload.action !== "export") throw new Error("仅导出时支持音频附件");
+      const { result, wavBase64 } = await runtime.audio(sessionId, payload, timeoutMs, request.mcpReq.signal);
+      clip = wavBase64;
+      return result;
+    }, request.mcpReq.signal, structuredOnly);
+    if (includeAudio && clip && !reply.isError) reply.content.push({ type: "audio", mimeType: "audio/wav", data: clip });
+    return reply;
+  });
+
   server.registerTool("sim_inspect", {
     title: "同刻读取单位", description: "暂停后按 ID、类型、标签或宿主槽位读取单位和运行时，可附资源和 Memory 名单。",
-    inputSchema: z.object({ sessionId: SessionIdSchema, ...selectorFields, resources: z.array(z.string()).default([]),
+    inputSchema: z.object({ sessionId: SessionIdSchema, ...selectorFields, ...projection, resources: z.array(z.string()).default([]),
       memory: z.array(z.string()).default([]), timeoutMs: TimeoutSchema }).strict(),
     outputSchema: JsonOutputSchema, annotations: ReadOnlyAnnotations,
-  }, async ({ sessionId, resources, memory, timeoutMs, ...selector }, request) =>
-    execute(() => inspectSimulator(live(sessionId), selector, resources, memory, timeoutMs), request.mcpReq.signal));
+  }, async ({ sessionId, resources, memory, timeoutMs, select, structuredOnly, ...selector }, request) =>
+    execute(async () => simulatorProjection(await inspectSimulator(live(sessionId), selector, resources, memory, timeoutMs), select ?? []), request.mcpReq.signal, structuredOnly));
 
   server.registerTool("sim_until", {
     title: "按条件推进", description: "对暂停会话逐 Tick 检查场景 condition，期限为绝对 deadlineTick。仅使用实时字段。",
@@ -1038,10 +1099,10 @@ export function createSimulatorMcpServer(
   server.registerTool("sim_trace", {
     title: "读取仿真追踪与原版逻辑链",
     description: "trace.kind=logic 时 action=start/status/stop 控制跟踪，read 查看实时条件、原因与来源，run 提供 runId 离线读取。可选 unitId/actionId/fromTick/toTick/limit，读取可加 rootCauseId/offset。也支持 events、pathNodes。",
-    inputSchema: z.object({ sessionId: SessionIdSchema.optional(), trace: z.json(), timeoutMs: TimeoutSchema }).strict(),
+    inputSchema: z.object({ sessionId: SessionIdSchema.optional(), trace: z.json(), structuredOnly: z.boolean().optional(), timeoutMs: TimeoutSchema }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: SessionAnnotations,
-  }, async ({ sessionId, trace, timeoutMs }, request) => execute(async () => {
+  }, async ({ sessionId, trace, timeoutMs, structuredOnly }, request) => execute(async () => {
     if(trace && typeof trace==="object" && !Array.isArray(trace) && trace["kind"]==="logic" && ["read","run"].includes(String(trace["action"]))){
       const query=SimulatorLogicReadSchema.parse(trace);
       if((query.action==="read")!==!!sessionId)throw new Error("实时读取须指定 sessionId，离线回放只能指定 runId");
@@ -1051,7 +1112,7 @@ export function createSimulatorMcpServer(
     if(!sessionId)throw new Error("实时追踪需要 sessionId");
     const payload = SimulatorTracePayloadSchema.parse(trace);
     return sessionRequest(runtime, sessionId, "trace", payload, timeoutMs);
-  }, request.mcpReq.signal));
+  }, request.mcpReq.signal, structuredOnly));
 
   server.registerTool("sim_run_scenario", {
     title: "运行仿真场景",
@@ -1059,12 +1120,12 @@ export function createSimulatorMcpServer(
     inputSchema: RunScenarioInputSchema,
     outputSchema: JsonOutputSchema,
     annotations: MutatingAnnotations,
-  }, async ({ sessionId, path, scenario, timeoutMs }, request) => execute(async () => {
+  }, async ({ sessionId, path, scenario, timeoutMs, structuredOnly }, request) => execute(async () => {
     if (path === undefined && scenario && typeof scenario === "object" && ("fragments" in scenario || "stepSources" in scenario))
       throw new SimulatorScenarioError("scenario_fragment_invalid", "内联场景不能自填文件来源");
     const input = path === undefined ? scenario : await runtime.loadScenario(path);
     return runtime.runScenario(sessionId, SimulatorScenarioSchema.parse(input), timeoutMs, path);
-  }, request.mcpReq.signal));
+  }, request.mcpReq.signal, structuredOnly));
 
   server.registerTool("sim_get_artifact", {
     title: "读取仿真产物",

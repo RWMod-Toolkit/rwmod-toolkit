@@ -1,6 +1,9 @@
 import { readFile, stat } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import { loadProjectConfig, readSimulatorEventLog, readSimulatorSession, resolveWritableInsideRoot } from "@rwmod/core";
+import {
+  compactSimulatorEvents, loadProjectConfig, readSimulatorEventLog, readSimulatorSession, resolveWritableInsideRoot,
+  simulatorEventChain, simulatorEventOutcome,
+} from "@rwmod/core";
 import { canonicalJson, SIMULATOR_RUN_RECORD_VERSION, type JsonValue, type SimulatorEvent } from "@rwmod/schema";
 import { CliUsageError, integerOption, option, optionValues, type ParsedArguments } from "./args.js";
 import { cachedIndex, parseRun, projectIdentity } from "./simulator-runs.js";
@@ -208,25 +211,6 @@ export async function compareRuns(runs: string, names: readonly string[], select
       (!initialStateEqual ? "initialStateHash" : !assertionsEqual ? "assertions" : bindings[0]?.name ?? null) };
 }
 
-function outcome(event: SimulatorEvent) {
-  const p = object(event.payload);
-  switch (event.eventType) {
-    case "logic.condition":
-      if (typeof p["result"] !== "boolean") return p["reason"] ? "notEvaluated" : "unobserved";
-      // isLocked 为真会阻断，不能统一把 false 当拒绝。
-      if (p["reason"]) return "conditionRejected";
-      return /^isLocked/u.test(String(p["branch"] ?? event.source.key)) === p["result"] ? "conditionRejected" : "conditionPassed";
-    case "logic.queue.result":
-      if (p["accepted"] === false) return "notScheduled";
-      if (p["accepted"] !== true) return "unobserved";
-      return p["operation"] === "cancel" ? "cancelled" : "queued";
-    case "logic.action.end":
-      if (p["reason"] === "requireConditionalFalse") return "conditionRejected";
-      return p["handled"] === true && !p["reason"] ? "executed" : "executionNotConfirmed";
-  }
-  return undefined;
-}
-
 function runtimeSamples(data: ObjectValue, unit: string, epoch: number | undefined, start: number, end: number) {
   const samples = Object.entries(object(data["bindings"])).flatMap(([binding, raw]) => {
     const v = object(raw), tick = v["tick"];
@@ -271,6 +255,7 @@ export function eventReport(data: ObjectValue, log: Awaited<ReturnType<typeof re
   const lookup = new Map<string, SimulatorEvent>(), chain = new Set<string>();
   const groups = new Map<string, { epoch: number; eventType: string; count: number; firstTick: number; lastTick: number; fields: Set<string> }>();
   const items = [];
+  const compactItems: Parameters<typeof compactSimulatorEvents>[0] = [];
   let selected = 0, missingParents = 0;
   for (const event of events) {
     const { epoch: generation, tick, eventType, actor, target, source, parentCauseId } = event;
@@ -314,16 +299,24 @@ export function eventReport(data: ObjectValue, log: Awaited<ReturnType<typeof re
         const c = object(row), path = String(c["path"]);
         return { ...c, beforeValue: decoded(path, c["before"]), afterValue: decoded(path, c["after"]) };
       }), changedCount: rows.length, truncated: rows.length > 64 } : event.payload;
-      items.push({ ...event, payload: value, outcome: outcome(event),
+      const item = { ...event, payload: value, outcome: simulatorEventOutcome(event),
         relation: parent ? "direct" : parentCauseId ? "parentMissing" : null,
         ...(parent ? { parent: { recordId: parent.recordId, eventType: parent.eventType, tick: parent.tick,
-          unitId: parent.actor?.id, action: parent.source.action } } : {}) });
+          unitId: parent.actor?.id, action: parent.source.action } } : {}) };
+      items.push(item);
+      if (args.flags.has("compact")) compactItems.push({ ...item,
+        payload: rows ? { changes: rows.slice(0, 64), truncated: rows.length > 64 } : event.payload });
     }
   }
   if (metrics) for (const { fields, ...group } of [...groups.values()].slice(offset, offset + limit)) {
     items.push({ ...group, payloadFields: [...fields].sort() });
   }
   const total = metrics ? groups.size : selected;
+  if (args.flags.has("compact")) return {
+    content: "eventTimeline", sessionId: data["sessionId"] ?? null, intervention: data["intervention"] ?? "unknown",
+    truncated: log.truncated, missingParents, total, offset, nextOffset: offset + items.length < total ? offset + items.length : null,
+    ...compactSimulatorEvents(compactItems),
+  };
   return {
     content: metrics ? "eventMetrics" : "eventTimeline", sessionId: data["sessionId"] ?? null, epochs,
     intervention: data["intervention"] ?? "unknown", eventFiles: log.eventFiles, duplicates: log.duplicates,
@@ -347,7 +340,20 @@ export async function readRun(runs: string, name: string, args: ParsedArguments)
   if (current?.deleting) throw new CliUsageError("记录正在删除");
   const binding = option(args, "binding");
   const view = option(args, "view");
-  if (view !== undefined && view !== "metrics" && view !== "timeline") throw new CliUsageError("--view 应为 timeline 或 metrics");
+  if (view !== undefined && !["metrics", "timeline", "chain"].includes(view)) throw new CliUsageError("--view 应为 timeline、metrics 或 chain");
+  if (args.flags.has("compact") && view !== "timeline" && view !== "chain")
+    throw new CliUsageError("--compact 仅支持事件时间线或因果链");
+  if (view !== "chain" && ["event-id", "direction", "depth"].some(k => args.options.has(k)))
+    throw new CliUsageError("--event-id、--direction、--depth 需要 --view chain");
+  const eventId = option(args, "event-id");
+  const direction = option(args, "direction") ?? "both";
+  if (view === "chain" && (!eventId || !/^event:(0|[1-9]\d{0,9}):[1-9]\d{0,15}$/u.test(eventId)))
+    throw new CliUsageError("--view chain 需要 --event-id event:<epoch>:<sequence>");
+  if (direction !== "both" && direction !== "upstream" && direction !== "downstream")
+    throw new CliUsageError("--direction 应为 upstream、downstream 或 both");
+  if (view === "chain" && (args.flags.has("changes-only") ||
+      ["alias", "unit-id", "action-id", "event-type", "from-tick", "to-tick"].some(k => args.options.has(k))))
+    throw new CliUsageError("因果链请按事件编号、方向与深度查询");
   if (!view && (args.flags.has("changes-only") || ["unit-id", "epoch", "event-type", "action-id"].some(k => args.options.has(k)))) {
     throw new CliUsageError("事件筛选需要 --view timeline 或 metrics");
   }
@@ -382,6 +388,20 @@ export async function readRun(runs: string, name: string, args: ParsedArguments)
   const identity = projectIdentity(value, data["projectHash"]);
   const details = { ...meta, effectiveProjectHash: identity.projectHash, recordedProjectHash: identity.recordedProjectHash, hashConflict: identity.hashConflict };
   if (full) return { ...data, ...details, content: "full" };
+  if (view === "chain" && eventId) {
+    const epoch = integerOption(args, "epoch", Number(eventId.split(":")[1]), { min: 0, max: 2147483647 });
+    if (epoch !== Number(eventId.split(":")[1])) throw new CliUsageError("事件编号与 epoch 不匹配");
+    const sessionId = object(value.result)["sessionId"] ?? object(value.evidence)["sessionId"];
+    if (!sessionId || sessionId !== data["sessionId"]) throw new CliUsageError("无法核对运行记录与证据的会话身份");
+    return simulatorEventChain(data, await readSimulatorEventLog(runs, name + "-recording", data), {
+      runId: meta.runId, eventId, direction, epoch, compact: args.flags.has("compact"),
+      depth: integerOption(args, "depth", 8, { min: 1, max: 64 }),
+      offset: integerOption(args, "offset", 0, { min: 0, max: 2147483647 }),
+      limit: integerOption(args, "limit", 50, { min: 1, max: 500 }),
+    });
+  }
+  if (view === "timeline" && args.flags.has("compact"))
+    return { runId: meta.runId, ...eventReport(data, await readSimulatorEventLog(runs, name + "-recording", data), args) };
   if (view) return { ...details, ...eventReport(data, await readSimulatorEventLog(runs, name + "-recording", data), args) };
   if (binding !== undefined) {
     const bindings = object(data["bindings"]);

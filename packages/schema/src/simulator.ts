@@ -53,6 +53,7 @@ export const SimulatorHandshakePayloadSchema = z
     token: SimulatorSessionTokenSchema,
     stepStatus: z.boolean().optional(),
     liveStatus: z.boolean().optional(),
+    eventStatus: z.boolean().optional(),
     protocolVersion: z.literal(SIMULATOR_PROTOCOL_VERSION),
     schemaHash: Sha256Schema,
     engineBuildHash: Sha256Schema,
@@ -171,6 +172,16 @@ export const SimulatorEventPageSchema = z
     hasMore: z.boolean(),
     retainedBytes: z.number().int().nonnegative(),
     items: z.array(SimulatorEventSchema),
+    availableCursor: z.number().int().nonnegative().optional(),
+    status: z.object({
+      epoch: z.number().int().nonnegative(),
+      tick: z.number().int().nonnegative(),
+      stepRemaining: z.number().int().nonnegative(),
+      stateHash: Sha256Schema,
+      eventBackpressured: z.boolean(),
+      failed: z.boolean(),
+      paused: z.boolean(),
+    }).strict().optional(),
   })
   .strict();
 
@@ -246,6 +257,34 @@ export const SimulatorStatusSchema = z
   .strict();
 
 export const SimulatorTickMetricsPayloadSchema = z.object({ action: z.enum(["start", "read", "stop"]) }).strict();
+const AudioTick = z.number().int().min(0).max(2_147_483_647);
+export const SimulatorAudioPayloadSchema = z.object({
+  action: z.enum(["start", "stop", "status", "read", "export"]),
+  fromTick: AudioTick.optional(), toTick: AudioTick.optional(),
+  limit: z.number().int().min(1).max(512).optional(),
+}).strict().refine(v => v.fromTick === undefined || v.toTick === undefined || v.fromTick <= v.toTick,
+  { message: "fromTick 不能大于 toTick" });
+
+export const SimulatorAudioResultSchema = z.object({
+  backend: z.string().min(1), sessionMixCapture: z.literal(false),
+  epoch: AudioTick, tick: AudioTick, enabled: z.boolean(), truncated: z.boolean(),
+  events: z.array(z.object({
+    id: z.number().int().nonnegative(), tick: AudioTick,
+    source: z.object({ kind: z.string(), section: z.string().optional(), key: z.string().optional() }).passthrough(),
+    payload: z.object({
+      outcome: z.enum(["submitted", "suppressed", "unobservable", "pending"]),
+      reason: z.string().optional(), sound: z.string().optional(),
+    }).passthrough(),
+  }).passthrough()).max(512).optional(),
+  clip: z.object({
+    kind: z.literal("eventReconstruction"), sampleRate: z.literal(48_000), channels: z.literal(2),
+    startSample: z.number().int().nonnegative(), endSampleExclusive: z.number().int().positive(),
+    firstTick: AudioTick, lastTick: AudioTick, peak: z.number().finite().nonnegative(), silent: z.boolean(),
+    clippedSamples: z.number().int().nonnegative(), overlaps: z.number().int().nonnegative(), truncated: z.boolean(),
+  }).passthrough().optional(),
+  wavBase64: z.string().min(1).max(2_560_060).base64().optional(),
+  unavailableReason: z.string().min(1).optional(),
+}).passthrough();
 export const SimulatorTickMetricsResultSchema = z.object({
   enabled: z.boolean(),
   tickCount: z.number().int().nonnegative(),
@@ -981,6 +1020,10 @@ export const SimulatorEventsFilterSchema = z.object({
 
 export const SimulatorEventsPayloadSchema = z.object({
   ...SimulatorEventsFilterSchema.shape,
+  eventStatus: z.object({
+    targetTick: z.number().int().min(0).max(2_147_483_647),
+    waitMs: z.number().int().min(0).max(100),
+  }).strict().optional(),
   clientId: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u).optional(),
   ackCursor: z.number().int().nonnegative().optional(),
   reliable: z.boolean().optional(),
@@ -1014,6 +1057,19 @@ export const SimulatorLogicReadSchema = SimulatorLogicTraceSchema.extend({
   if ((q.fromTick ?? 0) > (q.toTick ?? Infinity)) ctx.addIssue({code:"custom",message:"Tick 范围无效"});
 });
 export type SimulatorLogicRead = z.infer<typeof SimulatorLogicReadSchema>;
+
+export const SimulatorEventChainQuerySchema = z.object({
+  runId: z.string().regex(/^run-[a-zA-Z0-9_.-]+\.json$/u).max(255),
+  eventId: z.string().regex(/^event:(0|[1-9]\d{0,9}):[1-9]\d{0,15}$/u, "请提供 event:<epoch>:<sequence>"),
+  epoch: z.number().int().min(0).max(2_147_483_647).optional(),
+  direction: z.enum(["upstream", "downstream", "both"]).default("both"),
+  depth: z.number().int().min(1).max(64).default(8),
+  offset: z.number().int().nonnegative().safe().default(0),
+  limit: z.number().int().min(1).max(500).default(50),
+  compact: z.boolean().default(false),
+}).strict().refine(q => q.epoch === undefined || q.epoch === Number(q.eventId.split(":")[1]),
+  { message: "事件编号与 epoch 不匹配" });
+export type SimulatorEventChainQuery = z.input<typeof SimulatorEventChainQuerySchema>;
 
 export const SimulatorLogicStatusSchema = SimulatorLogicTraceSchema.omit({action:true}).extend({
   enabled:z.boolean(), exhausted:z.boolean(), emitted:z.number().int().nonnegative(),

@@ -12,6 +12,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import {
   inspectSimulator, queueSimulatorAction, untilSimulator, waitSimulatorStep,
+  simulatorAudio, saveSimulatorBatch, readSimulatorBatch, simulatorProjection,
   initializeProjectConfig,
   findAppliedChangeTransaction,
   prepareSimulatorSession,
@@ -503,10 +504,25 @@ export async function runSimulatorCommand(
     });
   }
 
+  if (subcommand === "audio") {
+    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms", "from-tick", "to-tick", "limit", "select"]);
+    const [action] = requirePositionals(arguments_, 1, "sim audio <start|status|read|stop|export>");
+    if (optionValues(arguments_, "select").length && !["read", "status"].includes(action!))
+      throw new CliUsageError("--select 仅供音频只读操作");
+    const { root } = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
+    const { result } = await simulatorAudio(root, openSimulatorSession(await targetSimulatorSession(arguments_)), {
+      action,
+      ...(option(arguments_, "from-tick") !== undefined && { fromTick: Number(option(arguments_, "from-tick")) }),
+      ...(option(arguments_, "to-tick") !== undefined && { toTick: Number(option(arguments_, "to-tick")) }),
+      ...(option(arguments_, "limit") !== undefined && { limit: Number(option(arguments_, "limit")) }),
+    }, integerOption(arguments_, "timeout-ms", 8000, { min: 100, max: 60000 }));
+    return simulatorProjection(result, optionValues(arguments_, "select"));
+  }
+
   if (subcommand === "inspect" || subcommand === "queue-action") {
     const inspect = subcommand === "inspect";
     assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms", "type", "team", "tag", "host", "slot",
-      ...(inspect ? ["resource", "memory"] : ["action-section"])], inspect ? [] : ["cancel"]);
+      ...(inspect ? ["resource", "memory", "select"] : ["action-section"])], inspect ? [] : ["cancel"]);
     const tags = optionValues(arguments_, "tag");
     const actionSection = option(arguments_, "action-section");
     const args = [...arguments_.positionals];
@@ -517,7 +533,7 @@ export async function runSimulatorCommand(
       tags: tags.length ? [...tags] : undefined, hostId: option(arguments_, "host"), slot: option(arguments_, "slot") };
     const session = openSimulatorSession(await targetSimulatorSession(arguments_));
     const timeoutMs = integerOption(arguments_, "timeout-ms", 5000, { min: 100, max: 60000 });
-    return inspect ? inspectSimulator(session, selector, optionValues(arguments_, "resource"), optionValues(arguments_, "memory"), timeoutMs)
+    return inspect ? simulatorProjection(await inspectSimulator(session, selector, optionValues(arguments_, "resource"), optionValues(arguments_, "memory"), timeoutMs), optionValues(arguments_, "select"))
       : queueSimulatorAction(session, { selector, actionId, actionSection, operation: arguments_.flags.has("cancel") ? "cancel" : "enqueue", timeoutMs });
   }
 
@@ -992,10 +1008,19 @@ export async function runSimulatorCommand(
     return compareRuns(await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/runs"), names, optionValues(arguments_, "binding"));
   }
 
+  if (subcommand === "batch-read") {
+    assertNoUnknownOptions(arguments_, ["project", "limit", "offset", "select"]);
+    const [batchId] = requirePositionals(arguments_, 1, "sim batch-read <batchId>");
+    const project = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
+    return simulatorProjection(await readSimulatorBatch(project.root, project.config.projectId, batchId!,
+      integerOption(arguments_, "offset", 0, { min: 0, max: Number.MAX_SAFE_INTEGER }),
+      integerOption(arguments_, "limit", 20, { min: 1, max: 500 })), optionValues(arguments_, "select"));
+  }
+
   if (subcommand === "run-clean" || subcommand === "run-pin" || subcommand === "run-read") {
     assertNoUnknownOptions(arguments_, subcommand === "run-pin" ? ["project", "pinned"] : subcommand === "run-read"
-      ? ["project", "binding", "alias", "team", "field", "view", "unit-id", "epoch", "action-id", "event-type", "from-tick", "to-tick", "offset", "limit"] : ["project"],
-      subcommand === "run-read" ? ["full", "changes-only"] : subcommand === "run-clean" ? ["dry-run"] : []);
+      ? ["project", "binding", "alias", "team", "field", "view", "unit-id", "epoch", "action-id", "event-type", "event-id", "direction", "depth", "select", "from-tick", "to-tick", "offset", "limit"] : ["project"],
+      subcommand === "run-read" ? ["full", "changes-only", "compact"] : subcommand === "run-clean" ? ["dry-run"] : []);
     const loaded = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
     const runs = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/runs");
     if (subcommand === "run-clean") {
@@ -1005,7 +1030,7 @@ export async function runSimulatorCommand(
     const [filename] = requirePositionals(arguments_, 1, `sim ${subcommand} <run-*.json>`);
     if (filename === undefined || !/^run-[^/\\:]+\.json$/u.test(filename) || filename.endsWith(".index.json")) throw new CliUsageError("运行记录必须是 runs 下的 run-*.json 文件名");
     const name = filename.slice(0, -".json".length);
-    if (subcommand === "run-read") return readRun(runs, name, arguments_);
+    if (subcommand === "run-read") return simulatorProjection(await readRun(runs, name, arguments_), optionValues(arguments_, "select"));
     const pinned = optionalBooleanOption(arguments_, "pinned");
     if (pinned === undefined) throw new CliUsageError("必须提供 --pinned true|false");
     return pinRun(runs, name, pinned);
@@ -1033,8 +1058,9 @@ export async function runSimulatorCommand(
     assertNoUnknownOptions(
       arguments_,
       ["project", "local-config", "map", "seed", "timeout-ms", "jobs", "ai-difficulty", "no-nukes", "plan", "candidate-plan", "scenario-id", "wait-timeout-ms", "startup-timeout-ms"],
-      ["unsafe-dev", "measure-engine-ticks", "compact", "summary", "progress"],
+      ["unsafe-dev", "measure-engine-ticks", "compact", "summary", "brief", "prewarm", "progress"],
     );
+    if (arguments_.flags.has("brief") && (arguments_.flags.has("summary") || arguments_.flags.has("compact"))) throw new CliUsageError("只选择一种结果精简方式");
     const selectedIds = [...new Set(optionValues(arguments_, "scenario-id"))];
     if (arguments_.positionals.length === 0 && selectedIds.length === 0) throw new CliUsageError("sim run 请提供场景路径或 --scenario-id");
     if (arguments_.positionals.length > 0 && selectedIds.length > 0) throw new CliUsageError("请选择场景路径或 --scenario-id");
@@ -1086,7 +1112,17 @@ export async function runSimulatorCommand(
       const runsDirectory = await resolveWritableInsideRoot(index.root, ".rwmod/simulator/runs");
       await cleanupSimulatorRuns(runsDirectory, { project: index.configPath, maxBytes: config.simulator.logQuotaBytes });
       let completed = 0;
-      const results = await mapWithConcurrency(inputs, jobs, async ({ path: input, previousRun }) => {
+      // 最多提前加载一个未开局 JVM。每场独立进程，只有拿到名额才能创建地图。
+      const warm = arguments_.flags.has("prewarm");
+      let slots = jobs;
+      const waiters: (() => void)[] = [];
+      const results = await mapWithConcurrency(inputs, jobs + Number(warm), async ({ path: input, previousRun }) => {
+        let admitted = false;
+        const admitWorld = async () => {
+          if (slots > 0) slots--;
+          else await new Promise<void>(grant => waiters.push(grant));
+          admitted = true;
+        };
         const previous = previousRun === null ? undefined : latest.find(item => item.runId === previousRun);
         let inputChanges: string[] | null = null;
         let exitCode: number | null | undefined;
@@ -1159,6 +1195,7 @@ export async function runSimulatorCommand(
             dependencies = preparation.dependencies;
             const startup = await startSimulatorSession(index.configPath, {
               preparation,
+              ...(warm && { admitWorld }),
               onExit: code => { exitCode = code; },
               map,
               seed,
@@ -1170,8 +1207,9 @@ export async function runSimulatorCommand(
               projectHash,
               recordingDirectory,
             });
-            const { preflight, spawn, ready } = startup.timingMs;
-            Object.assign(timingMs, { preflight, spawn, ready });
+            const { preflight, spawn, ready, stages, permitWait } = startup.timingMs;
+            Object.assign(timingMs, { preflight, spawn, ready }, permitWait === undefined ? {} : { permitWait });
+            for (const [key, ms] of Object.entries(stages ?? {})) timingMs["engine." + key] = ms;
             started = true;
             startupLogPath = startup.logPath;
             registration = await readSimulatorSession(index.configPath, startup.sessionId);
@@ -1335,6 +1373,11 @@ export async function runSimulatorCommand(
             engineTickMetrics: engineTickMetrics ?? null, startupLogPath, evidencePath, ...summary,
             expectedRejectionCount: 0, assertionCount: summary.assertions.length, error: reportedError, ...(recordError === undefined ? {} : { recordError }) };
         } finally {
+          if (admitted) {
+            const grant = waiters.shift();
+            if (grant) grant();
+            else slots++;
+          }
           if (arguments_.flags.has("progress")) stderr(`[${++completed}/${inputs.length}] ${scenarioPath}\n`);
         }
       });
@@ -1373,7 +1416,8 @@ export async function runSimulatorCommand(
         cumulative: runs.reduce((sum, r) => sum + (r.timingMs["total"] ?? 0), 0),
       };
       const first = runs.find(run => !run.ok);
-      const report = arguments_.flags.has("summary") ? {
+      const brief = arguments_.flags.has("brief");
+      const summary = brief || arguments_.flags.has("summary") ? {
         counts: { ...counts, assertions: runs.reduce((sum, run) => sum + run.assertionCount, 0) },
         jobs, timingMs, projectHash,
         firstFailure: first ? { scenario: first.scenario, phase: first.phase,
@@ -1383,7 +1427,12 @@ export async function runSimulatorCommand(
           expectedRejectionCount: run.expectedRejectionCount, observationOnly: run.observationOnly,
           evidenceWritten: run.evidenceWritten, ...(run.error && { error: briefError(run.error) }),
         })),
-      } : {
+      } : null;
+      const report = brief && summary ? {
+        batchId: await saveSimulatorBatch(index.root, index.config.projectId, summary, writeJsonFile),
+        counts: summary.counts, batchWall: timingMs.batchWall,
+        ...(first ? { firstFailure: summary.firstFailure, failed: summary.runs.filter(r => !r.ok).map(r => r.runId) } : {}),
+      } : summary ?? {
         timingMs,
         inputs: snapshot ? { verification: "host-isolated", dependencyHash: snapshot.dependencyHash, sources: snapshot.dependencies.map(({ sourcePath: _, ...item }) => item) } : null,
         projectId: index.config.projectId, projectHash, plan, toolkit, jobs, counts, failureGroups: [...groups.values()],
@@ -1399,7 +1448,7 @@ export async function runSimulatorCommand(
       };
       const failed = runs.filter((run) => !run.ok);
       if (failed.length > 0) {
-        throw new SimulatorScenarioError("scenario_batch_failed", `${failed.length} 个场景失败：${failed.map((run) => run.scenario).join("、")}`,
+        throw new SimulatorScenarioError("scenario_batch_failed", brief ? `${failed.length} 个场景失败，请按 batchId 回查` : `${failed.length} 个场景失败：${failed.map((run) => run.scenario).join("、")}`,
           JSON.parse(JSON.stringify(report)) as JsonValue);
       }
       return report;
@@ -1529,5 +1578,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、state、query、spawn、unit、units、screenshot、capture、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、audio、state、query、spawn、unit、units、screenshot、capture、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、batch-read、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

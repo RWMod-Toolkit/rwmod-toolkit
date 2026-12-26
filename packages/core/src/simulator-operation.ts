@@ -1,6 +1,8 @@
 import {
   JsonValueSchema, GuardedQueueSchema, GuardedStepSchema, LiveInspectSchema, LiveSnapshotSchema,
   SimulatorCommandPayloadSchema,
+  SimulatorAudioPayloadSchema,
+  SimulatorAudioResultSchema,
   SimulatorCommandResultSchema,
   SimulatorControlPayloadSchema,
   SimulatorEffectsPayloadSchema,
@@ -71,12 +73,13 @@ import {
   type SimulatorUnitsPayload,
   type SimulatorUnitsResult,
 } from "@rwmod/schema";
-import { sendSimulatorRequest } from "./simulator-client.js";
+import { sendSimulatorRequest, type simulatorTransportMetrics } from "./simulator-client.js";
 
 type TraceResult = SimulatorPathNodeTracePage | SimulatorTraceEventPage | ReturnType<typeof SimulatorLogicStatusSchema.parse>;
 type EmptyPayload = Readonly<Record<string, never>>;
 
 export interface SimulatorOperationMap {
+  readonly audio: { readonly input: ReturnType<typeof SimulatorAudioPayloadSchema.parse>; readonly result: ReturnType<typeof SimulatorAudioResultSchema.parse> };
   readonly ping: { readonly input: EmptyPayload; readonly result: SimulatorStatus };
   readonly status: { readonly input: EmptyPayload; readonly result: SimulatorStatus };
   readonly tick_metrics: { readonly input: ReturnType<typeof SimulatorTickMetricsPayloadSchema.parse>; readonly result: ReturnType<typeof SimulatorTickMetricsResultSchema.parse> };
@@ -114,6 +117,7 @@ export interface SimulatorExecuteOptions {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly onSent?: () => void;
+  readonly metrics?: ReturnType<typeof simulatorTransportMetrics>;
 }
 
 export interface SimulatorSession {
@@ -151,6 +155,7 @@ const TraceResultSchema = {
 };
 
 const OPERATION_CODECS: Readonly<Record<SimulatorOperation, OperationCodec>> = {
+  audio: { input: SimulatorAudioPayloadSchema, result: SimulatorAudioResultSchema },
   ping: { input: EmptyPayloadSchema, result: SimulatorStatusSchema },
   status: { input: EmptyPayloadSchema, result: SimulatorStatusSchema },
   tick_metrics: { input: SimulatorTickMetricsPayloadSchema, result: SimulatorTickMetricsResultSchema },
@@ -205,6 +210,8 @@ export function openSimulatorSession(registration: SimulatorSessionRegistration)
         options.timeoutMs ?? 5_000,
         options.signal,
         options.onSent,
+        true,
+        options.metrics,
       );
       const parsed = codec.result.parse(result) as SimulatorOperationResult<O>;
       if (conditional && (!("kind" in parsed) || parsed.kind !== "triggerAction" || parsed.mode !== "conditional")) {
@@ -219,6 +226,12 @@ export function openSimulatorSession(registration: SimulatorSessionRegistration)
       }
       if (operation === "gui" && (!("action" in input) || !("action" in parsed) || input.action !== parsed.action)) {
         throw new Error("模拟器窗口操作与响应不匹配");
+      }
+      if (operation === "audio" && "action" in input) {
+        const audio = parsed as SimulatorOperationResult<"audio">;
+        if ((input.action === "read" || input.action === "export") && !audio.events) throw new Error("模拟器未返回声音事件");
+        if (input.action === "export" && (!audio.wavBase64 || !audio.clip) && !audio.unavailableReason)
+          throw new Error("模拟器未返回声音片段或不可用原因");
       }
       return parsed;
     },
@@ -237,6 +250,9 @@ export async function executeUnsafeSimulatorRequest(
     payload,
     options.timeoutMs ?? 5_000,
     options.signal,
+    options.onSent,
+    true,
+    options.metrics,
   );
   return SimulatorUnsafeResultSchema.parse(result);
 }

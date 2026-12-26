@@ -37,6 +37,7 @@ export interface StartSimulatorOptions {
   readonly noNukes?: boolean;
   readonly projectHash?: string;
   readonly preparation?: Awaited<ReturnType<typeof prepareSimulatorSession>>;
+  readonly admitWorld?: () => Promise<void>;
   readonly onExit?: (code: number | null) => void;
 }
 
@@ -46,6 +47,8 @@ function inputSummary(inputs: Awaited<ReturnType<typeof resolveSimulatorSources>
 }
 
 interface StartupTimings {
+  readonly stages?: Record<string, number>;
+  readonly permitWait?: number;
   readonly inputs: number;
   readonly preflight: number;
   readonly spawn: number;
@@ -382,6 +385,23 @@ export async function startSimulatorSession(
   }
 }
 
+async function readStartupStages(logPath: string) {
+  // 旧版引擎不输出分段；缺失时不填零。只读尾部，避免把游戏日志带入回执。
+  const file = await open(logPath, "r");
+  try {
+    const { size } = await file.stat();
+    const length = Math.min(size, 32768);
+    const { buffer } = await file.read(Buffer.alloc(length), 0, length, size - length);
+    const line = buffer.toString("utf8").split(/\r?\n/u).findLast(row => row.startsWith("RWMOD_STARTUP "));
+    if (!line) return;
+    const values = JSON.parse(line.slice("RWMOD_STARTUP ".length));
+    if (values && typeof values === "object" && !Array.isArray(values) &&
+        Object.entries(values).every(([key, value]) => /^[a-zA-Z]{1,32}$/u.test(key) && Number.isSafeInteger(value) && Number(value) >= 0))
+      return values as Record<string, number>;
+    return undefined;
+  } finally { await file.close(); }
+}
+
 async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimulatorSession>>, options: StartSimulatorOptions) {
   const preflight = performance.now();
   const { loaded, simulatorHome, launcher, sources, dependencyHash } = preparation;
@@ -428,6 +448,10 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
   }
   if (options.startPaused === true) arguments_.push("--start-paused");
   if (options.unsafeDev === true) arguments_.push("--unsafe-dev");
+  if (options.admitWorld) {
+    await mkdir(sessionDirectory, { recursive: true });
+    arguments_.push("--prewarm");
+  }
   const spawning = performance.now();
   const child = spawn(launcher, arguments_, {
     cwd: simulatorHome,
@@ -452,41 +476,58 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
   let exited = false;
   child.once("exit", (code) => { exited = true; options.onExit?.(code); });
   child.unref();
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const session = await readSimulatorSessionSummary(loaded.configPath, sessionId);
-    if (session?.compatible === true) {
-      if (session.pid !== child.pid) {
-        try { await preparation.retain(session.pid, !!options.preparation); }
-        catch (error) { await terminateGuiProcess(child); throw error; }
-      }
-      return {
-        timingMs: {
-          inputs: options.preparation ? 0 : preparation.inputMs, preflight: Math.round(spawning - preflight),
-          spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
-        },
-        sessionId: session.sessionId,
-        opening: session.opening, initialStateHash: session.initialStateHash,
-        component: preparation.component,
-        inputs: inputSummary(preparation),
-        pid: session.pid,
-        registrationPath: join(sessionDirectory, `${session.sessionId}.json`),
-        logPath,
-        map: session.map,
-        seed: session.seed,
-        ...(session.noNukes === undefined ? {} : { noNukes: session.noNukes }),
-        ...(session.aiDifficulty === undefined ? {} : { aiDifficulty: session.aiDifficulty }),
-        ...(options.recordingDirectory === undefined
-          ? {}
-          : { recordingDirectory: options.recordingDirectory }),
-      };
+  let permit: string | undefined;
+  let permitWait = 0;
+  try {
+    if (options.admitWorld) {
+      await options.admitWorld();
+      permitWait = Math.round(performance.now() - waiting);
+      const file = join(sessionDirectory, sessionId + ".go");
+      const handle = await open(file, "wx");
+      permit = file;
+      await handle.close();
     }
-    if (exited || child.exitCode !== null) throw new SimulatorStartupError("仿真器在登记会话前退出", logPath, await readGuiLog(logPath));
-    await delay(200);
+    const timeoutMs = options.timeoutMs ?? 10_000;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const session = await readSimulatorSessionSummary(loaded.configPath, sessionId);
+      if (session?.compatible === true) {
+        if (session.pid !== child.pid) {
+          await preparation.retain(session.pid, !!options.preparation);
+        }
+        const stages = await readStartupStages(logPath).catch(() => undefined);
+        return {
+          timingMs: {
+            ...(stages && { stages }), ...(permit && { permitWait }),
+            inputs: options.preparation ? 0 : preparation.inputMs, preflight: Math.round(spawning - preflight),
+            spawn: Math.round(waiting - spawning), ready: Math.round(performance.now() - waiting),
+          },
+          sessionId: session.sessionId,
+          opening: session.opening, initialStateHash: session.initialStateHash,
+          component: preparation.component,
+          inputs: inputSummary(preparation),
+          pid: session.pid,
+          registrationPath: join(sessionDirectory, `${session.sessionId}.json`),
+          logPath,
+          map: session.map,
+          seed: session.seed,
+          ...(session.noNukes === undefined ? {} : { noNukes: session.noNukes }),
+          ...(session.aiDifficulty === undefined ? {} : { aiDifficulty: session.aiDifficulty }),
+          ...(options.recordingDirectory === undefined
+            ? {}
+            : { recordingDirectory: options.recordingDirectory }),
+        };
+      }
+      if (exited || child.exitCode !== null) throw new SimulatorStartupError("仿真器在登记会话前退出", logPath, await readGuiLog(logPath));
+      await delay(80);
+    }
+    throw new SimulatorStartupError("等待仿真器登记超时", logPath, await readGuiLog(logPath));
+  } catch (error) {
+    await terminateGuiProcess(child);
+    throw error;
+  } finally {
+    if (permit) await rm(permit, { force: true }).catch(() => undefined);
   }
-  await terminateGuiProcess(child);
-  throw new SimulatorStartupError("等待仿真器登记超时", logPath, await readGuiLog(logPath));
 }
 
 export async function acquireSimulatorInputLock(root: string, sessionId: string, operation: string) {

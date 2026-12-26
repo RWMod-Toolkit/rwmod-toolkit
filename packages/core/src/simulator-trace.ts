@@ -3,6 +3,9 @@ import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import {
   SimulatorEventSchema,
+  SimulatorEventChainQuerySchema,
+  SimulatorSessionIdSchema,
+  type SimulatorEventChainQuery,
   SimulatorScenarioRunRecordSchema,
   type SimulatorLogicRead,
   type SimulatorEvent,
@@ -97,12 +100,153 @@ async function recording(root: string, id: string, projectId: string) {
     return undefined;
   });
   const evidence = buffer ? object(JSON.parse(buffer.toString("utf8"))) : {};
+  const sessionId = object(run.result)["sessionId"] ?? run.evidence?.sessionId;
+  if (sessionId && buffer && evidence["sessionId"] !== sessionId) throw new Error("运行记录与证据会话不一致");
   if (
     Object.keys(evidence).length &&
     (evidence["scenarioHash"] !== run.scenario.hash || (evidence["projectId"] && evidence["projectId"] !== projectId))
   )
     throw new Error("场景证据与记录不匹配");
-  return { ...await readSimulatorEventLog(root, dir, evidence), evidence, projectHash: run.project.hash };
+  return { ...await readSimulatorEventLog(root, dir, evidence), evidence, projectHash: run.project.hash, sessionId };
+}
+
+export function simulatorEventOutcome(event: SimulatorEvent) {
+  const p = object(event.payload);
+  switch (event.eventType) {
+    case "logic.sound":
+      return typeof p["outcome"] === "string" ? p["outcome"] : "unobserved";
+    case "logic.condition":
+      if (typeof p["result"] !== "boolean") return p["reason"] ? "notEvaluated" : "unobserved";
+      // isLocked 为真会阻断，不能统一把 false 当拒绝。
+      if (p["reason"]) return "conditionRejected";
+      return /^isLocked/u.test(String(p["branch"] ?? event.source.key)) === p["result"] ? "conditionRejected" : "conditionPassed";
+    case "logic.queue.result":
+      if (p["accepted"] === false) return "notScheduled";
+      if (p["accepted"] !== true) return "unobserved";
+      return p["operation"] === "cancel" ? "cancelled" : "queued";
+    case "logic.action.end":
+      if (p["reason"] === "requireConditionalFalse") return "conditionRejected";
+      return p["handled"] === true && !p["reason"] ? "executed" : "executionNotConfirmed";
+  }
+  return undefined;
+}
+
+type EventRow = SimulatorEvent & {
+  relation?: string | null;
+  distance?: number;
+  linkedParentId?: string | null;
+  parent?: { action?: string | undefined };
+};
+
+/** 精简页保留证据编号，来源和单位按本页字典索引。 */
+export function compactSimulatorEvents(events: EventRow[]) {
+  const units: unknown[] = [], sections: string[] = [], paths: string[] = [];
+  const ids = new Map<string, number>();
+  function intern<T>(list: T[], value: T | null | undefined) {
+    if (value == null) return null;
+    const key = (list === units ? "unit:" : list === sections ? "section:" : "path:") + JSON.stringify(value);
+    if (!ids.has(key)) ids.set(key, list.push(value) - 1);
+    return ids.get(key)!;
+  }
+  const rows = events.map(event => {
+    const unit = (u: SimulatorEvent["actor"]) => intern(units, u && [event.epoch, u.id, u.type, u.teamId]);
+    const p = object(event.payload);
+    const path = event.source.path ?? (typeof p["unitPath"] === "string" ? p["unitPath"] : undefined);
+    const changes = Array.isArray(p["changes"]) ? p["changes"] : undefined;
+    return {
+      tick: event.tick, eventType: event.eventType, actor: unit(event.actor), target: unit(event.target),
+      recordId: event.recordId, parent: event.linkedParentId ?? event.parentCauseId, relation: event.relation,
+      distance: event.distance, outcome: simulatorEventOutcome(event), reason: p["reason"],
+      section: intern(sections, event.source.section ?? event.source.action ?? event.parent?.action),
+      path: intern(paths, path), key: event.source.key,
+      changes: changes?.slice(0, 64).map(raw => {
+        const row = object(raw);
+        return [intern(paths, String(row["path"])), row["before"], row["after"]];
+      }),
+      changesTruncated: changes ? changes.length > 64 || p["truncated"] === true : undefined,
+    };
+  });
+  const columns = (Object.keys(rows[0] ?? {}) as (keyof typeof rows[number])[]).filter(k => rows.some(r => r[k] != null));
+  return {
+    columns, items: rows.map(r => columns.map(k => r[k] ?? null)),
+    ...(units.length ? { unitColumns: ["epoch", "id", "type", "teamId"], units } : {}),
+    ...(sections.length ? { sections } : {}), ...(paths.length ? { paths } : {}),
+    ...(columns.includes("changes") ? { changeColumns: ["path", "before", "after"] } : {}),
+  };
+}
+
+export function simulatorEventChain(
+  data: Record<string, unknown>, log: Awaited<ReturnType<typeof readSimulatorEventLog>>, input: SimulatorEventChainQuery,
+) {
+  const query = SimulatorEventChainQuerySchema.parse(input);
+  const { runId, eventId, direction, depth, offset, limit, compact } = query;
+  const epoch = Number(eventId.split(":")[1]);
+  const sessionId = SimulatorSessionIdSchema.parse(data["sessionId"]);
+  const events = log.events.filter(e => e.epoch === epoch).sort((a, b) => a.sequence - b.sequence);
+  const lookup = new Map<string, SimulatorEvent>();
+  const schedules = new Map<string, SimulatorEvent | null>();
+  for (const event of events) {
+    if (event.recordId !== `event:${epoch}:${event.sequence}` || lookup.has(event.recordId))
+      throw new Error("事件标识与记录不符或重复：" + event.recordId);
+    lookup.set(event.recordId, event);
+    if (event.commandId && event.eventType === "command.scheduled") {
+      schedules.set(event.commandId, schedules.has(event.commandId) ? null : event);
+    }
+  }
+  const parents = new Map<SimulatorEvent, SimulatorEvent>();
+  const children = new Map<SimulatorEvent, SimulatorEvent[]>();
+  const missing = new Map<SimulatorEvent, string>();
+  for (const event of events) {
+    const command = !event.parentCauseId && event.commandId &&
+      (event.eventType === "command.executed" || event.eventType === "command.failed") ? event.commandId : null;
+    const ref = event.parentCauseId ?? command;
+    if (!ref) continue;
+    const parent = command ? schedules.get(command) : lookup.get(ref);
+    if (!parent || parent.sequence >= event.sequence ||
+        (parent.rootCauseId && event.rootCauseId && parent.rootCauseId !== event.rootCauseId)) {
+      missing.set(event, ref);
+      continue;
+    }
+    parents.set(event, parent);
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent)!.push(event);
+  }
+
+  // 只沿起点的祖先和后代展开；向上走过的父事件不能再切向兄弟分支。
+  const start = lookup.get(eventId);
+  const queue = start ? [{ event: start, distance: 0 }] : [];
+  let depthLimited = false, missingParents = 0;
+  for (const { event, distance } of queue) {
+    if (missing.has(event)) missingParents++;
+    const parent = distance <= 0 && direction !== "downstream" ? parents.get(event) : undefined;
+    const descendants = distance >= 0 && direction !== "upstream" ? children.get(event) ?? [] : [];
+    if (Math.abs(distance) === depth) {
+      depthLimited ||= !!parent || !!descendants.length;
+      continue;
+    }
+    if (parent) queue.push({ event: parent, distance: distance - 1 });
+    for (const child of descendants) queue.push({ event: child, distance: distance + 1 });
+  }
+  const page = queue.slice(offset, offset + limit).map(({ event, distance }) => ({
+    ...event, distance, outcome: simulatorEventOutcome(event),
+    linkedParentId: parents.get(event)?.recordId ?? null,
+    relation: missing.has(event) ? "parentMissing" : parents.has(event) ? event.parentCauseId ? "direct" : "command" : null,
+  }));
+  return {
+    content: "eventChain", runId, sessionId, epoch, eventId, direction, depth,
+    intervention: data["intervention"] ?? "unknown", sample: start ? "observed" : "missing",
+    truncated: log.truncated, missingParents, depthLimited,
+    total: queue.length, offset, nextOffset: offset + page.length < queue.length ? offset + page.length : null,
+    ...(compact ? compactSimulatorEvents(page) : { items: page }),
+  };
+}
+
+export async function readSimulatorEventChain(project: string, input: SimulatorEventChainQuery) {
+  const query = SimulatorEventChainQuerySchema.parse(input);
+  const loaded = await loadProjectConfig(project);
+  const log = await recording(loaded.root, query.runId, loaded.config.projectId);
+  if (!log.sessionId || log.sessionId !== log.evidence["sessionId"]) throw new Error("无法核对运行记录与证据的会话身份");
+  return simulatorEventChain(log.evidence, log, query);
 }
 
 async function live(root: string, session: SimulatorSession, timeoutMs: number) {
