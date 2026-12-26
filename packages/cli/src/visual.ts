@@ -283,10 +283,19 @@ export function compactVisualOptions(arguments_: ParsedArguments): Record<string
   }
   if (action === "references") {
     if (values["kind"] !== undefined && values["kind"] !== "unit" && values["kind"] !== "image") throw new CliUsageError("references 的 --kind 必须是 unit 或 image");
+    if (/\.png$/iu.test(option(arguments_, "output") ?? "") && option(arguments_, "limit") !== undefined && option(arguments_, "limit") !== "1")
+      throw new CliUsageError("单图导出请设置 --limit 1，批量缩略图请改用 JSON");
+    if (arguments_.flags.has("details")) values["details"] = true;
+    if (arguments_.flags.has("thumbnail") || /\.png$/iu.test(option(arguments_, "output") ?? "")) values["thumbnail"] = true;
+    if (option(arguments_, "frames") !== undefined) values["frames"] = integerOption(arguments_, "frames", 1, { min: 1, max: 16384 });
+    for (const name of ["transparency", "dominant-color", "unit"]) {
+      const value = option(arguments_, name);
+      if (value !== undefined) values[name === "dominant-color" ? "dominantColor" : name] = value;
+    }
     const query = option(arguments_, "query");
     if (query !== undefined) values["query"] = query;
     values["offset"] = integerOption(arguments_, "offset", 0, { min: 0, max: Number.MAX_SAFE_INTEGER });
-    values["limit"] = integerOption(arguments_, "limit", 10, { min: 1, max: 50 });
+    values["limit"] = integerOption(arguments_, "limit", /\.png$/iu.test(option(arguments_, "output") ?? "") ? 1 : 10, { min: 1, max: 50 });
   }
   if (action === "inspect") {
     if (arguments_.flags.has("alpha")) values["alpha"] = true;
@@ -405,14 +414,14 @@ export async function runVisualProjectCommand(arguments_: ParsedArguments): Prom
     arguments_,
     [
       ...(action === "pixel-board" ? ["layer","view","palette","palette-mode","reference","library-reference","offset","limit","clusters","assembly","panel","color-group","template","variants"] : []),
-      ...(action === "references" ? ["query", "offset", "limit"] : []),
+      ...(action === "references" ? ["query", "offset", "limit", "frames", "transparency", "dominant-color", "unit"] : []),
       ...(action === "frame-compare" ? ["preview"] : []),
       "project", "workspace", "source-project", "path", "target", "output", "file", "source-file", "animation", "mime",
        "mode", "compatibility", "seed", "format", "root", "scenario", "kind", "quality", "document", "effects", "input", "inputs", "source", "sources", "operations", "expected-hash", "logic-boolean-overrides", "hide-decal", "action", "session-id", "expected-revision", "preview-id", "request-id",
        "alpha-tolerance", "merge-distance", "threshold", "columns", "padding", "tile-size", "global-scale",
        "timeout-ms", "max-pixels", "max-keyframes", "detection-scale", "sobel-threshold", "min-region-area", "time", "play-time", "walk-time", "origin-x", "origin-y", "turn", "stop-time", "water-from", "water-until", "source-time", "duration", "time-step", "cycles", "max-depth", "max-particles", "width", "height", "texture-path", "official-assets-root", "axis", "rotation", "resolution", "name", "x", "y", "speed-x", "speed-y", "scale", "frame", "frame-width", "frame-height", "total-frames", "anchor-y",
     ],
-    ["hide-decals", ...(action === "pixel-board" ? ["sheet","save-palette","replace-palette","compact","onion","diff"] : []), "simulate", "accelerate", "water", "open", "flip-horizontal", "flip-vertical", "reverse", "reject-unknown", "schema", "fields", "full", "include-frames", "include-specs", "include-sources", "include-document", "include-catalog", "include-references", ...(action === "inspect" ? ["alpha", "include-image"] : action === "unit" ? ["include-image"] : [])],
+    ["hide-decals", ...(action === "references" ? ["thumbnail", "details"] : []), ...(action === "pixel-board" ? ["sheet","save-palette","replace-palette","compact","onion","diff"] : []), "simulate", "accelerate", "water", "open", "flip-horizontal", "flip-vertical", "reverse", "reject-unknown", "schema", "fields", "full", "include-frames", "include-specs", "include-sources", "include-document", "include-catalog", "include-references", ...(action === "inspect" ? ["alpha", "include-image"] : action === "unit" ? ["include-image"] : [])],
   );
   if (arguments_.positionals.length > 2) {
     throw new CliUsageError("project visual 最多接受一个动作和一个位置路径");

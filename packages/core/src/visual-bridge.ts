@@ -65,6 +65,7 @@ export async function openVisualProject(project: string, referenceLibrary = fals
         .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
       return { items: results.slice(offset, offset + limit), nextOffset: offset + limit < results.length ? offset + limit : null };
     },
+    asset: (path: string) => describeAssetVisual(index, path, { maxReferences: 1000 }),
     isSpriteSheet(path: string) {
       const key = pathKey(path);
       const cached = spriteSheets.get(key);

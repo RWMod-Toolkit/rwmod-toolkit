@@ -54,3 +54,5 @@ description: 处理 RWMod 的一切视觉需求，包括效果查看、动画查
 - 用 `project visual plan` 或 GUI 汇总已确认的局部操作和素材。查看预检差异、诊断和附件哈希，修订变化时重新核对。明确的编辑请求无需重复确认，按请求范围应用。纯视觉修改复看整图和装配，涉及游戏行为或用户要求运行验证时再用模拟器。日常只报告用户关心的结果、重要风险和未验证项，审计时再展开记录。
 
 遇到缺失扩展、协议哈希不匹配、过期源文件、歧义引用或资源上限时停止写入，返回稳定错误码和可操作诊断。
+
+查现成素材时，`project visual references --kind image --frames 3 --thumbnail --limit 5` 可组合 --width、--height、--unit、--transparency 与 --dominant-color。用 --details 核对使用单位、内容哈希和许可。授权信息缺失时不要推断可公开分发。单张缩略图可用 --limit 1 --output .rwmod/preview.png 导出。
