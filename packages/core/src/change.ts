@@ -385,7 +385,7 @@ interface TemplateImpact {
 }
 
 function isAllUnitsTemplate(path: string): boolean {
-  return posix.basename(path).toLocaleLowerCase("en") === "all-units.template";
+  return posix.basename(normalizeRelativePath(path)).toLocaleLowerCase("en") === "all-units.template";
 }
 
 function directoryContains(directory: string, path: string): boolean {
@@ -906,35 +906,69 @@ async function editList(context: StagingContext, operation: ListEdit): Promise<v
   const sections = document.nodes.filter((node): node is SectionNode => node.kind === "section" && equalName(node.name, section));
   const selector = { section, key, ...(sectionOccurrence === undefined ? {} : { sectionOccurrence }) };
   const properties = findProperties(document, selector);
-  if (sections.length || sectionOccurrence || !operation.overrideInherited) {
-    selectOccurrence(sections, "[" + section + "]", sectionOccurrence);
+  const name = sections.length || sectionOccurrence || !operation.overrideInherited
+    ? selectOccurrence(sections, "[" + section + "]", sectionOccurrence).name : section;
+  const local = !properties.length && !occurrence && operation.overrideInherited ? undefined :
+    selectOccurrence(properties, "[" + section + "] " + key, occurrence);
+  const hasMacro = local?.rawValue.includes("${") || operation.value.includes("${");
+  let index = context.index;
+  if (context.staged.size && (!local || hasMacro)) {
+    context.metrics.candidateScans++;
+    index = await scanProject(index.configPath, { baseline: index, overlay: context.staged });
   }
+  const effective = (project: ProjectIndex, file: string, targetSection: string) =>
+    resolveEffective(project, file, targetSection).properties
+      .find(p => p.section === targetSection && p.key === (local?.key ?? key));
   let source: string;
-  let line: number | undefined;
-  if (!properties.length && !occurrence && operation.overrideInherited) {
-    if (context.staged.size) context.metrics.candidateScans++;
-    const index = context.staged.size ? await scanProject(context.index.configPath, {
-      baseline: context.index, overlay: context.staged,
-    }) : context.index;
-    const property = resolveEffective(index, path, section).properties.find(p => p.section === section && p.key === key);
-    if (!property || (property.sourcePath === path && property.sourceSection === section)) {
+  if (!local) {
+    const property = effective(index, path, name);
+    if (!property || (pathKey(property.sourcePath) === pathKey(path) && property.sourceSection === name)) {
       throw new Error("找不到可覆盖的继承列表，请核对来源节或使用 setProperty");
     }
     source = property.rawValue;
   } else {
-    const property = selectOccurrence(properties, "[" + section + "] " + key, occurrence);
-    line = property.line;
-    source = property.rawValue.trim();
+    source = local.rawValue.trim();
   }
+  const target = { ...selector, occurrence: occurrence ?? 1 };
+  let preview: ProjectIndex | undefined;
+  const editIn = (file: string, targetSection: string) => editListValue(source, operation, raw => {
+    if (raw !== source && !preview) {
+      // 新增宏也要在目标节的继承环境中核对，临时只展开该项。
+      const edit = setPropertyEdit(document, target, raw);
+      const candidate = parseRwmod(renderDocument(document, [edit]));
+      context.metrics.configParses++;
+      const original = indexedConfig(index, path);
+      preview = { ...index, configFiles: index.configFiles.map(f => f === original ? { ...f, document: candidate } : f) };
+    }
+    const property = effective(raw === source ? index : preview!, file, targetSection);
+    if (!property || property.rawValue !== raw || property.value.includes("${")) {
+      throw new Error("无法可靠定位或展开列表宏：" + raw);
+    }
+    return property.value;
+  });
+  let consumer = path;
   let value: string;
   try {
-    value = editListValue(source, operation);
+    value = editIn(path, name);
+    if (local && hasMacro) {
+      // 同一行在各消费节中可能使用不同的 @define 或 @global。
+      const checked = new Set([`${pathKey(path)}\0${name}`]);
+      for (const ref of index.references) {
+        if (!ref.consumerPath || !ref.section || ref.effective === false || pathKey(ref.path) !== pathKey(path) ||
+            ref.valueRange?.startByte !== local.valueRange.startByte) continue;
+        const id = `${pathKey(ref.consumerPath)}\0${ref.section}`;
+        if (checked.has(id)) continue;
+        checked.add(id);
+        consumer = ref.consumerPath;
+        editIn(consumer, ref.section);
+      }
+    }
   } catch (error) {
-    throw new Error("[" + section + "] " + key + (line ? " 行" + line : " 继承值") + "：" +
+    throw new Error("[" + section + "] " + key + (local ? " 行" + local.line : " 继承值") + " " + consumer + "：" +
       (error instanceof Error ? error.message : String(error)), { cause: error });
   }
   if (source !== value) {
-    const edit = setPropertyEdit(document, { ...selector, occurrence: occurrence ?? 1 }, value);
+    const edit = setPropertyEdit(document, target, value);
     stageContent(context, path, renderDocument(document, [edit]));
   }
 }

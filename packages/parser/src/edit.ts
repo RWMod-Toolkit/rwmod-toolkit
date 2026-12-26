@@ -47,7 +47,8 @@ export function applyTextEdits(source: Uint8Array, edits: readonly TextEdit[]): 
 }
 
 function equal(left: string, right: string, caseSensitive: boolean): boolean {
-  return caseSensitive ? left === right : left.toLocaleLowerCase("en") === right.toLocaleLowerCase("en");
+  return caseSensitive ? left === right :
+    left.normalize("NFC").toLocaleLowerCase("en") === right.normalize("NFC").toLocaleLowerCase("en");
 }
 
 export function findProperties(

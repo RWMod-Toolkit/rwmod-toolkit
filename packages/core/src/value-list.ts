@@ -32,7 +32,7 @@ export function splitTopLevelAssignments(value: string, separators = ",", strict
 
 export type ListEdit = Extract<ChangeOperation, { kind: "appendListItem" | "removeListItem" }>;
 
-export function editListValue(source: string, operation: ListEdit): string {
+export function editListValue(source: string, operation: ListEdit, expand?: (value: string) => string): string {
   if (source.includes('"""') || /[\r\n]/u.test(source)) throw new Error("无法安全拆分三引号或多行列表");
   const items = !source || /^NONE$/iu.test(source) ? [] : [...splitTopLevelAssignments(source, ",", true)];
   const actions = operation.key === "alsoTriggerAction" || operation.key === "alsoQueueAction";
@@ -41,6 +41,10 @@ export function editListValue(source: string, operation: ListEdit): string {
   if (items.some(invalid)) throw new Error("列表含空项、保留值或行动名内含逗号，无法安全拆分");
   // 原版按忽略大小写的行动名查找，宏和单位参数仍须按原文核对。
   const identity = (item: string) => actions && !item.includes("{") ? item.toLowerCase() : item;
+  const expanded = expand && source.includes("${") ? splitTopLevelAssignments(expand(source), ",", true) : items;
+  if (expanded !== items && (expanded.length !== items.length || expanded.some(invalid))) {
+    throw new Error("宏展开改变了列表项边界或引入无效项");
+  }
   const locate = (token: string, anchor = false) => {
     if (invalid(token) || splitTopLevelAssignments(token, ",", true).length !== 1) {
       throw new Error("需要单个有效列表项：" + token);
@@ -50,7 +54,17 @@ export function editListValue(source: string, operation: ListEdit): string {
       throw new Error((anchor ? "锚点 " : "列表项 ") + token + (hits.length ? " 重复" : " 缺失") +
         "，候选 " + (items.map((item, i) => (i + 1) + "→" + item.trim()).join("、") || "无"));
     }
-    return hits[0];
+    const hit = hits[0];
+    if (expand && (expanded !== items || token.includes("${"))) {
+      const actual = hit !== undefined ? expanded[hit]!.trim() : token.includes("${") ? expand(token).trim() : token;
+      if (invalid(actual) || splitTopLevelAssignments(actual, ",", true).length !== 1) {
+        throw new Error("宏展开改变了列表项边界：" + token);
+      }
+      if (expanded.some((item, i) => i !== hit && identity(item.trim()) === identity(actual))) {
+        throw new Error("宏展开后与" + (anchor ? "锚点 " : "列表项 ") + token + " 冲突，请核对原文");
+      }
+    }
+    return hit;
   };
   const current = locate(operation.value);
   if (operation.kind === "removeListItem") {
