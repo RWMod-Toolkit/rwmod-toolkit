@@ -3,6 +3,17 @@ import { JsonValueSchema, RelativePathSchema, SchemaVersionSchema, Sha256Schema 
 import { DiagnosticSchema } from "./project.js";
 
 const SingleLineTextSchema = z.string().min(1).regex(/^[^\r\n]+$/u);
+const SectionNameSchema = z.string().trim().min(1).regex(/^[^\0\r\n[\]]+$/u);
+const ListItemSchema = z.string().trim().min(1).regex(/^[^\0\r\n]+$/u);
+const ListSelectorSchema = z.object({
+  path: RelativePathSchema,
+  section: SectionNameSchema,
+  key: z.enum(["alsoTriggerAction", "alsoQueueAction", "spawnUnits", "produceUnits"]),
+  sectionOccurrence: z.number().int().positive().optional(),
+  occurrence: z.number().int().positive().optional(),
+  overrideInherited: z.boolean().optional(),
+  value: ListItemSchema,
+}).strict();
 const TemplatePathSchema = RelativePathSchema.refine((value) => value.toLocaleLowerCase("en").endsWith(".template"), "模板路径必须以 .template 结尾");
 const TemplateContentSchema = z
   .string()
@@ -98,9 +109,17 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("createSection"),
       path: RelativePathSchema,
-      section: z.string().min(1),
+      section: SectionNameSchema,
+      before: SectionNameSchema.optional(),
+      sectionOccurrence: z.number().int().positive().optional(),
+      properties: z.array(z.object({
+        key: z.string().trim().min(1).regex(/^(?![#;"])[^\0\r\n[\]:=]+$/u),
+        value: z.string().regex(/^[^\0\r\n]*$/u).refine(value => !value.includes('"""'), "请用 setProperty 写三引号值"),
+      }).strict()).min(1).optional(),
     })
     .strict(),
+  ListSelectorSchema.extend({ kind: z.literal("appendListItem"), before: ListItemSchema.optional() }),
+  ListSelectorSchema.extend({ kind: z.literal("removeListItem") }),
   z
     .object({
       kind: z.literal("renameSection"),

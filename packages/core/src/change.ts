@@ -6,12 +6,14 @@ import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs
 import { dirname, extname, join, posix } from "node:path";
 import {
   applyTextEdits,
+  createSectionEdit,
   findProperties,
   parseRwmod,
   removeEmptySectionEdit,
   removePropertyEdit,
   removeSectionEdits,
   renderDocument,
+  selectOccurrence,
   setPropertyEdit,
   type CstNode,
   type PropertyNode,
@@ -53,6 +55,7 @@ import { loadProjectConfig } from "./config.js";
 import { assertGraphBridgeEvidence } from "./graph-bridge.js";
 import { assertVisualAgentActive } from "./visual-client.js";
 import { lineDiff } from "./change-diff.js";
+import { editListValue, type ListEdit } from "./value-list.js";
 import type { EffectiveProperty, IndexedConfigFile, ProjectIndex, ProjectReference, ProjectSymbolKind, ProjectSymbol } from "./types.js";
 
 const encoder = new TextEncoder();
@@ -139,7 +142,7 @@ interface StagingContext {
   readonly index: ProjectIndex;
   readonly staged: Map<string, Uint8Array | null>;
   readonly originalHashes: Map<string, string | null>;
-  readonly metrics: { configParses: number; reusedDocuments: number; propertyBatches: number; baselineReads: number };
+  readonly metrics: { configParses: number; reusedDocuments: number; propertyBatches: number; baselineReads: number; candidateScans: number };
   readonly explicitActions: ReadonlySet<string>;
   readonly planId: string;
 }
@@ -262,9 +265,6 @@ export async function prepareChangePlan(
   });
   const ctx = await loadHooks(index, "plan", candidate);
   if (!ctx?.rules.length) return finalizePlan(index, initial, candidate);
-  if (input.operations.some(op => op.kind === "enableWritePermission") && !changedPaths.some(path => path !== PROJECT_CONFIG_PATH)) {
-    blocked("启用写权限需要用户的实际编辑，不能只靠钩子补齐");
-  }
   const result = await deriveHooks(index, candidate, input.operations, context.staged, ctx, "plan", options.signal);
   if (result.report.derived.some((e) => isAllUnitsTemplate(e.path)) && !explicitActions(initial.plan).has("globalTemplate"))
     blocked("钩子写入全局模板需要 globalTemplate 明确授权");
@@ -359,7 +359,7 @@ async function finalizePlan(
     projectHash: candidate.projectHash,
     stagingMetrics: {
       ...context.metrics,
-      candidateScans: (hooks?.report.event === "plan" || !hooks ? 1 : 0) + (hooks?.report.scans ?? 0),
+      candidateScans: context.metrics.candidateScans + (hooks?.report.event === "plan" || !hooks ? 1 : 0) + (hooks?.report.scans ?? 0),
     },
   };
   if (!preflight.ok) throw new ChangePreflightError(preflight);
@@ -623,6 +623,15 @@ export async function validateChangeOperationsAgainstKnowledge(
   inputOperations: readonly ChangeOperation[],
 ): Promise<readonly KnowledgeValidationEvidence[]> {
   const operations = inputOperations.flatMap((operation): readonly ChangeOperation[] => {
+    if (operation.kind === "createSection") {
+      return (operation.properties ?? []).map(({ key, value }) => ({
+        kind: "setProperty", path: operation.path, section: operation.section, key, value, occurrence: 1,
+      }));
+    }
+    if (operation.kind === "appendListItem" || operation.kind === "removeListItem") {
+      return [{ kind: "setProperty", path: operation.path, section: operation.section, key: operation.key,
+        value: operation.value, occurrence: operation.occurrence ?? 1 }];
+    }
     if (operation.kind !== "replaceConfigFile") return [operation];
     const before = candidateProperties(indexedConfig(index, operation.path)?.document);
     const after = candidateProperties(operation.content === null ? undefined : parseRwmod(encoder.encode(operation.content)));
@@ -891,19 +900,43 @@ async function removeEmptySection(context: StagingContext, path: string, section
   stageContent(context, path, renderDocument(document, [removeEmptySectionEdit(document, section)]));
 }
 
-async function createSection(context: StagingContext, path: string, section: string): Promise<void> {
+async function editList(context: StagingContext, operation: ListEdit): Promise<void> {
+  const { path, section, key, sectionOccurrence, occurrence } = operation;
   const document = await currentConfigDocument(context, path);
-  if (document.nodes.some((node) => node.kind === "section" && equalName(node.name, section))) {
-    throw new Error(`节已存在：[${section}]`);
+  const sections = document.nodes.filter((node): node is SectionNode => node.kind === "section" && equalName(node.name, section));
+  const selector = { section, key, ...(sectionOccurrence === undefined ? {} : { sectionOccurrence }) };
+  const properties = findProperties(document, selector);
+  if (sections.length || sectionOccurrence || !operation.overrideInherited) {
+    selectOccurrence(sections, "[" + section + "]", sectionOccurrence);
   }
-  const eol = document.predominantLineEnding;
-  const source = document.source;
-  const needsLeadingEol = source.length > 0 && !source.subarray(Math.max(0, source.length - 2)).some((byte) => byte === 0x0a || byte === 0x0d);
-  const needsBlankLine = document.nodes.length > 0 && document.nodes.at(-1)?.kind !== "blank";
-  stageContent(context, path, applyTextEdits(source, [{
-    range: { startByte: source.length, endByte: source.length },
-    newText: `${needsLeadingEol ? eol : ""}${needsBlankLine ? eol : ""}[${section}]${eol}`,
-  }]));
+  let source: string;
+  let line: number | undefined;
+  if (!properties.length && !occurrence && operation.overrideInherited) {
+    if (context.staged.size) context.metrics.candidateScans++;
+    const index = context.staged.size ? await scanProject(context.index.configPath, {
+      baseline: context.index, overlay: context.staged,
+    }) : context.index;
+    const property = resolveEffective(index, path, section).properties.find(p => p.section === section && p.key === key);
+    if (!property || (property.sourcePath === path && property.sourceSection === section)) {
+      throw new Error("找不到可覆盖的继承列表，请核对来源节或使用 setProperty");
+    }
+    source = property.rawValue;
+  } else {
+    const property = selectOccurrence(properties, "[" + section + "] " + key, occurrence);
+    line = property.line;
+    source = property.rawValue.trim();
+  }
+  let value: string;
+  try {
+    value = editListValue(source, operation);
+  } catch (error) {
+    throw new Error("[" + section + "] " + key + (line ? " 行" + line : " 继承值") + "：" +
+      (error instanceof Error ? error.message : String(error)), { cause: error });
+  }
+  if (source !== value) {
+    const edit = setPropertyEdit(document, { ...selector, occurrence: occurrence ?? 1 }, value);
+    stageContent(context, path, renderDocument(document, [edit]));
+  }
 }
 
 async function renameSection(context: StagingContext, path: string, section: string, newSection: string, sectionOccurrence?: number): Promise<void> {
@@ -1731,8 +1764,15 @@ async function stageOperation(context: StagingContext, operation: ChangeOperatio
       stageContent(context, operation.path, renderDocument(document, removeSectionEdits(document, operation.section, operation.sectionOccurrence, operation.comments)));
       return;
     }
-    case "createSection":
-      await createSection(context, operation.path, operation.section);
+    case "createSection": {
+      const document = await currentConfigDocument(context, operation.path);
+      const edit = createSectionEdit(document, operation);
+      if (edit) stageContent(context, operation.path, renderDocument(document, [edit]));
+      return;
+    }
+    case "appendListItem":
+    case "removeListItem":
+      await editList(context, operation);
       return;
     case "renameSection":
       await renameSection(context, operation.path, operation.section, operation.newSection, operation.sectionOccurrence);
@@ -1781,6 +1821,7 @@ function operationLocation(operation: ChangeOperation) {
     : "target" in operation ? operation.target : operation.kind === "enableWritePermission" || operation.kind === "addPackingExclude" || operation.kind === "migrateVersion" ? PROJECT_CONFIG_PATH : undefined;
   const selector = {
     ...("section" in operation ? { section: operation.section } : {}),
+    ...("before" in operation && operation.before !== undefined ? { before: operation.before } : {}),
     ...("key" in operation ? { key: operation.key } : {}),
     ...("occurrence" in operation ? { occurrence: operation.occurrence } : {}),
     ...("sectionOccurrence" in operation && operation.sectionOccurrence !== undefined ? { sectionOccurrence: operation.sectionOccurrence } : {}),
@@ -1803,7 +1844,7 @@ class StageOperationError extends Error {
 async function stageChangePlan(index: ProjectIndex, plan: ChangePlan): Promise<StagingContext> {
   const context: StagingContext = {
     index, staged: new Map(), originalHashes: new Map(), explicitActions: explicitActions(plan), planId: plan.planId,
-    metrics: { configParses: 0, reusedDocuments: 0, propertyBatches: 0, baselineReads: 0 },
+    metrics: { configParses: 0, reusedDocuments: 0, propertyBatches: 0, baselineReads: 0, candidateScans: 0 },
   };
   const pending = new Map<string, { document: RwmodDocument; edits: TextEdit[]; operationIndexes: number[] }>();
   const flush = (path?: string): void => {
@@ -1866,7 +1907,11 @@ async function stageChangePlan(index: ProjectIndex, plan: ChangePlan): Promise<S
     if (content === null ? before === null : hash === sha256(content)) context.staged.delete(path);
     else context.originalHashes.set(path, hash);
   }
-  if (context.staged.size === 0) throw new Error("变更计划没有产生任何文件修改");
+  if (plan.operations.some(op => op.kind === "enableWritePermission") && ![...context.staged.keys()].some(path => path !== PROJECT_CONFIG_PATH)) {
+    throw new Error("enableWritePermission 必须与至少一个实际编辑操作同计划");
+  }
+  if (!context.staged.size && !plan.operations.every(op => op.kind === "appendListItem" || op.kind === "removeListItem" ||
+    (op.kind === "createSection" && op.properties))) throw new Error("变更计划没有产生任何文件修改");
   return context;
 }
 

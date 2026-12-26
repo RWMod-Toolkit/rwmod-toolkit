@@ -42,7 +42,7 @@ description: 以可回滚的计划流创建和编辑 RWMod/Luke 语模组，包�
 
 - 新单位：`createUnit`，目标扩展必须在项目源码白名单内。
 - 任意模板：`writeTemplate`，只允许项目根内 `.template` 路径；内容按 UTF-8/LF 规范化，覆盖仍受事务快照保护，解析出的属性继续经过知识门禁。给一个或一组明确单位应用模板时，用 `setProperty` 写 `[core] copyFrom:模板A,模板B`；不要在单位目录新建 `all-units.template`。只有用户明确要求目录内所有单位自动继承时，才创建或修改 `all-units.template`，并加入 `globalTemplate` 授权。
-- 属性：`setProperty` 或 `removeProperty`；删除操作本身已明确目标，不复用文件删除授权。
+- 属性用 `setProperty` 或 `removeProperty`，多个修改可放进同一个计划。插入完整节用 `createSection` 的 `before` 和有序 `properties`。向行动链或单位生成列表增删单项用 `appendListItem`、`removeListItem`，[操作契约](references/change-operations.md)有示例。
 - 空节：`removeEmptySection`，只清理诊断确认的空命名节；节内存在属性、注释或原始内容时会拒绝执行。`removeProperty` 保留节标题。整节清理使用 `removeSection` 并通过 `comments` 选择保留或删除注释。
 - 自动触发：隐藏动作的 `autoTrigger`/`autoTriggerOnEvent` 由 `[core] autoTriggerCooldownTime` 节流；不要用 `addActionCooldownTime` 伪装自动触发间隔。同一单位的多个动作共享 `customTimer`，使用前必须检查其它读写者。
 - 建筑框对齐：`alignBuildingFootprint`，从有效 `footprint` 自动计算并写入 X/Y 实体偏移；用于修复 `RWMOD_BUILDING_FOOTPRINT_OFFSET_MISMATCH`，不要靠截图手算缩放值。

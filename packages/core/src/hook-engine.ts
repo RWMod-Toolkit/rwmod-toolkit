@@ -614,7 +614,7 @@ export async function deriveHooks(
     if (
       staged.has(path) &&
       (!related.length ||
-        related.some((op) => !["replaceConfigFile", "setProperty", "removeProperty", "createSection"].includes(op.kind)))
+        related.some((op) => !["replaceConfigFile", "setProperty", "removeProperty", "createSection", "appendListItem", "removeListItem"].includes(op.kind)))
     )
       blocked("不支持与重命名或结构操作共同派生", { path });
     if (replacement >= 0 || rows.some((e) => e.target.ownership !== "key")) {

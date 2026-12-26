@@ -81,6 +81,65 @@ function sectionInsertionByte(document: RwmodDocument, sectionNode: SectionNode)
   return nextSection?.range.startByte ?? document.source.length;
 }
 
+export function selectOccurrence<T extends SectionNode | PropertyNode>(
+  nodes: readonly T[],
+  label: string,
+  occurrence?: number,
+): T {
+  const target = nodes[(occurrence ?? 1) - 1];
+  if (!target || (occurrence === undefined && nodes.length > 1)) {
+    const candidates = nodes.map((node, i) => String(i + 1) + "→行" + node.line).join("、");
+    throw new Error(label + (target ? " 出现多次，请指定序号" : " 未找到第 " + (occurrence ?? 1) + " 项") +
+      "，候选 " + (candidates || "无"));
+  }
+  return target;
+}
+
+export function createSectionEdit(
+  document: RwmodDocument,
+  input: {
+    section: string;
+    before?: string | undefined;
+    sectionOccurrence?: number | undefined;
+    properties?: readonly { key: string; value: string }[] | undefined;
+  },
+): TextEdit | undefined {
+  const { section, before, sectionOccurrence, properties } = input;
+  if (!before && sectionOccurrence) throw new Error("节锚点序号需要 before");
+  const sections = document.nodes.filter((node): node is SectionNode => node.kind === "section");
+  const named = (name: string) => sections.filter(node => equal(node.name, name, false));
+  const anchors = before ? named(before) : [];
+  if (before && !anchors.length) {
+    const candidates = sections.slice(0, 8).map(node => "[" + node.name + "] 行" + node.line);
+    throw new Error("节锚点 [" + before + "] 未找到，候选 " + (candidates.join("、") || "无"));
+  }
+  const anchor = before ? selectOccurrence(anchors, "节锚点 [" + before + "]", sectionOccurrence) : undefined;
+  const existing = named(section);
+  if (existing.length) {
+    const header = selectOccurrence(existing, "目标节 [" + section + "]");
+    const end = sectionInsertionByte(document, header);
+    const body = document.nodes.filter(node => node.range.startByte > header.range.startByte &&
+      node.range.startByte < end && node.kind !== "blank" && node.kind !== "comment");
+    if (properties && header.name === section && (!anchor || header.line < anchor.line) &&
+      body.length === properties.length && body.every((node, i) => node.kind === "property" &&
+        node.key === properties[i]!.key && node.rawValue.trim() === properties[i]!.value.trim())) return undefined;
+    throw new Error("节已存在：[" + section + "] 行" + header.line + "，内容或位置冲突");
+  }
+  let position = anchor ? document.nodes.indexOf(anchor) : document.nodes.length;
+  // 与锚点相邻的说明留在原节标题前。
+  if (anchor) while (document.nodes[position - 1]?.kind === "comment") position--;
+  const offset = document.nodes[position]?.range.startByte ?? document.source.length;
+  const previous = document.nodes[position - 1];
+  const eol = document.predominantLineEnding;
+  const prefix = previous && previous.range.startByte < previous.range.endByte ?
+    (previous.lineEnding ? "" : eol) + (previous.kind === "blank" ? "" : eol) : "";
+  const lines = ["[" + section + "]", ...(properties ?? []).map(({ key, value }) => key + ":" + value)];
+  return {
+    range: { startByte: offset, endByte: offset },
+    newText: prefix + lines.join(eol) + eol + (anchor ? eol : ""),
+  };
+}
+
 function propertyStyle(document: RwmodDocument, section: SectionNode): ":" | "=" {
   const end = sectionInsertionByte(document, section);
   const property = document.nodes.find((node): node is PropertyNode => node.kind === "property" &&
@@ -105,9 +164,8 @@ export function setPropertyEdit(
   if (sectionNode === undefined && selector.sectionOccurrence !== undefined) throw new Error(`未找到节 [${selector.section}] 的第 ${selector.sectionOccurrence} 次出现`);
   if (sectionNode === undefined) {
     const eol = document.predominantLineEnding;
-    const needsLeadingEol =
-      document.source.length > 0 &&
-      !document.source.subarray(Math.max(0, document.source.length - 2)).some((byte) => byte === 0x0a || byte === 0x0d);
+    const last = document.nodes.at(-1);
+    const needsLeadingEol = last && last.range.startByte < last.range.endByte && !last.lineEnding;
     const prefix = needsLeadingEol ? eol : "";
     return {
       range: { startByte: document.source.length, endByte: document.source.length },

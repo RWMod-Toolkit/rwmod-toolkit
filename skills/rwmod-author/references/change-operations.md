@@ -6,6 +6,9 @@
 | `writeTemplate` | path（`.template`）、完整 content | 新建或修改 `all-units.template` 影响范围存在遮蔽时需 `globalTemplate`；普通单位套模板应写 `[core] copyFrom` |
 | `setProperty` | path、section、key、value、occurrence、可选 sectionOccurrence | 无 |
 | `removeProperty` | path、section、key、occurrence、可选 sectionOccurrence | 无 |
+| `createSection` | path、section，可选 before、sectionOccurrence、有序 properties | before 为节名。重复锚点用 sectionOccurrence 指定第几节 |
+| `appendListItem` | path、section、key、value，可选 before、sectionOccurrence、occurrence、overrideInherited | before 为同一列表中的完整项 |
+| `removeListItem` | path、section、key、value，可选 sectionOccurrence、occurrence、overrideInherited | 删除最后一项写 NONE，保留键和覆盖关系 |
 | `renameSection` | path、section、newSection、可选 sectionOccurrence | 默认重命名全部同名节，序号只改指定节 |
 | `removeEmptySection` | path、section | 只允许删除确实为空的命名节 |
 | `removeSection` | path、section、sectionOccurrence、comments | 整节删除。重复节用 1 起算的节序号，区分 `comments: keep` 和 `comments: remove` |
@@ -24,3 +27,25 @@
 
 多行值须使用原版三引号语法。计划必须来自当前项目扫描，不能手工伪造 `baseProjectHash` 或 `planHash`。同一计划只能在基线未变化时应用。
 修改 `all-units.template` 的计划自动携带 `metadata.templateImpact`，列出直接消费者、被更近模板遮蔽的单位数和遮蔽模板。多个显式模板在 `[core] copyFrom` 中以逗号分隔。
+
+## 插入节和登记行动
+
+下面的操作在已有的 `hiddenAction_finish` 前插入一个新节，再将它加入 `hiddenAction_submit` 的行动链。多个属性按数组顺序写入。新节使用单行值，多行内容追加 `setProperty`。只需追加空节时可省略 `properties` 和 `before`。
+
+```json
+[
+  {
+    "kind": "createSection", "path": "unit.ini",
+    "section": "hiddenAction_signal", "before": "hiddenAction_finish",
+    "properties": [{"key":"addEnergy","value":"1"}]
+  },
+  {
+    "kind": "appendListItem", "path": "unit.ini", "section": "hiddenAction_submit",
+    "key": "alsoTriggerAction", "value": "signal", "before": "finish"
+  }
+]
+```
+
+列表支持 `alsoTriggerAction`、`alsoQueueAction`、`spawnUnits` 和 `produceUnits`。行动项写行动名，生成单位项包含完整数量及参数。匹配时忽略首尾空白和普通行动名的大小写，宏与单位参数按原文核对。重复节和键分别指定从 1 开始的 `sectionOccurrence`、`occurrence`。重复列表项、缺失锚点、已有项位置冲突或无法可靠拆分时，先核对候选与原文。
+
+默认只改目标文件已有的列表。修改模板时指定模板路径，单个单位覆盖继承列表时指定单位路径并设置 `overrideInherited:true`。原本没有列表时用 `setProperty`。用 `change inspect --view effective-summary` 查影响数量和代表单位，`--view effective` 分页核对完整消费路径。带属性的同内容节和已就位的列表项重复提交可得到空差异，`changedFileCount` 为 0 时无需应用。
