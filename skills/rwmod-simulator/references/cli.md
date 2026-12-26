@@ -137,3 +137,7 @@ condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","exp
 ### 场景片段
 
 把公共开局保存为同目录的 open.rwfrag.json，例如 `{"steps":[{"type":"wait","ticks":{"$param":"ticks"}}]}`。在场景 steps 中写 `{"type":"include","path":"open.rwfrag.json","params":{"ticks":130}}`。参数只替换完整值，子片段可继续传参。sim scenario-check 在启动前校验，返回步数和片段数。片段内容与参数参与场景标识，失败时按 source.path 和零基 source.step 回查。用 waitUntil 等就绪条件，固定帧本身需要验证时保留 wait。
+
+### 小结与拒绝
+
+`sim run … --summary --json` 返回 counts、首个失败、逐场 runId 与证据可用性。timingMs.batchWall 是批次墙钟，cumulative 是各场耗时之和；ready 包含在 startup 内。断言总数包含 expectRejection，不要重复相加。行动未被接受且未声明预期拒绝时场景失败；用 `sim run-read <run-文件名.json> --full` 复查完整证据。

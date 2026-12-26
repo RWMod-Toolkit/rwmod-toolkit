@@ -1010,10 +1010,11 @@ export async function runSimulatorCommand(
   }
 
   if (subcommand === "run") {
+    const batchStart = performance.now();
     assertNoUnknownOptions(
       arguments_,
       ["project", "local-config", "map", "seed", "timeout-ms", "jobs", "ai-difficulty", "no-nukes", "plan", "candidate-plan", "scenario-id", "wait-timeout-ms", "startup-timeout-ms"],
-      ["unsafe-dev", "measure-engine-ticks", "compact", "progress"],
+      ["unsafe-dev", "measure-engine-ticks", "compact", "summary", "progress"],
     );
     const selectedIds = [...new Set(optionValues(arguments_, "scenario-id"))];
     if (arguments_.positionals.length === 0 && selectedIds.length === 0) throw new CliUsageError("sim run 请提供场景路径或 --scenario-id");
@@ -1307,6 +1308,7 @@ export async function runSimulatorCommand(
               savedRecordPath = recordPath;
             } catch (failure) { recordError = errorRecord(failure); }
           }
+          timingMs["total"] = Date.now() - Date.parse(startedAt);
           return {
             evidence: batchEvidence(null), initialStateHash: null, dependencyHash: null, engineBuildHash: null,
             ok: false, phase, timingMs, stop: started ? stop : null, inputChanges, recordPath: savedRecordPath, runId: savedRecordPath === null ? null : basename(savedRecordPath),
@@ -1345,8 +1347,24 @@ export async function runSimulatorCommand(
         }
       }
       const snapshot = await sharedPreparation?.catch(() => undefined);
-      const report = {
-        timingMs: { project: projectMs, inputs: snapshot?.inputMs ?? null },
+      const timingMs = {
+        project: projectMs, inputs: snapshot?.inputMs ?? null,
+        batchWall: Math.round(performance.now() - batchStart),
+        cumulative: runs.reduce((sum, r) => sum + (r.timingMs["total"] ?? 0), 0),
+      };
+      const first = runs.find(run => !run.ok);
+      const report = arguments_.flags.has("summary") ? {
+        counts: { ...counts, assertions: runs.reduce((sum, run) => sum + run.assertionCount, 0) },
+        jobs, timingMs, projectHash,
+        firstFailure: first ? { scenario: first.scenario, phase: first.phase,
+          ...(first.error && { ...briefError(first.error), message: first.error.message.split(/\r?\n/u)[0]?.slice(0, 512) }) } : null,
+        runs: runs.map(run => ({
+          scenario: run.scenario, runId: run.runId, ok: run.ok, phase: run.phase, assertionCount: run.assertionCount,
+          expectedRejectionCount: run.expectedRejectionCount, observationOnly: run.observationOnly,
+          evidenceWritten: run.evidenceWritten, ...(run.error && { error: briefError(run.error) }),
+        })),
+      } : {
+        timingMs,
         inputs: snapshot ? { verification: "host-isolated", dependencyHash: snapshot.dependencyHash, sources: snapshot.dependencies.map(({ sourcePath: _, ...item }) => item) } : null,
         projectId: index.config.projectId, projectHash, plan, toolkit, jobs, counts, failureGroups: [...groups.values()],
         evidenceSummary: runs.map(run => ({

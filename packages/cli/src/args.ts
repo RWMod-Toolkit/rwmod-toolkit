@@ -19,6 +19,7 @@ const BOOLEAN_OPTIONS = new Set([
   "onion",
   "diff",
   "compact",
+  "summary",
   "replace-palette",
   "alpha",
   "include-specs",

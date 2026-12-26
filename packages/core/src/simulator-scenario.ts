@@ -1020,7 +1020,7 @@ class ScenarioExecution {
             if (response.unitId !== payload.unitId || response.actionId !== payload.actionId || response.operation !== payload.operation) {
               scenarioError("scenario_invalid_response", "队列响应与请求目标不匹配");
             }
-            if (!response.accepted) rejection = response.failureReason;
+            if (!response.accepted) rejection = response.failureReason ?? "action_rejected";
           }
           result = response as JsonValue;
         } catch (error) {
@@ -1028,6 +1028,8 @@ class ScenarioExecution {
           rejection = error.code;
           result = { code: error.code, message: error.message, details: error.details ?? null };
         }
+        if (rejection !== null && !step.expectRejection)
+          scenarioError("scenario_action_rejected", "行动意外被拒绝：" + rejection, { remoteCode: rejection, result });
         if (step.expectRejection) {
           const passed = rejection === step.expectRejection;
           this.assertions.push({
