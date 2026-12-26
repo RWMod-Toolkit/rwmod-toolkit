@@ -10,6 +10,7 @@ import {
   type HookRule,
   type HookEvent,
   type HookTarget,
+  type HookToolResult,
   type JsonValue,
 } from "@rwmod/schema";
 import { normalizeRelativePath, normalizeMutableProjectPath, resolveWritableInsideRoot } from "./paths.js";
@@ -30,6 +31,12 @@ export type Binding = {
   owned: Record<string, string>;
   prior?: Record<string, string[]>;
   cache: Record<string, Record<string, string>>;
+  replay?: Record<string, {
+    projectHash: string;
+    transactionId: string | null;
+    agreed: string[];
+    diagnostics: HookToolResult["diagnostics"];
+  }>;
 };
 export type Registry = {
   apiVersion: 1;
@@ -40,7 +47,8 @@ export type Registry = {
   last?: { projectHash: string; transactionId: string; restored: boolean; checked?: string[]; inputs?: string };
 };
 export type InstalledRule = { captureRule?: HookRule; planCheck?: boolean; rule: HookRule; binding: Binding; folder: string; data: Map<string, unknown> };
-export type HookContext = { registry: Registry; rules: InstalledRule[]; inactive: InstalledRule[]; packageInputs: Record<string, string>; fingerprint: string; inputs: string };
+type FileTiming = { fileReadMs: number; fileHashMs: number };
+export type HookContext = FileTiming & { registry: Registry; rules: InstalledRule[]; inactive: InstalledRule[]; packageInputs: Record<string, string>; fingerprint: string; inputs: string; loadMs: number };
 export type HookTrigger = HookEvent | "check";
 export const json = (value: unknown): JsonValue => JSON.parse(JSON.stringify(value));
 export const digest = (value: unknown) => sha256(canonicalJson(json(value)));
@@ -119,6 +127,24 @@ export async function saveRegistry(index: ProjectIndex, reg: Registry) {
   if (body !== (await optional(path))) await atomic(path, body);
   if (!active && prior !== undefined) await rm(flag, { force: true });
 }
+
+async function acquireHookLock(root: string, action: string) {
+  const existing = await optional(await resolveWritableInsideRoot(root, PROJECT_WRITE_LOCK_PATH));
+  const recoverStale = !!existing && /"operation"\s*:\s*"hooks\.(install|disable|uninstall|cache)"/u.test(existing);
+  return acquireProjectLock(root, "hooks." + action, { recoverStale });
+}
+
+export async function saveUnchangedCache(index: ProjectIndex, registry: Registry, prior: string) {
+  if (digest(registry) === prior) return;
+  const lock = await acquireHookLock(index.root, "cache");
+  try {
+    const current = await registered(index);
+    if (!current || digest(current) !== prior) blocked("同步期间登记已更新，请重试");
+    await saveRegistry(index, registry);
+  } finally {
+    await lock.release();
+  }
+}
 async function file(root: string, path: string) {
   const full = await resolveWritableInsideRoot(root, path);
   const info = await stat(full);
@@ -167,39 +193,56 @@ async function inspectPackage(
   manifest: string,
   trust: boolean,
   installed?: Binding,
+  timing: FileTiming = { fileReadMs: 0, fileHashMs: 0 },
+  runtimes = new Map<string, string>(),
 ) {
+  async function read(path: string, root?: string) {
+    const start = performance.now();
+    const bytes = await (root ? file(root, path) : readFile(path));
+    const hashStart = performance.now();
+    timing.fileReadMs += hashStart - start;
+    const hash = sha256(bytes);
+    timing.fileHashMs += performance.now() - hashStart;
+    return { bytes, hash };
+  }
   if (
     !manifest.startsWith(".rwmod/hooks/") ||
     normalizeRelativePath(manifest) !== manifest ||
     /[:\\]|[ .](?:\/|$)/u.test(manifest)
   )
     blocked("清单应位于 .rwmod/hooks/ 下");
-  const bytes = await file(index.root, manifest);
-  const manifestHash = sha256(bytes);
+  const { bytes, hash: manifestHash } = await read(manifest, index.root);
   if (installed && digest([manifestHash, installed.executables]) !== installed.digest)
     blocked("规则清单已变化，请重新 install：" + installed.id);
   const parsed = HookManifestSchema.parse(JSON.parse(text(bytes).replace(/^\uFEFF/u, "")));
   const rules = "rules" in parsed ? parsed.rules : [parsed];
+  if ("rules" in parsed && parsed.scenarios) {
+    for (const rule of rules) rule.scenarios = [...parsed.scenarios, ...(rule.scenarios ?? [])];
+  }
   const folder = dirname(await resolveWritableInsideRoot(index.root, manifest));
   const executables: Record<string, string> = {};
   const data = new Map<string, { value: unknown; hash: string }>();
   for (const rule of rules) {
     for (const s of rule.reads)
       if (s.mode === "data" && !data.has(s.path)) {
-        const raw = await file(folder, s.path);
-        data.set(s.path, { hash: sha256(raw), value: JSON.parse(text(raw).replace(/^\uFEFF/u, "")) });
+        const { bytes, hash } = await read(s.path, folder);
+        data.set(s.path, { hash, value: JSON.parse(text(bytes).replace(/^\uFEFF/u, "")) });
       }
     const c = rule.compute;
     if (c.op !== "tool") continue;
     if (!trust) blocked("该规则运行本机可信程序，未隔离文件系统。安装时需显式提供 --trust-tool", { ruleId: rule.id });
     const runtime = await runtimePath(folder, c);
-    for (const dep of [c.entry, ...c.dependencies]) executables["file:" + dep] ??= sha256(await file(folder, dep));
-    if (c.interpreter) executables["runtime:" + c.interpreter] ??= sha256(await readFile(runtime));
+    for (const dep of [c.entry, ...c.dependencies]) executables["file:" + dep] ??= (await read(dep, folder)).hash;
+    if (c.interpreter) {
+      const hash = runtimes.get(runtime) ?? (await read(runtime)).hash;
+      runtimes.set(runtime, hash);
+      executables["runtime:" + c.interpreter] = hash;
+    }
   }
   return {
     id: parsed.id,
     version: parsed.version,
-    digest: digest([sha256(bytes), executables]),
+    digest: digest([manifestHash, executables]),
     rules,
     folder,
     executables,
@@ -211,15 +254,17 @@ export async function loadHooks(
   event: HookTrigger,
   candidate?: ProjectIndex,
 ): Promise<HookContext | undefined> {
+  const start = performance.now();
   const registry = await registered(index);
   if (!registry?.packages.some((p) => p.enabled)) return;
   const rules: InstalledRule[] = [], inactive: InstalledRule[] = [];
   const planChecks: InstalledRule[] = [];
   const sources = [];
+  const timing = { fileReadMs: 0, fileHashMs: 0 }, runtimes = new Map<string, string>();
   const packageInputs: Record<string, string> = {};
   const seen = new Set<string>();
   for (const binding of registry.packages.filter((p) => p.enabled)) {
-    const pkg = await inspectPackage(index, binding.manifest, Object.keys(binding.executables).length > 0, binding).catch(
+    const pkg = await inspectPackage(index, binding.manifest, Object.keys(binding.executables).length > 0, binding, timing, runtimes).catch(
       (error) => blocked("已登记的钩子包无法核验：" + binding.id + "，" + String(error), { packageId: binding.id }),
     );
     if (pkg.digest !== binding.digest || pkg.id !== binding.id)
@@ -256,7 +301,8 @@ export async function loadHooks(
     }
   }
   if (rules.some((item) => item.rule.kind === "derive")) rules.push(...planChecks);
-  return { registry, rules, inactive, packageInputs, inputs: digest(sources), fingerprint: digest([2, sources, registry.packages.map((b) => b.owned)]) };
+  return { registry, rules, inactive, packageInputs, inputs: digest(sources), fingerprint: digest([2, sources, registry.packages.map((b) => b.owned)]),
+    fileReadMs: Math.round(timing.fileReadMs), fileHashMs: Math.round(timing.fileHashMs), loadMs: Math.round(performance.now() - start) };
 }
 export function attest(registry: Registry, payload: unknown) {
   return createHmac("sha256", registry.key)
@@ -277,10 +323,7 @@ export async function manageHooks(
 ) {
   const { loadProjectConfig } = await import("./config.js");
   const loaded = await loadProjectConfig(project);
-  const lockPath = await resolveWritableInsideRoot(loaded.root, PROJECT_WRITE_LOCK_PATH);
-  const existing = await optional(lockPath);
-  const recoverStale = !!existing && /"operation"\s*:\s*"hooks\.(install|disable|uninstall)"/u.test(existing);
-  const lock = await acquireProjectLock(loaded.root, "hooks." + request.action, { recoverStale });
+  const lock = await acquireHookLock(loaded.root, request.action);
   try {
     const index = await scanProject(loaded.configPath);
     const registry: Registry = (await registered(index, request.action === "install")) ?? {
@@ -316,6 +359,7 @@ export async function manageHooks(
           owned: {},
           ...(old?.prior ? { prior: old.prior } : {}),
           cache: old?.digest === p.digest ? old.cache : {},
+          ...(old?.replay && old.digest === p.digest ? { replay: old.replay } : {}),
         };
         for (const r of p.rules)
           for (const t of expandHookTargets(index, r).writes) {
@@ -357,6 +401,10 @@ export async function manageHooks(
     const changed = before !== digest(registry.packages);
     if (changed) {
       registry.key = randomBytes(32).toString("hex");
+      for (const binding of registry.packages) {
+        binding.cache = {};
+        delete binding.replay;
+      }
       delete registry.last;
     }
     await saveRegistry(index, registry);
@@ -365,7 +413,7 @@ export async function manageHooks(
     await lock.release();
   }
 }
-const summary = ({ id, version, manifest, digest, enabled, auto, executables }: Binding) => ({
+export const summary = ({ id, version, manifest, digest, enabled, auto, executables }: Binding) => ({
   id,
   version,
   manifest,
@@ -374,11 +422,10 @@ const summary = ({ id, version, manifest, digest, enabled, auto, executables }: 
   auto,
   trustedExternal: Object.keys(executables).length > 0,
 });
-type ExplainOptions = { target?: string; sectionPrefix?: string; limit?: number };
+export type ExplainOptions = { target?: string; unit?: string; section?: string; key?: string; sectionPrefix?: string; limit?: number };
 
-function explainRule(index: ProjectIndex, item: InstalledRule, options: ExplainOptions) {
+export function explainRule(index: ProjectIndex, item: InstalledRule, options: ExplainOptions, targets: HookTarget[]) {
   const limit = options.limit ?? 10;
-  const targets = item.rule.writes.filter(t => !options.target || t.as === options.target || t.path === options.target);
   const inputs = item.rule.reads.map(s => {
     const stats: Record<string, CollectionStats> = {};
     const input = selectInput(index, s, item.data, stats);
@@ -426,19 +473,9 @@ export async function automaticHooks(index: Pick<ProjectIndex, "root" | "config"
   return registry?.packages.filter(p => p.enabled && p.auto.includes(event)).map(summary) ?? [];
 }
 
-export async function hookStatus(index: Pick<ProjectIndex, "root" | "config"> | ProjectIndex, id?: string, options: ExplainOptions = {}) {
-  const registry = await registered(index, !id);
+export async function hookList(index: Pick<ProjectIndex, "root" | "config">) {
+  const registry = await registered(index, true);
   const directory = dirname(registryFile(index.root));
-  if (id) {
-    const ctx = await loadHooks(index, "check");
-    const rules = ctx?.rules
-      .filter(({ rule, binding }) => (rule.id === id || binding.id === id) &&
-        (!options.target || rule.writes.some(t => t.as === options.target || t.path === options.target)))
-      .map(item => ({ rule: item.rule, package: summary(item.binding),
-        ...("configFiles" in index ? explainRule(index, item, options) : {}) }));
-    if (!rules?.length) blocked("未找到启用的规则、包或指定目标：" + id);
-    return { directory, rules, last: registry?.last ?? null };
-  }
   const unregistered = [];
   const home = await resolveWritableInsideRoot(index.root, ".rwmod/hooks");
   const entries = await readdir(home, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -526,6 +563,9 @@ export async function recordHookRestore(
     }
   }
   reg.last = { transactionId, projectHash: index.projectHash, restored: true, ...(context ? { inputs: context.inputs } : {}) };
-  for (const b of reg.packages) b.cache = {};
+  for (const b of reg.packages) {
+    b.cache = {};
+    delete b.replay;
+  }
   await saveRegistry(index, reg);
 }

@@ -10,8 +10,8 @@ import { scanProject } from "./scan.js";
 import { runWithVisualActivity } from "./visual-client.js";
 import type { ProjectIndex } from "./types.js";
 
-export { automaticHooks, hookStatus, manageHooks } from "./hook-registry.js";
-export { hookGraph } from "./hook-engine.js";
+export { automaticHooks, manageHooks } from "./hook-registry.js";
+export { hookGraph, hookStatus, hookVerification } from "./hook-engine.js";
 export { HookError } from "./hook-selectors.js";
 
 export async function syncHooks(
@@ -20,11 +20,14 @@ export async function syncHooks(
   options: {
     apply?: boolean;
     previewOnly?: boolean;
+    full?: boolean;
     signal?: AbortSignal;
     applyPlan?: typeof applyChangePlan;
   } = {},
 ) {
-  const result = await prepareHookSync(index, event, options.signal);
+  const result = await prepareHookSync(index, event, options.signal, {
+    full: options.full === true, publishUnchanged: !options.previewOnly,
+  });
   if (!result.plan || options.previewOnly || !(options.apply ?? result.auto)) return result;
   if (!index.config.permissions.write)
     blocked("项目未开启写入，请先使用包含实际修改的首次授权计划", { projectId: index.config.projectId });

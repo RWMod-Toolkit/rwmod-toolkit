@@ -7,7 +7,7 @@ const name = z
   .min(1)
   .max(256)
   .regex(/^[^\r\n\0]+$/u);
-const id = name.refine((s) => !["__proto__", "constructor", "prototype", "$rule", "$target"].includes(s) && !/[\\/]/u.test(s));
+const id = name.refine((s) => !["__proto__", "constructor", "prototype", "$rule", "$target", "$scope", "$upstream"].includes(s) && !/[\\/]/u.test(s));
 const positive = z.number().int().positive().safe();
 const pattern = RelativePathSchema.refine((p) => !/[:\\]|(?:^|\/)\.|[ .](?:\/|$)|\/{2}|\/$/u.test(p), "使用规范的模组内相对路径");
 const path = pattern.refine(
@@ -48,6 +48,7 @@ export const HookReadSchema = z.discriminatedUnion("mode", [
       effective: z.boolean().default(false),
       includeTemplates: z.boolean().optional(),
       minMatches: z.number().int().nonnegative().safe().optional(),
+      minConsumers: positive.optional(),
     })
     .strict(),
   z.object({ as: id, mode: z.literal("data"), path }).strict(),
@@ -107,10 +108,15 @@ const compute = z.discriminatedUnion("op", [
       interpreter: name.optional(),
       args: z.array(name).max(32).default([]),
       dependencies: z.array(path).default([]),
+      deterministic: z.object({ inputsComplete: z.literal(true), environment: name }).strict().optional(),
       timeoutMs: positive.max(60000).default(5000),
     })
     .strict(),
 ]);
+const scenarios = z.array(z.object({
+  path: RelativePathSchema.refine(p => /^(?:tests\/simulator|\.rwmod\/simulator\/scenarios)\/.+\.rwsim\.json$/iu.test(p)),
+  assertions: z.array(name).max(256).default([]),
+}).strict()).max(128).optional();
 export const HookRuleSchema = z
   .object({
     apiVersion: z.literal(1),
@@ -119,6 +125,7 @@ export const HookRuleSchema = z
     kind: z.enum(["derive", "check"]),
     events: z.array(HookEventSchema).nonempty().default(["plan", "sync"]),
     dependsOn: z.array(id).default([]),
+    scenarios,
     reads: z.array(HookReadSchema).max(4096),
     writes: z.array(HookTargetSchema).max(4096).default([]),
     compute,
@@ -138,6 +145,8 @@ export const HookRuleSchema = z
     const inputs = new Set(r.reads.map((s) => s.as)),
       outputs = new Set(r.writes.map((s) => s.as));
     if (inputs.size !== r.reads.length || outputs.size !== r.writes.length) issue("输入或输出槽重名");
+    for (const s of r.reads) if (s.mode === "collection" && s.minConsumers && (!s.effective || s.targetKind))
+      issue("minConsumers 仅用于有效属性集合");
     if ((r.kind === "derive") !== !!outputs.size || (r.kind === "check" && !["tool", "assert"].includes(r.compute.op)))
       issue("派生必须有目标，检查不能写入");
     if (r.compute.op !== "tool" && (r.compute.op === "assert" ? outputs.size !== 0 : outputs.size !== 1))
@@ -181,6 +190,7 @@ export const HookManifestSchema = z.union([
       apiVersion: z.literal(1),
       id,
       version: name.default("1"),
+      scenarios,
       rules: z.array(HookRuleSchema).min(1).max(1024),
     })
     .strict(),

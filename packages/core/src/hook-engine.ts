@@ -1,4 +1,4 @@
-import { matchesGlob } from "node:path";
+import { dirname, matchesGlob } from "node:path";
 import { applyTextEdits, setPropertyEdit, type TextEdit } from "@rwmod/parser";
 import { sha256 } from "@rwmod/schema";
 import type { ChangeOperation, ChangePlan, HookTarget, HookRead, HookToolResult, JsonValue } from "@rwmod/schema";
@@ -6,16 +6,22 @@ import { inheritancePath, resolveEffective } from "./effective.js";
 import { scanProject } from "./scan.js";
 import { pathKey, normalizeMutableProjectPath } from "./paths.js";
 import { calculate } from "./hook-compute.js";
-import { collectionMatcher, collectionFiles, fileReferences, blocked, configFile, HookError, lower, readTarget, selectInput, text, type CollectionStats, type TargetValue } from "./hook-selectors.js";
+import { collectionMatcher, collectionFiles, fileReferences, blocked, configFile, HookError, lower, readTarget, selectInput, selectorKey, text, type CollectionStats, type TargetValue } from "./hook-selectors.js";
 import {
   attest,
   digest,
+  explainRule,
   expandHookTargets,
+  hookList,
   json,
   loadHooks,
   saveRegistry,
+  saveUnchangedCache,
   rememberTarget,
+  registryFile,
+  summary,
   targetId,
+  type ExplainOptions,
   type HookContext,
   type HookTrigger,
   type InstalledRule,
@@ -178,7 +184,7 @@ function depends(index: ProjectIndex, s: HookRead, t: HookTarget) {
 function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, inactive: InstalledRule[], inspect = false) {
   const graph = new Map<string, Set<string>>();
   const edges = new Map<string, Evidence & { read: string; write: string; path: string }>();
-  const readers = new Map<HookRead, Dependency>();
+  const readers = new Map<string, Dependency>();
   const writers = [...rules, ...inactive].filter(item => item.rule.kind === "derive");
   const skipped = new Map<string, string>();
   for (const { rule } of rules) {
@@ -189,13 +195,14 @@ function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, in
     const deps = new Set(rule.dependsOn);
     for (const { rule: other } of writers) {
       for (const s of rule.reads) {
-        if (!readers.has(s)) readers.set(s, s.mode === "effective" || (s.mode === "collection" && (s.effective || s.targetKind))
+        const selector = selectorKey(s);
+        if (!readers.has(selector)) readers.set(selector, s.mode === "effective" || (s.mode === "collection" && (s.effective || s.targetKind))
           ? effectiveDependencies(index, s) : t => depends(index, s, t) ? {
               consumer: t.path, inheritance: [t.path], reason: "direct",
               ...("section" in s ? { section: s.section, key: s.key } : {}),
             } : undefined);
         for (const target of other.writes) {
-          const evidence = readers.get(s)!(target);
+          const evidence = readers.get(selector)!(target);
           if (!evidence) continue;
           deps.add(other.id);
           edges.set(rule.id + "\0" + other.id, { read: s.as, write: target.as, path: target.path, ...evidence });
@@ -206,9 +213,8 @@ function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, in
     }
     graph.set(rule.id, deps);
   }
-  const dependencies = inspect ? [...graph].flatMap(([reader, deps]) => [...deps].map(writer =>
-    ({ reader, writer, reason: "declared", ...edges.get(reader + "\0" + writer) }))) : [];
-  if (inspect) return { layers: [], skipped, dependencies };
+  const dependencies = [...graph].flatMap(([reader, deps]) => [...deps].map(writer =>
+    ({ reader, writer, reason: "declared", ...edges.get(reader + "\0" + writer) })));
   if (check) {
     for (let previous = -1; previous !== skipped.size;) {
       previous = skipped.size;
@@ -241,17 +247,89 @@ function ordered(index: ProjectIndex, rules: InstalledRule[], check: boolean, in
     return depth;
   }
   const layers: InstalledRule[][] = [];
-  for (const r of [...rules].sort((a, b) => a.rule.id.localeCompare(b.rule.id, "en"))) {
-    if (skipped.has(r.rule.id)) continue;
-    (layers[visit(r.rule.id)] ??= []).push(r);
+  try {
+    for (const r of [...rules].sort((a, b) => a.rule.id.localeCompare(b.rule.id, "en"))) {
+      if (skipped.has(r.rule.id)) continue;
+      (layers[visit(r.rule.id)] ??= []).push(r);
+    }
+  } catch (error) {
+    if (!inspect || !(error instanceof HookError)) throw error;
+    return { layers, skipped, dependencies, issue: { message: error.message, ...error.details } };
   }
   return { layers, skipped, dependencies };
 }
 
-export async function hookGraph(index: ProjectIndex) {
-  const rules = (await loadHooks(index, "check"))?.rules ?? [];
-  const { dependencies } = ordered(index, rules, false, [], true);
-  return { rules: rules.map(r => r.rule.id), edges: dependencies };
+function targetQuery(index: ProjectIndex, options: ExplainOptions) {
+  const { target, unit, section, key } = options;
+  const paths = unit ? index.symbols.filter(s => s.kind === "unit" && lower(s.name) === lower(unit)).map(s => s.path) : [];
+  if (unit && configFile(index, unit)) paths.push(unit);
+  const consumers = [...new Set(paths)].map(path => resolveEffective(index, path));
+  const property = (s?: string, k?: string) =>
+    (!section || (s && lower(s) === lower(section))) && (!key || (k && lower(k) === lower(key)));
+  const matches = (t: HookTarget) => {
+    if (target && t.as !== target && t.path !== target) return false;
+    if (unit && !consumers.some(c => c.inheritanceOrder.includes(t.path))) return false;
+    if (!section && !key) return true;
+    if (t.ownership === "key") return property(t.section, t.key);
+    const range = readTarget(index, t).range;
+    return range && configFile(index, t.path)?.document.nodes.some(n => n.kind === "property" &&
+      n.valueRange.startByte >= range.startByte && n.valueRange.endByte <= range.endByte && property(n.section, n.key));
+  };
+  return { matches, consumers: consumers.map(c => ({
+    path: c.path, inheritance: c.inheritanceOrder,
+    properties: c.properties.filter(p => property(p.section, p.key)).slice(0, options.limit ?? 10),
+  })) };
+}
+
+async function inspectRules(index: ProjectIndex, id: string | undefined, options: ExplainOptions, explain: boolean) {
+  const ctx = await loadHooks(index, "check");
+  const all = ctx?.rules ?? [];
+  const { layers, dependencies, issue } = ordered(index, all, false, [], true);
+  const { matches, consumers } = targetQuery(index, options);
+  const filtered = options.unit || options.section || options.key || options.target;
+  const selected = all.filter(item => (!id || id === item.rule.id || id === item.binding.id) &&
+    (!filtered || item.rule.writes.some(matches)));
+  if (!selected.length && explain) blocked("未找到启用的规则、包或指定目标", { id, ...options });
+  const paths = new Map(selected.map(({ rule }) => [rule.id, [rule.id]]));
+  for (const [reader, chain] of paths) {
+    for (const edge of dependencies) if (edge.reader === reader && !paths.has(edge.writer))
+      paths.set(edge.writer, [edge.writer, ...chain]);
+  }
+  const details = all.filter(item => paths.has(item.rule.id)).map(item => {
+    const { rule } = item;
+    const targets = rule.writes.filter(matches);
+    const layer = layers.findIndex(items => items.includes(item));
+    const fields = { id: rule.id, layer, chain: paths.get(rule.id), reads: rule.reads, writes: rule.writes };
+    try {
+      const { hashes, inputs, missing } = projection(index, item);
+      const values = Object.fromEntries(rule.writes.map(t => [t.as, readTarget(index, t)]));
+      const { changed, cache, saved } = ruleState(index, item, hashes, values, all, dependencies);
+      const when = rule.when;
+      const skipReason = missing && rule.kind === "derive" ? "optionalMissing"
+        : when?.input && digest(inputs[when.input]) !== digest(when.equals) ? "conditionFalse"
+        : cache === "hit" ? "cacheHit" : undefined;
+      return { ...fields, cache, changed, skipReason,
+        baseline: saved ? { projectHash: saved.projectHash, transactionId: saved.transactionId } : null,
+        ...(explain && selected.includes(item) ? { rule, package: summary(item.binding), ...explainRule(index, item, options, targets) } : {}) };
+    } catch (error) {
+      if (!(error instanceof HookError)) throw error;
+      return { ...fields, issue: { message: error.message, ...error.details } };
+    }
+  });
+  return { directory: dirname(registryFile(index.root)), consumers, details, rules: selected.map(item => item.rule.id),
+    edges: dependencies.filter(edge => paths.has(edge.reader)), last: ctx?.registry.last ?? null,
+    complete: !issue && !details.some(d => "issue" in d), ...(issue ? { issue } : {}) };
+}
+
+export async function hookGraph(index: ProjectIndex, id?: string, options: ExplainOptions = {}) {
+  return inspectRules(index, id, options, false);
+}
+
+export async function hookStatus(index: Pick<ProjectIndex, "root" | "config"> | ProjectIndex, id?: string, options: ExplainOptions = {}) {
+  if (!id && !Object.keys(options).length) return hookList(index);
+  if (!("configFiles" in index)) blocked("解释规则需要项目索引");
+  const { details, rules, ...rest } = await inspectRules(index, id, options, true);
+  return { ...rest, rules: details.filter(d => rules.includes(d.id)), upstream: details.filter(d => !rules.includes(d.id)) };
 }
 
 type Proposal = { target: HookTarget; prior: TargetValue; value: string; rules: string[] };
@@ -271,6 +349,10 @@ type Observation = {
   elapsedMs: number;
   projectionMs: number;
   computeMs: number;
+  prepareMs: number;
+  hashMs: number;
+  cache: string;
+  changed: string[];
   inputChanged: boolean;
   executed: boolean;
   outputChanged: boolean;
@@ -291,6 +373,10 @@ export type HookReport = {
   derived: { path: string; target: HookTarget; before: string; after: string; rules: string[] }[];
   scans: number;
   rescanMs: number;
+  graphMs: number;
+  loadMs: number;
+  fileReadMs: number;
+  fileHashMs: number;
   verifiedCount: number;
   skipped: { id: string; reason: string }[];
   complete: boolean;
@@ -334,20 +420,55 @@ function projection(index: ProjectIndex, item: InstalledRule) {
     sources: Record<string, unknown> = {},
     hashes: Record<string, string> = {};
   const collections: Record<string, CollectionStats> = {};
-  let missing = false, bytes = 0, rows = 0;
+  let missing = false, bytes = 0, rows = 0, hashMs = 0;
   for (const s of item.rule.reads) {
     const result = selectInput(index, s, item.data, collections);
     inputs[s.as] = result.value;
     sources[s.as] = { selector: s, ...result };
     // 工具可观察对象键序。位置变化也应使计划缓存失效，但不能因派生改变行号而误报业务输入漂移。
+    const start = performance.now();
     const serialized = JSON.stringify(sources[s.as]);
     hashes[s.as] = sha256(serialized);
+    hashMs += performance.now() - start;
     bytes += Buffer.byteLength(serialized);
     rows += Array.isArray(result.value) ? result.value.length : 1;
     missing ||= "missing" in result && result.missing === true;
   }
-  return { inputs, sources, hashes, missing, bytes, rows, collections };
+  return { inputs, sources, hashes, missing, bytes, rows, collections, hashMs };
 }
+
+function targetState(writes: HookTarget[], targets: Record<string, TargetValue>) {
+  return sha256(JSON.stringify([writes, targets]));
+}
+
+function ruleState(index: ProjectIndex, item: InstalledRule, hashes: Record<string, string>,
+  targets: Record<string, TargetValue>, rules: InstalledRule[], dependencies: ReturnType<typeof ordered>["dependencies"], full = false) {
+  const { rule, binding } = item;
+  const previous = Object.hasOwn(binding.cache, rule.id) ? binding.cache[rule.id] : undefined;
+  const upstream = dependencies.filter(edge => edge.reader === rule.id).map(({ writer }) => {
+    const source = rules.find(candidate => candidate.rule.id === writer);
+    return [writer, source?.rule.writes.map(t => [targetId(t), readTarget(index, t).value])];
+  });
+  const scope = rule.reads.map(s => {
+    if (s.mode === "effective") return resolveEffective(index, s.path).inheritanceOrder;
+    if (s.mode !== "collection") return;
+    return collectionFiles(index, s.path).map(file => s.effective || s.targetKind
+      ? [file.path, resolveEffective(index, file.path).inheritanceOrder] : file.path);
+  });
+  const state: Record<string, string> = {
+    ...hashes,
+    $rule: digest([3, rule.apiVersion, binding.digest, index.config, process.platform, process.arch, process.env["SystemRoot"]]),
+    $target: targetState(rule.writes, targets),
+    $scope: sha256(JSON.stringify(scope)),
+    $upstream: sha256(JSON.stringify(upstream)),
+  };
+  const changed = Object.keys(state).filter(k => previous?.[k] !== state[k]);
+  const saved = binding.replay?.[rule.id];
+  const cache = rule.compute.op !== "tool" ? "builtin" : !rule.compute.deterministic ? "notDeclared"
+    : full ? "forced" : !previous ? "first" : changed.length ? "changed" : !saved ? "noResult" : "hit";
+  return { state, changed, cache, previous, saved };
+}
+
 export async function deriveHooks(
   base: ProjectIndex,
   user: ProjectIndex,
@@ -356,10 +477,15 @@ export async function deriveHooks(
   ctx: HookContext,
   event: HookTrigger,
   signal?: AbortSignal,
+  full = false,
 ) {
   const start = performance.now();
-  const { layers, skipped } = ordered(user, ctx.rules, event === "check", ctx.inactive ?? []);
+  const { layers, skipped, dependencies } = ordered(user, ctx.rules, event === "check", ctx.inactive ?? []);
   const report: HookReport = {
+    graphMs: Math.round(performance.now() - start),
+    loadMs: ctx.loadMs,
+    fileReadMs: ctx.fileReadMs,
+    fileHashMs: ctx.fileHashMs,
     inactive: (ctx.inactive ?? []).map(i => i.rule.id),
     skipped: [...skipped].map(([id, reason]) => ({ id, reason })),
     complete: skipped.size === 0,
@@ -403,7 +529,8 @@ export async function deriveHooks(
       try {
         if (item.captureRule && current !== user && digest(expandHookTargets(current, item.captureRule).writes) !== digest(rule.writes))
           blocked("上游派生改变了捕获范围，请拆分同步或调整依赖", { ruleId: rule.id });
-        const { inputs, sources, hashes, missing, bytes, rows, collections } = projection(current, item);
+        const { inputs, sources, hashes, missing, bytes, rows, collections, hashMs } = projection(current, item);
+        const hashStart = performance.now();
         const targets: Record<string, TargetValue> = {};
         const targetHashes: Record<string, string> = {};
         for (const t of rule.writes) {
@@ -414,11 +541,13 @@ export async function deriveHooks(
           targets[t.as] = readTarget(user, t);
           targetHashes[targetId(t)] = digest(targets[t.as]!.value);
         }
-        const previous = binding.cache[rule.id];
-        const state: Record<string, string> = { ...hashes, $rule: digest([2, binding.digest]), $target: digest(targets) };
-        const changed = Object.keys(state).filter((k) => previous?.[k] !== state[k]);
+        const { previous, state, changed, cache, saved } = ruleState(current, item, hashes, targets, ctx.rules, dependencies, full);
         const obs: Observation = {
           collections,
+          cache,
+          changed,
+          hashMs: Math.round(hashMs + performance.now() - hashStart),
+          prepareMs: 0,
           ...(item.captureRule ? { expandedTargets: rule.writes } : {}),
           inputBytes: bytes,
           inputRows: rows,
@@ -463,8 +592,16 @@ export async function deriveHooks(
           if (when?.otherwise !== "clear") continue;
           if (rule.writes.some((t) => t.ownership !== "block")) blocked("条件清理只允许受管块");
           result = { edits: rule.writes.map((t) => ({ target: t.as, value: "" })), diagnostics: [] };
+        } else if (cache === "hit" && saved && !item.planCheck) {
+          // 只保留已与目标一致的槽，重放仍逐一经过所有权、冲突和重叠检查。
+          result = {
+            edits: rule.writes.filter(t => saved.agreed.includes(targetId(t))).map(t => ({ target: t.as, value: targets[t.as]!.value! })),
+            diagnostics: saved.diagnostics,
+          };
+          obs.reason = "cacheHit";
         } else if (
           rule.kind === "derive" &&
+          rule.compute.op !== "tool" &&
           event === "plan" &&
           previous &&
           when?.changedAny &&
@@ -478,7 +615,7 @@ export async function deriveHooks(
           obs.executed = true;
           if (obs.reason === "unchanged") obs.reason = "reconcile";
           try {
-            result = await calculate(base.root, item, inputs, targets, sources, event !== "check" && !item.planCheck, signal);
+            result = await calculate(base.root, item, inputs, targets, sources, event !== "check" && !item.planCheck, obs, signal);
           } finally { obs.computeMs = Math.round(performance.now() - computeStart); }
           report.verifiedCount++;
         }
@@ -549,7 +686,7 @@ export async function deriveHooks(
       } finally {
         if (observation) {
           observation.elapsedMs = Math.round(performance.now() - started);
-          if (!observation.executed) observation.skipReason = observation.reason;
+          if (!observation.executed) observation.skipReason = observation.reason.split(":")[0]!;
         }
       }
     }
@@ -603,7 +740,7 @@ export async function deriveHooks(
     }
     // 可观察位置变化时保留原始摘要，下一次计划须重新执行。
     if (item.rule.compute.op !== "tool")
-      obs.state["$target"] = digest(Object.fromEntries(item.rule.writes.map(t => [t.as, readTarget(current, t)])));
+      obs.state["$target"] = targetState(item.rule.writes, Object.fromEntries(item.rule.writes.map(t => [t.as, readTarget(current, t)])));
   }
   const operations = [...primary];
   for (const path of new Set(report.derived.map((e) => e.path))) {
@@ -695,17 +832,50 @@ export async function verifyHooks(index: ProjectIndex, plan: ChangePlan) {
   return { ctx, report };
 }
 
-export async function publishHooks(index: ProjectIndex, plan: ChangePlan, transactionId: string) {
+export async function hookVerification(index: ProjectIndex, plan: ChangePlan) {
+  if (plan.baseProjectHash !== index.projectHash) blocked("候选验证需要当前项目基线的计划");
   const verified = await verifyHooks(index, plan);
-  if (!verified) return;
-  const { ctx, report } = verified;
+  const scenarios = new Map<string, { rules: Set<string>; assertions: Set<string> }>();
+  for (const { rule } of verified?.ctx.rules ?? []) {
+    if (!verified?.report.rules.some(obs => obs.id === rule.id)) continue;
+    for (const scenario of rule.scenarios ?? []) {
+      const row = scenarios.get(scenario.path) ?? { rules: new Set<string>(), assertions: new Set<string>() };
+      row.rules.add(rule.id);
+      for (const assertion of scenario.assertions) row.assertions.add(assertion);
+      scenarios.set(scenario.path, row);
+    }
+  }
+  return {
+    directPaths: verified?.report.directPaths ?? [],
+    derivedPaths: [...new Set(verified?.report.derived.map(d => d.path))],
+    scenarios: [...scenarios].map(([path, row]) => ({ path, rules: [...row.rules], assertions: [...row.assertions] })),
+  };
+}
+
+export async function publishHookResults(index: ProjectIndex, ctx: HookContext, report: HookReport, transactionId?: string) {
+  if (!transactionId && !ctx.rules.some(({ rule }) => rule.compute.op === "tool" && rule.compute.deterministic)) return;
+  const prior = transactionId ? "" : digest(ctx.registry);
   for (const obs of report.rules) {
     const { rule, binding } = ctx.rules.find((i) => i.rule.id === obs.id)!;
+    if (rule.compute.op === "tool" && rule.compute.deterministic) {
+      if (obs.outputChanged || (!obs.executed && obs.cache !== "hit")) {
+        delete binding.replay?.[obs.id];
+      } else if (obs.executed || transactionId) {
+        (binding.replay ??= {})[obs.id] = {
+          projectHash: index.projectHash,
+          transactionId: transactionId ?? null,
+          agreed: obs.agreed,
+          diagnostics: report.diagnostics.filter(d => d.ruleId === obs.id).map(({ ruleId: _, source: __, ...d }) => d),
+        };
+      }
+    } else if (!transactionId) continue;
     binding.cache[obs.id] = obs.state;
+    if (!transactionId) continue;
     for (const t of rule.writes) {
       if (obs.agreed.includes(targetId(t))) rememberTarget(binding, targetId(t), digest(readTarget(index, t).value));
     }
   }
+  if (!transactionId) return saveUnchangedCache(index, ctx.registry, prior);
   ctx.registry.last = {
     projectHash: index.projectHash,
     transactionId,
@@ -714,4 +884,9 @@ export async function publishHooks(index: ProjectIndex, plan: ChangePlan, transa
     checked: report.rules.map((r) => r.id),
   };
   await saveRegistry(index, ctx.registry);
+}
+
+export async function publishHooks(index: ProjectIndex, plan: ChangePlan, transactionId: string) {
+  const verified = await verifyHooks(index, plan);
+  if (verified) await publishHookResults(index, verified.ctx, verified.report, transactionId);
 }

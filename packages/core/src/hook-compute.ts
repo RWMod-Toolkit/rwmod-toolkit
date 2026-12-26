@@ -12,7 +12,8 @@ import { digest, json, runtimePath, type InstalledRule } from "./hook-registry.j
 import { resolveWritableInsideRoot } from "./paths.js";
 
 type Tool = Extract<HookRule["compute"], { op: "tool" }>;
-async function runTool(root: string, item: InstalledRule, c: Tool, payload: string, signal?: AbortSignal) {
+async function runTool(root: string, item: InstalledRule, c: Tool, payload: string, timing: { prepareMs: number }, signal?: AbortSignal) {
+  const start = performance.now();
   const { folder, binding } = item;
   const parent = await resolveWritableInsideRoot(root, ".rwmod/hooks-state/tmp");
   await mkdir(parent, { recursive: true });
@@ -30,6 +31,7 @@ async function runTool(root: string, item: InstalledRule, c: Tool, payload: stri
     if (c.interpreter && sha256(await readFile(executable)) !== binding.executables["runtime:" + c.interpreter])
       blocked("钩子解释器已更换");
     const args = c.interpreter ? [join(cwd, c.entry), ...c.args] : c.args;
+    timing.prepareMs = Math.round(performance.now() - start);
     signal?.throwIfAborted();
     return await new Promise<HookToolResult>((resolve, reject) => {
       const win = process.platform === "win32";
@@ -132,6 +134,7 @@ export async function calculate(
   targets: Record<string, unknown>,
   sources: Record<string, unknown>,
   allowTools: boolean,
+  timing: { prepareMs: number },
   signal?: AbortSignal,
 ): Promise<HookToolResult> {
   const { rule } = item;
@@ -140,7 +143,7 @@ export async function calculate(
     if (!allowTools) blocked("只读检查不执行本机程序，请使用已授权的同步预演", { ruleId: rule.id });
     // 出站对象由已校验的规则和内置选择器构造。只序列化一次，避免对大量集合逐字段重复解析。
     const payload = JSON.stringify({ apiVersion: 1, ruleId: rule.id, inputs, targets, sources });
-    const result = await runTool(root, item, c, payload, signal);
+    const result = await runTool(root, item, c, payload, timing, signal);
     if (rule.kind === "check" && result.edits.length) blocked("检查规则不得返回编辑");
     return result;
   }

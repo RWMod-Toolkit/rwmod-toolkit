@@ -165,36 +165,72 @@ function decode(value: string, s: Extract<HookRead, { decode?: unknown }>) {
   return Number(v);
 }
 
-export type CollectionStats = { paths: number; loadable: number; skippedTemplates: number; matches: number; reason?: string };
+export type CollectionStats = { paths: number; loadable: number; skippedTemplates: number; matches: number; consumers?: number; reason?: string };
+function sectionRows(index: ProjectIndex, s: Collection) {
+  const value = [];
+  const matches = globMatcher(s.section);
+  const files = collectionFiles(index, s.path);
+  const loadable = files.filter(isLoadableEntry).length;
+  for (const file of files) {
+    if (s.targetKind) {
+      for (const r of fileReferences(index, file.path))
+        if (r.targetKind === s.targetKind && matches(r.section)) {
+          value.push({ path: file.path, section: r.section, key: r.propertyKey, value: r.target, ids: r.resolvedSymbolIds });
+        }
+    } else if (s.effective) {
+      const effective = resolveEffective(index, file.path);
+      if (effective.loadable || s.includeTemplates)
+        for (const p of effective.properties) if (matches(p.section)) value.push({ path: file.path, ...p });
+    } else
+      for (const n of file.document.nodes)
+        if (n.kind === "property" && matches(n.section)) {
+          value.push({ path: file.path, section: n.section, key: n.key, value: n.value, line: n.line });
+        }
+  }
+  const skippedTemplates = s.effective && !s.includeTemplates && !s.targetKind ? files.length - loadable : 0;
+  return { files, loadable, skippedTemplates, value };
+}
+
+const sections = new WeakMap<ProjectIndex, Map<string, ReturnType<typeof sectionRows>>>();
+const projections = new WeakMap<ProjectIndex, Map<string, ReturnType<typeof projectInput>>>();
+export function selectorKey(s: HookRead) {
+  const { as: _, ...selector } = s;
+  return JSON.stringify(selector);
+}
+
 export function selectInput(index: ProjectIndex, s: HookRead, data: Map<string, unknown>, stats?: Record<string, CollectionStats>) {
   if (s.mode === "data") return { value: data.get(s.path) };
+  let cache = projections.get(index);
+  if (!cache) projections.set(index, cache = new Map());
+  const key = selectorKey(s);
+  const projection = cache.get(key) ?? projectInput(index, s);
+  cache.set(key, projection);
+  if ("summary" in projection && projection.summary) {
+    if (stats) stats[s.as] = projection.summary;
+    return { value: projection.value };
+  }
+  return projection;
+}
+
+function projectInput(index: ProjectIndex, s: Exclude<HookRead, { mode: "data" }>) {
   if (s.mode === "collection") {
-    const value = [];
-    const matches = collectionMatcher(s);
-    const files = collectionFiles(index, s.path);
-    const loadable = files.filter(isLoadableEntry).length;
-    for (const file of files) {
-      if (s.targetKind) {
-        for (const r of fileReferences(index, file.path))
-          if (r.targetKind === s.targetKind && matches(r.section, r.propertyKey)) {
-            value.push({ path: file.path, section: r.section, key: r.propertyKey, value: r.target, ids: r.resolvedSymbolIds });
-          }
-      } else if (s.effective) {
-        const effective = resolveEffective(index, file.path);
-        if (effective.loadable || s.includeTemplates)
-          for (const p of effective.properties) if (matches(p.section, p.key)) value.push({ path: file.path, ...p });
-      } else
-        for (const n of file.document.nodes)
-          if (n.kind === "property" && matches(n.section, n.key)) {
-            value.push({ path: file.path, section: n.section, key: n.key, value: n.value, line: n.line });
-          }
-    }
-    const skippedTemplates = s.effective && !s.includeTemplates && !s.targetKind ? files.length - loadable : 0;
+    let cache = sections.get(index);
+    if (!cache) sections.set(index, cache = new Map());
+    const prefix = JSON.stringify([s.path, s.section, s.targetKind, s.effective, s.includeTemplates]);
+    const rows = cache.get(prefix) ?? sectionRows(index, s);
+    cache.set(prefix, rows);
+    const { files, loadable, skippedTemplates } = rows;
+    const matches = globMatcher(s.key);
+    const value = s.key ? rows.value.filter(row => matches(row.key)) : rows.value;
+    const consumers = s.effective && !s.targetKind
+      ? [...new Set(value.map(row => row.path))].filter(path => resolveEffective(index, path).loadable).length : undefined;
     const summary = { paths: files.length, loadable, skippedTemplates, matches: value.length,
+      ...(consumers === undefined ? {} : { consumers }),
       ...(value.length ? {} : { reason: !files.length ? "noPaths" : skippedTemplates === files.length ? "templatesExcluded" : "noMatchingKeys" }) };
-    if (stats) stats[s.as] = summary;
     if (value.length < (s.minMatches ?? 0)) blocked("集合输入未达到最小命中数：" + s.as, { selector: s, ...summary });
-    return { value };
+    if (s.minConsumers && (consumers ?? 0) < s.minConsumers)
+      blocked("有效消费者数量不足：" + s.as, { selector: s, ...summary });
+    return { value, summary };
   }
   const doc = configFile(index, s.path)?.document;
   if (doc) {
