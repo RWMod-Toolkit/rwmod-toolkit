@@ -61,10 +61,19 @@ export async function captureSimulator(root: string, original: SimulatorSession,
   const { map, seed } = initial;
   const directory = await resolveWritableInsideRoot(root, ".rwmod/simulator/screenshots/" + randomUUID());
   let lastPosition: { x: number; y: number } | undefined;
-  if (unitId) {
-    const unit = await session.execute("unit", { unitId }, { timeoutMs });
-    lastPosition = { x: unit.x, y: unit.y };
+  async function samplePosition(id: string) {
+    try {
+      const unit = await session.execute("unit", { unitId: id }, { timeoutMs });
+      lastPosition = { x: unit.x, y: unit.y };
+      return !unit.alive;
+    } catch (error) {
+      if (error instanceof SimulatorRemoteError && error.code === "unit_not_found") return true;
+      throw error;
+    }
   }
+  // 发射单位被移除后，弹体仍可按来源 ID 查询。
+  if (unitId && await samplePosition(unitId) && actionSection)
+    throw new SimulatorScenarioError("unit_not_found", "行动单位已移除或死亡", { unitId });
   let trigger: unknown = { kind: "current" };
   if (file) {
     const condition = await readJson(file);
@@ -107,17 +116,7 @@ export async function captureSimulator(root: string, original: SimulatorSession,
     for (const [index, offset] of offsets.entries()) {
       const targetTick = triggerTick + offset;
       await move(targetTick);
-      let missing = false;
-      if (unitId) {
-        try {
-          const unit = await session.execute("unit", { unitId }, { timeoutMs });
-          lastPosition = { x: unit.x, y: unit.y };
-          missing = !unit.alive;
-        } catch (error) {
-          if (!(error instanceof Error && "code" in error && error.code === "unit_not_found")) throw error;
-          missing = true;
-        }
-      }
+      const missing = unitId ? await samplePosition(unitId) : false;
       const shot = await session.execute("gui", { action: "screenshot" }, { timeoutMs });
       const state = await session.execute("status", {}, { timeoutMs });
       if (shot.action !== "screenshot" || !shot.frame?.camera || shot.frame.tick !== targetTick ||
