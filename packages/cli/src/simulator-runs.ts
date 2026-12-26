@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
-import { isAbsolute, sep, dirname, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, sep, dirname, join, relative, resolve } from "node:path";
 import { CliUsageError } from "./args.js";
 import { listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
 import { SIMULATOR_RUN_RECORD_VERSION, SimulatorRunProjectionSchema, type SimulatorRunProjection, type SimulatorScenarioRunRecord, sha256, SimulatorScenarioLoadFailureRecordSchema, SimulatorScenarioRunRecordSchema, SimulatorScenarioSchema } from "@rwmod/schema";
@@ -116,6 +116,7 @@ interface SimulatorRunIndex {
   bytes: number;
   hasRecording: boolean;
   deleting?: boolean;
+  recordingStamps?: Record<string, string>;
   stamp?: string;
   projection?: SimulatorRunProjection;
   issue?: string;
@@ -333,7 +334,18 @@ async function recordingFiles(path: string) {
   });
 }
 
-async function removeManagedRunPath(root: string, path: string): Promise<void> {
+async function recordingStamps(directory: string, expected?: Record<string, string>) {
+  const result: Record<string, string> = {};
+  for (const path of await recordingFiles(directory)) {
+    const stamp = await fileStamp(path);
+    if (!stamp || (expected && stamp !== expected[basename(path)]))
+      throw new Error("录制分段发生变化，保留待复核：" + basename(path));
+    result[basename(path)] = stamp;
+  }
+  return result;
+}
+
+async function removeManagedRunPath(root: string, path: string, expected?: Record<string, string>): Promise<void> {
   if (safeRunArtifactPath(root, path) === undefined) throw new Error(`运行产物越界：${path}`);
   try {
     const info = await lstat(path);
@@ -345,7 +357,11 @@ async function removeManagedRunPath(root: string, path: string): Promise<void> {
     if (!info.isDirectory()) await rm(path, { force: true });
     else {
       // 仅逐文件清理已识别的录制；并发写入新内容时非空目录会保留。
-      for (const file of await recordingFiles(path)) await rm(file, { force: true });
+      for (const file of await recordingFiles(path)) {
+        if (expected && (!expected[basename(file)] || await fileStamp(file) !== expected[basename(file)]))
+          throw new Error("录制分段发生变化，保留待复核：" + basename(file));
+        await rm(file, { force: true });
+      }
       await rmdir(path);
     }
   } catch (error) {
@@ -413,19 +429,20 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
             throw new Error("记录缺失但录制仍在，保留待复核");
         } else {
           if (!current || !current.projection || current.pinned || current.stamp !== index.stamp
-            || (!index.deleting && current.bytes !== index.bytes) || current.status !== index.status
+            || (index.deleting ? current.bytes > index.bytes : current.bytes !== index.bytes) || current.status !== index.status
             || current.finishedAt !== index.finishedAt || current.hasRecording !== index.hasRecording
             || (index.projection && current.projection.plan?.planHash !== index.projection.plan?.planHash))
             throw new Error(current?.issue ?? "记录发生变化，保留待复核");
           absolutePaths.push(recordPath);
+          let stamps;
           if (index.hasRecording) {
             if (await active()) throw new Error("存在活动会话，保留录制待复核");
-            await recordingFiles(recording);
+            stamps = await recordingStamps(recording, index.deleting ? index.recordingStamps ?? {} : undefined);
             absolutePaths.push(recording);
           }
           if (!dryRun) {
-            if (!index.deleting) await saveIndex(root, name, { ...current, deleting: true });
-            if (index.hasRecording) await removeManagedRunPath(root, recording);
+            if (!index.deleting) await saveIndex(root, name, { ...current, deleting: true, ...(stamps && { recordingStamps: stamps }) });
+            if (index.hasRecording) await removeManagedRunPath(root, recording, stamps);
             if (await fileStamp(recordPath) !== index.stamp) throw new Error("删除期间记录已被替换");
             await removeManagedRunPath(root, recordPath);
           }

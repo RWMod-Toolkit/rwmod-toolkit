@@ -1,4 +1,5 @@
 import { readFile, readdir, stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import {
   SimulatorEventSchema,
@@ -40,7 +41,7 @@ export async function readSimulatorEventLog(root: string, dir: string, evidence:
     const key = event.epoch + "/" + event.recordId;
     const prior = seen.get(key);
     if (prior) {
-      if (prior.sequence !== event.sequence || prior.tick !== event.tick || prior.eventType !== event.eventType)
+      if (!isDeepStrictEqual(prior, event))
         throw new Error("同一录制内事件标识冲突：" + event.recordId);
       duplicates++;
       return;
@@ -73,6 +74,10 @@ export async function readSimulatorEventLog(root: string, dir: string, evidence:
     }
     if (truncated) break;
   }
+  // 独立逻辑追踪会额外合入事件，不能用这些事件补足丢失的主录制分段。
+  if (typeof evidence["eventCount"] === "number" && events.length < evidence["eventCount"]) truncated = true;
+  if (Array.isArray(evidence["stateTimeline"]) &&
+      events.filter(event => event.eventType === "state.delta").length < evidence["stateTimeline"].length - 1) truncated = true;
   const captured = Array.isArray(evidence["logicEvents"]) ? evidence["logicEvents"] : [];
   for (const raw of captured.slice(0, 8192)) append(raw);
   return {
