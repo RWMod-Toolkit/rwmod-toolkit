@@ -270,12 +270,22 @@ function targetQuery(index: ProjectIndex, options: ExplainOptions) {
     if (target && t.as !== target && t.path !== target) return false;
     if (unit && !consumers.some(c => c.inheritanceOrder.includes(t.path))) return false;
     if (!section && !key) return true;
-    const range = readTarget(index, t).range;
+    if (t.ownership === "key") {
+      if (property(t.section, t.key)) return true;
+      if (!consumers.length || key && lower(key) !== lower(t.key)) return false;
+    }
+    let range;
+    try { range = readTarget(index, t).range; }
+    catch (error) {
+      if (!(error instanceof HookError)) throw error;
+      // 无法确定范围时让该规则进入详情并报告异常，其他写槽仍可查询。
+      return true;
+    }
     // 节复制后的消费键与写槽名称可能不同，按来源字节范围追溯覆盖链。
     if (range && consumers.some(c => c.properties.some(p => property(p.section, p.key) &&
       [p, ...p.overridden].some(source => source.sourcePath === t.path &&
         source.range.startByte >= range.startByte && source.range.endByte <= range.endByte)))) return true;
-    if (t.ownership === "key") return property(t.section, t.key);
+    if (t.ownership === "key") return false;
     return range && configFile(index, t.path)?.document.nodes.some(n => n.kind === "property" &&
       n.valueRange.startByte >= range.startByte && n.valueRange.endByte <= range.endByte && property(n.section, n.key));
   };
