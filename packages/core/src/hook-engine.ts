@@ -320,7 +320,7 @@ async function inspectRules(index: ProjectIndex, id: string | undefined, options
       const { changed, cache, saved } = ruleState(index, item, hashes, values, all, dependencies);
       const when = rule.when;
       const skipReason = missing && rule.kind === "derive" ? "optionalMissing"
-        : when?.input && digest(inputs[when.input]) !== digest(when.equals) ? (when.otherwise === "clear" ? undefined : "conditionFalse")
+        : when?.input && digest(inputs[when.input]) !== digest(when.equals) ? (when.otherwise === "clear" ? "conditionClear" : "conditionFalse")
         : cache === "hit" ? "cacheHit" : undefined;
       return { ...fields, cache, changed, skipReason,
         baseline: saved ? { projectHash: saved.projectHash, transactionId: saved.transactionId } : null,
