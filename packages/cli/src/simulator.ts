@@ -1,6 +1,7 @@
 export { cleanupSimulatorRuns } from "./simulator-runs.js";
 import { mapWithConcurrency, cleanupSimulatorRuns, publishRun, pinRun, scenarioState, writeJsonFile, importLocalSimulatorScenario, latestScenarioRuns, scenarioId } from "./simulator-runs.js";
 import { readJson, resolveProjectArtifact, writeArtifact } from "./io.js";
+import { recommendSimulatorRuns } from "./simulator-recommend.js";
 import { batchEvidence, compareRuns, openingReport, readRun } from "./simulator-evidence.js";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -934,6 +935,14 @@ export async function runSimulatorCommand(
     return { scenarios };
   }
 
+  if (subcommand === "recommend") {
+    assertNoUnknownOptions(arguments_, ["project", "plan", "limit", "offset"], ["all"]);
+    requirePositionals(arguments_, 0, "sim recommend --plan <文件>");
+    return recommendSimulatorRuns(resolve(option(arguments_, "project") ?? process.cwd()), requiredOption(arguments_, "plan"),
+      arguments_.flags.has("all"), integerOption(arguments_, "limit", 20, { min: 1, max: 500 }),
+      integerOption(arguments_, "offset", 0, { min: 0, max: Number.MAX_SAFE_INTEGER }));
+  }
+
   if (subcommand === "run-list") {
     assertNoUnknownOptions(arguments_, ["project", "phase", "limit", "offset", "project-hash"], ["history", "compare-current"]);
     requirePositionals(arguments_, 0, "sim run-list 不接受位置参数");
@@ -1509,5 +1518,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

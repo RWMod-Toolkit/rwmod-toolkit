@@ -141,3 +141,7 @@ condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","exp
 ### 小结与拒绝
 
 `sim run … --summary --json` 返回 counts、首个失败、逐场 runId 与证据可用性。timingMs.batchWall 是批次墙钟，cumulative 是各场耗时之和；ready 包含在 startup 内。断言总数包含 expectRejection，不要重复相加。行动未被接受且未声明预期拒绝时场景失败；用 `sim run-read <run-文件名.json> --full` 复查完整证据。
+
+### 选择受影响回归
+
+`sim recommend --plan .rwmod/plans/<计划文件> --limit 20 --offset 0` 在应用前读取直接修改、继承消费者、资源与标签引用和场景选择器，返回推荐原因、覆盖缺口和上次运行。--all 扩展到全部有效场景，均不启动引擎。可在场景根使用 coverage 的 paths、units、resources、tags 字符串数组声明覆盖。动态目标可能扩大候选。失效输入单列，历史清理先用 sim run-clean --dry-run 核对预计回收空间与绝对路径。

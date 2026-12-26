@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { isAbsolute, sep, dirname, join, relative, resolve } from "node:path";
 import { CliUsageError } from "./args.js";
 import { listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
@@ -315,6 +315,23 @@ export async function scenarioState(root: string, run: Awaited<ReturnType<typeof
   }
 }
 
+async function recordingFiles(path: string) {
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+  });
+  if (!info) return [];
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("录制目录不是普通目录");
+  const files = await readdir(path, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return [];
+  });
+  return files.map(entry => {
+    if (!entry.isFile() || !/^(?:events-\d+\.jsonl\.gz|scenario-evidence\.json\.gz|start-[\dTZ.-]+-[\da-f-]{36}\.log)$/u.test(entry.name))
+      throw new Error("录制目录含非托管文件，保留待复核：" + entry.name);
+    return join(path, entry.name);
+  });
+}
+
 async function removeManagedRunPath(root: string, path: string): Promise<void> {
   if (safeRunArtifactPath(root, path) === undefined) throw new Error(`运行产物越界：${path}`);
   try {
@@ -324,7 +341,12 @@ async function removeManagedRunPath(root: string, path: string): Promise<void> {
     if (info.isDirectory() && safeRunArtifactPath(await realpath(root), await realpath(path)) === undefined) {
       throw new Error(`运行产物实际路径越界：${path}`);
     }
-    await rm(path, { recursive: info.isDirectory(), force: true });
+    if (!info.isDirectory()) await rm(path, { force: true });
+    else {
+      // 仅逐文件清理已识别的录制；并发写入新内容时非空目录会保留。
+      for (const file of await recordingFiles(path)) await rm(file, { force: true });
+      await rmdir(path);
+    }
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
   }
@@ -363,12 +385,22 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
   let totalBytes = candidates.reduce((sum, c) => sum + c.index.bytes, 0);
   const cutoff = (options.now ?? Date.now()) - (options.maxAgeMs ?? SIMULATOR_RUN_MAX_AGE_MS);
   const limit = options.maxBytes ?? SIMULATOR_RUN_MAX_BYTES;
-  const selected = new Map<string, { path: string; reason: string; bytes: number }>();
-  const active = async () => options.project !== undefined && (await listSimulatorSessions(options.project)).some(s => s.running);
+  const selected = new Map<string, { path: string; absolutePaths: string[]; reason: string; bytes: number }>();
+  const active = async () => options.project !== undefined && (await listSimulatorSessions(options.project, false)).some(s => s.running);
   const remove = async (name: string, index: SimulatorRunIndex, reason: string) => {
     if (index.pinned || index.issue) return;
     const path = name + ".json";
     try {
+      const absolutePaths = [join(root, path)];
+      const indexPath = join(root, name + ".index.json");
+      const indexBytes = await runPathSize(indexPath);
+      if (indexBytes) absolutePaths.push(indexPath);
+      if (index.hasRecording) {
+        const recording = join(root, name + "-recording");
+        if (await active()) throw new Error("存在活动会话，保留录制待复核");
+        await recordingFiles(recording);
+        absolutePaths.push(recording);
+      }
       if (dryRun && !index.deleting) {
         const current = await buildIndex(root, name, index);
         if (!current || current.issue || current.bytes !== index.bytes || current.finishedAt !== index.finishedAt
@@ -399,7 +431,7 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
           await removeManagedRunPath(root, join(root, name + ".index.json"));
         } finally { await lock.release(); }
       }
-      selected.set(path, { path, reason, bytes: index.bytes });
+      selected.set(path, { path, absolutePaths, reason, bytes: index.bytes + indexBytes });
       totalBytes -= index.bytes;
     } catch (e) { issue(path, e); }
   };
@@ -416,7 +448,8 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
       const info = await lstat(path);
       const bytes = await runPathSize(path);
       usage.orphan += bytes;
-      if (info.mtimeMs < cutoff && !await active()) {
+      if (info.mtimeMs < cutoff && /^(?:run-mcp-|run-)\d{4}-\d\d-\d\dT[\d.Z-]+-(?:[a-f0-9]{12}-)?[a-f0-9-]{36}$/u.test(name) && !await active()) {
+        await recordingFiles(path);
         if (!dryRun) {
           const lock = await lockSimulatorRun(root, name);
           try {
@@ -426,7 +459,7 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
             await removeManagedRunPath(root, path);
           } finally { await lock.release(); }
         }
-        selected.set(entry.name, { path: entry.name, bytes, reason: "orphan" });
+        selected.set(entry.name, { path: entry.name, absolutePaths: [path], bytes, reason: "orphan" });
       } else {
         retainedOrphans.push({ path: entry.name, bytes });
         totalBytes += bytes;
