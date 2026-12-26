@@ -47,7 +47,7 @@ import {
   type HistoryManifest,
 } from "./history.js";
 import { normalizeMutableProjectPath, normalizeRelativePath, pathKey, resolveWritableInsideRoot } from "./paths.js";
-import { resolveEffective } from "./effective.js";
+import { isLoadableEntry, resolveEffective } from "./effective.js";
 import { scanProject } from "./scan.js";
 import { isConfigCandidatePath } from "./pack.js";
 import { acquireProjectLock } from "./project-lock.js";
@@ -930,17 +930,24 @@ async function editList(context: StagingContext, operation: ListEdit): Promise<v
     source = local.rawValue.trim();
   }
   const target = { ...selector, occurrence: occurrence ?? 1 };
-  let preview: ProjectIndex | undefined;
-  const editIn = (file: string, targetSection: string) => editListValue(source, operation, raw => {
-    if (raw !== source && !preview) {
-      // 新增宏也要在目标节的继承环境中核对，临时只展开该项。
+  const previews = new Map<string, { project: ProjectIndex; owner: IndexedConfigFile }>();
+  const preview = (raw: string) => {
+    const cached = previews.get(raw);
+    if (cached) return cached;
+    const original = indexedConfig(index, path);
+    if (!original) throw new Error("无法定位列表来源：" + path);
+    let result = { project: index, owner: original };
+    if (!local || raw !== source) {
       const edit = setPropertyEdit(document, target, raw);
-      const candidate = parseRwmod(renderDocument(document, [edit]));
+      const owner = { ...original, document: parseRwmod(renderDocument(document, [edit])) };
       context.metrics.configParses++;
-      const original = indexedConfig(index, path);
-      preview = { ...index, configFiles: index.configFiles.map(f => f === original ? { ...f, document: candidate } : f) };
+      result = { owner, project: { ...index, configFiles: index.configFiles.map(f => f === original ? owner : f) } };
     }
-    const property = effective(raw === source ? index : preview!, file, targetSection);
+    previews.set(raw, result);
+    return result;
+  };
+  const editIn = (file: string, targetSection: string) => editListValue(source, operation, raw => {
+    const property = effective(preview(raw).project, file, targetSection);
     if (!property || property.rawValue !== raw || property.value.includes("${")) {
       throw new Error("无法可靠定位或展开列表宏：" + raw);
     }
@@ -950,17 +957,18 @@ async function editList(context: StagingContext, operation: ListEdit): Promise<v
   let value: string;
   try {
     value = editIn(path, name);
-    if (local && hasMacro) {
-      // 同一行在各消费节中可能使用不同的 @define 或 @global。
-      const checked = new Set([`${pathKey(path)}\0${name}`]);
-      for (const ref of index.references) {
-        if (!ref.consumerPath || !ref.section || ref.effective === false || pathKey(ref.path) !== pathKey(path) ||
-            ref.valueRange?.startByte !== local.valueRange.startByte) continue;
-        const id = `${pathKey(ref.consumerPath)}\0${ref.section}`;
-        if (checked.has(id)) continue;
-        checked.add(id);
-        consumer = ref.consumerPath;
-        editIn(consumer, ref.section);
+    if ((hasMacro || source.includes("${")) && (local || source !== value)) {
+      // 空列表和新增覆盖没有旧引用，按候选中的实际来源定位消费节。
+      const { project: candidate, owner } = preview(value);
+      const property = selectOccurrence(findProperties(owner.document, target), key, target.occurrence);
+      for (const file of candidate.configFiles) {
+        if (!isLoadableEntry(file)) continue;
+        for (const p of resolveEffective(candidate, file.path).properties) {
+          if (p.sourcePath !== owner.path || p.range.startByte !== property.valueRange.startByte ||
+              (file === owner && p.section === name)) continue;
+          consumer = file.path;
+          editIn(consumer, p.section);
+        }
       }
     }
   } catch (error) {
@@ -968,8 +976,8 @@ async function editList(context: StagingContext, operation: ListEdit): Promise<v
       (error instanceof Error ? error.message : String(error)), { cause: error });
   }
   if (source !== value) {
-    const edit = setPropertyEdit(document, target, value);
-    stageContent(context, path, renderDocument(document, [edit]));
+    stageContent(context, path, previews.get(value)?.owner.document.source ??
+      renderDocument(document, [setPropertyEdit(document, target, value)]));
   }
 }
 
