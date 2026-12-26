@@ -135,9 +135,9 @@ async function acquireHookLock(root: string, action: string) {
 }
 
 export async function saveUnchangedCache(index: ProjectIndex, registry: Registry, prior: string) {
-  if (digest(registry) === prior) return;
   const lock = await acquireHookLock(index.root, "cache");
   try {
+    if (digest(registry) === prior) return;
     const current = await registered(index);
     if (!current || digest(current) !== prior) blocked("同步期间登记已更新，请重试");
     await saveRegistry(index, registry);

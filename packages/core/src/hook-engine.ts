@@ -4,7 +4,7 @@ import { sha256 } from "@rwmod/schema";
 import type { ChangeOperation, ChangePlan, HookTarget, HookRead, HookToolResult, JsonValue } from "@rwmod/schema";
 import { inheritancePath, resolveEffective } from "./effective.js";
 import { scanProject } from "./scan.js";
-import { pathKey, normalizeMutableProjectPath } from "./paths.js";
+import { pathKey, normalizeMutableProjectPath, normalizeRelativePath } from "./paths.js";
 import { calculate } from "./hook-compute.js";
 import { collectionMatcher, collectionFiles, fileReferences, blocked, configFile, HookError, lower, readTarget, selectInput, selectorKey, text, type CollectionStats, type TargetValue } from "./hook-selectors.js";
 import {
@@ -270,8 +270,12 @@ function targetQuery(index: ProjectIndex, options: ExplainOptions) {
     if (target && t.as !== target && t.path !== target) return false;
     if (unit && !consumers.some(c => c.inheritanceOrder.includes(t.path))) return false;
     if (!section && !key) return true;
-    if (t.ownership === "key") return property(t.section, t.key);
     const range = readTarget(index, t).range;
+    // 节复制后的消费键与写槽名称可能不同，按来源字节范围追溯覆盖链。
+    if (range && consumers.some(c => c.properties.some(p => property(p.section, p.key) &&
+      [p, ...p.overridden].some(source => source.sourcePath === t.path &&
+        source.range.startByte >= range.startByte && source.range.endByte <= range.endByte)))) return true;
+    if (t.ownership === "key") return property(t.section, t.key);
     return range && configFile(index, t.path)?.document.nodes.some(n => n.kind === "property" &&
       n.valueRange.startByte >= range.startByte && n.valueRange.endByte <= range.endByte && property(n.section, n.key));
   };
@@ -450,7 +454,7 @@ function ruleState(index: ProjectIndex, item: InstalledRule, hashes: Record<stri
     return [writer, source?.rule.writes.map(t => [targetId(t), readTarget(index, t).value])];
   });
   const scope = rule.reads.map(s => {
-    if (s.mode === "effective") return resolveEffective(index, s.path).inheritanceOrder;
+    if (s.mode === "effective") return configFile(index, s.path) ? resolveEffective(index, s.path).inheritanceOrder : null;
     if (s.mode !== "collection") return;
     return collectionFiles(index, s.path).map(file => s.effective || s.targetKind
       ? [file.path, resolveEffective(index, file.path).inheritanceOrder] : file.path);
@@ -837,12 +841,13 @@ export async function hookVerification(index: ProjectIndex, plan: ChangePlan) {
   const verified = await verifyHooks(index, plan);
   const scenarios = new Map<string, { rules: Set<string>; assertions: Set<string> }>();
   for (const { rule } of verified?.ctx.rules ?? []) {
-    if (!verified?.report.rules.some(obs => obs.id === rule.id)) continue;
+    if (!verified?.report.rules.some(obs => obs.id === rule.id && !["conditionFalse", "optionalMissing"].includes(obs.reason))) continue;
     for (const scenario of rule.scenarios ?? []) {
-      const row = scenarios.get(scenario.path) ?? { rules: new Set<string>(), assertions: new Set<string>() };
+      const path = normalizeRelativePath(scenario.path);
+      const row = scenarios.get(path) ?? { rules: new Set<string>(), assertions: new Set<string>() };
       row.rules.add(rule.id);
       for (const assertion of scenario.assertions) row.assertions.add(assertion);
-      scenarios.set(scenario.path, row);
+      scenarios.set(path, row);
     }
   }
   return {

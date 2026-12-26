@@ -17,8 +17,8 @@ import { assertNoUnknownOptions, CliUsageError, integerOption, option, optionVal
 import { readJson, resolveProjectArtifact, writeCanonicalJson } from "./io.js";
 
 type Run = {
-  scenario: string; runId: string | null; ok: boolean; evidenceWritten: boolean;
-  assertions: { assertionId: string; passed: boolean }[];
+  scenario: string; runId: string | null; ok: boolean; phase: string | null; evidenceWritten: boolean;
+  assertions: { assertionId: string; passed: boolean; rejection?: unknown }[];
   error?: { code: string; message: string } | null;
 };
 
@@ -33,8 +33,10 @@ async function verify(project: string, args: ParsedArguments, stderr: (s: string
   const limit = integerOption(args, "limit", 3, { min: 1, max: 100 });
   const recommended = await recommendSimulatorRuns(project, path, false, limit);
   if (recommended.planHash !== plan.planHash) throw new CliUsageError("推荐期间计划已变化，请重试");
-  const scenarios = impact.scenarios.length ? impact.scenarios :
-    recommended.recommendations.map(row => ({ path: row.path, rules: [], assertions: [] }));
+  const scenarios = [...impact.scenarios];
+  for (const { path } of recommended.recommendations) {
+    if (!scenarios.some(s => s.path === path)) scenarios.push({ path, rules: [], assertions: [] });
+  }
   const summary = { planHash: plan.planHash, directPaths: plan.metadata["hooks"] ? impact.directPaths : recommended.direct, derivedPaths: impact.derivedPaths,
     recommended: recommended.recommended, gaps: recommended.gaps, invalidCount: recommended.invalidCount };
   if (!scenarios.length) throw new HookError("RWMOD_HOOK_UNCOVERED", "没有可覆盖候选计划的场景", { ...summary, status: "uncovered" });
@@ -49,10 +51,11 @@ async function verify(project: string, args: ParsedArguments, stderr: (s: string
     throw error;
   }) as { plan: { planHash: string }; runs: Run[] };
   if (batch.plan.planHash !== plan.planHash) throw new CliUsageError("运行期间计划已变化，请重试");
-  const results = scenarios.map(s => {
-    const run = batch.runs.find(r => r.scenario === s.path);
-    const missing = s.assertions.filter(id => !run?.assertions.some(a => a.assertionId === id && a.passed));
-    const status = run && (!run.ok || run.assertions.some(a => !a.passed)) ? "failed"
+  const results = scenarios.map((s, i) => {
+    const run = batch.runs[i];
+    const missing = s.assertions.filter(id => !run?.assertions.some(a => a.assertionId === id && a.passed && !a.rejection));
+    const status = run && (run.phase === "evidence" || run.phase === "record") ? "missingEvidence"
+      : run && (!run.ok || run.assertions.some(a => !a.passed)) ? "failed"
       : !run?.runId || !run.evidenceWritten ? "missingEvidence" : !run.assertions.length || missing.length ? "uncovered" : "passed";
     return { ...s, runId: run?.runId ?? null, status, missing, assertionCount: run?.assertions.length ?? 0,
       ...(run?.error && { code: run.error.code, message: run.error.message.slice(0, 512) }) };

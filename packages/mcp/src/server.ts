@@ -1540,29 +1540,39 @@ export async function createRwmodMcpServer(
     },
     async ({ projectId }) => execute(async () => hookStatus(await context.getProjectIndex(projectId))),
   );
+  const hookQuery = {
+    projectId: ProjectIdSchema, id: z.string().min(1).optional(), target: z.string().min(1).optional(),
+    unit: z.string().min(1).optional(), section: z.string().min(1).optional(), key: z.string().min(1).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  };
   server.registerTool(
     "hooks_explain",
     {
       title: "解释项目钩子",
-      description: "列出规则输入、计算条件与目标，按目标查看当前值，按节前缀核对编号与写槽。",
-      inputSchema: z.object({ projectId: ProjectIdSchema, id: z.string().min(1), target: z.string().min(1).optional(),
-        sectionPrefix: z.string().min(1).optional(), limit: z.number().int().min(1).max(100).optional() }).strict(),
+      description: "按规则、写槽、单位、节或键核对当前输入、缓存原因和写入目标。",
+      inputSchema: z.object({ ...hookQuery, sectionPrefix: z.string().min(1).optional() }).strict(),
       annotations: ReadOnlyAnnotations,
     },
-    async ({ projectId, id, target, sectionPrefix, limit }) => execute(async () =>
-      hookStatus(await context.getProjectIndex(projectId), id, {
-        ...(target ? { target } : {}), ...(sectionPrefix ? { sectionPrefix } : {}), ...(limit ? { limit } : {}),
-      })),
+    async ({ projectId, id, target, unit, section, key, sectionPrefix, limit }) => execute(async () => {
+      if (!(id || target || unit || section || key)) throw new Error("请指定规则、包、写槽、单位、节或键");
+      return hookStatus(await context.getProjectIndex(projectId), id, {
+        ...(target && { target }), ...(unit && { unit }), ...(section && { section }), ...(key && { key }),
+        ...(sectionPrefix && { sectionPrefix }), ...(limit && { limit }),
+      });
+    }),
   );
   server.registerTool(
     "hooks_graph",
     {
       title: "查看规则依赖图",
       description: "只读列出规则依赖及实际消费位置，不执行工具。",
-      inputSchema: z.object({ projectId: ProjectIdSchema }).strict(),
+      inputSchema: z.object(hookQuery).strict(),
       annotations: ReadOnlyAnnotations,
     },
-    async ({ projectId }) => execute(async () => hookGraph(await context.getProjectIndex(projectId))),
+    async ({ projectId, id, target, unit, section, key, limit }) => execute(async () =>
+      hookGraph(await context.getProjectIndex(projectId), id, {
+        ...(target && { target }), ...(unit && { unit }), ...(section && { section }), ...(key && { key }), ...(limit && { limit }),
+      })),
   );
   server.registerTool(
     "hooks_check",
@@ -1595,16 +1605,16 @@ export async function createRwmodMcpServer(
         title: "同步项目派生内容",
         description: "按本机授权对账。previewOnly 优先，仅预演时不应用。已登记 sync 或明确 apply 时可同轮应用。",
         inputSchema: z
-          .object({ projectId: ProjectIdSchema, previewOnly: z.boolean().default(false), apply: z.boolean().optional() })
+          .object({ projectId: ProjectIdSchema, previewOnly: z.boolean().default(false), apply: z.boolean().optional(), full: z.boolean().default(false) })
           .strict(),
         annotations: MutatingAnnotations,
       },
-      async ({ projectId, previewOnly, apply }, request) =>
+      async ({ projectId, previewOnly, apply, full }, request) =>
         execute(async () => {
           requireChangeProject(projectId);
           const index = await context.getProjectIndex(projectId, { refresh: true, signal: request.mcpReq.signal });
           return syncHooks(index, "sync", {
-            previewOnly,
+            previewOnly, full,
             signal: request.mcpReq.signal,
             ...(apply === undefined ? {} : { apply }),
             applyPlan: (_, plan) => context.applyChangePlan(projectId, plan),

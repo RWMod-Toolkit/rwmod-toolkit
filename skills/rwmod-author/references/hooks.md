@@ -123,6 +123,6 @@ await derive(({ inputs }) => ({
 
 可在规则包或单条规则中声明 `"scenarios":[{"path":"tests/simulator/cancel.rwsim.json","assertions":["refund","charged_once"]}]`。断言 ID 应对应场景中实际执行的 assert 步骤。取消退款、单次扣费等条件由场景自行断言。场景也可放在 `.rwmod/simulator/scenarios/`。
 
-对仍处于原基线、已预检的计划执行 `rwmod hooks verify --project . --plan .rwmod/plans/candidate.json --jobs 2 --json`。先按直接和派生变更调用 sim recommend，再用 sim run 的 candidate-plan 隔离运行。参与规则声明同一路径时只跑一次，合并所有必需断言。没有声明时选取推荐列表前 3 场，`--limit` 可设 1 至 100。recommended 是推荐总数，results 只覆盖实际运行场景。可传 `--local-config` 和模拟器超时选项。
+对仍处于原基线、已预检的计划执行 `rwmod hooks verify --project . --plan .rwmod/plans/candidate.json --jobs 2 --json`。先按直接和派生变更调用 sim recommend，再用 sim run 的 candidate-plan 隔离运行。参与规则声明同一路径时只跑一次，合并所有必需断言。并入推荐列表前 3 场，`--limit` 可设 1 至 100。recommended 是推荐总数，results 只覆盖实际运行场景。可传 `--local-config` 和模拟器超时选项。
 
 通过为 passed，运行或断言失败为 failed，缺记录或证据为 missingEvidence，未匹配场景、纯观察或缺必需断言为 uncovered。后三种返回非零。用 runId 复查证据。该命令不应用计划、不发布钩子缓存，确认通过后再按原授权流程使用 change apply。
