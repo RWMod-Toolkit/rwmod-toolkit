@@ -18,14 +18,11 @@ import { spawnSync } from "node:child_process";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const metadata = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const artifacts = join(root, "artifacts");
-const artifactName = `rwmod-toolkit-${metadata.version}-agent.tar.gz`;
-const artifactPath = join(artifacts, artifactName);
 const releasePath = join(artifacts, "release.json");
 const checksumsPath = join(artifacts, "SHA256SUMS.txt");
 const extensionLockPath = join(root, "release", "extensions.lock.json");
 const extensionLock = JSON.parse(await readFile(extensionLockPath, "utf8"));
 const temporaryRoot = await mkdtemp(join(tmpdir(), "rwmod-toolkit-release-"));
-const bundleRoot = join(temporaryRoot, "rwmod-toolkit");
 const patternLibraryRoot = join(root, "knowledge", "extensions", "rwmod-pattern-library");
 const visualRoot = join(root, "extensions", "rwmod-visual");
 const simulatorRoot = resolve(root, "..", "rwmod-simulator");
@@ -209,25 +206,6 @@ async function rejectMachinePaths(directory) {
       }
     }
   }
-}
-
-async function stageBundle() {
-  for (const path of trackedFiles(root).filter(includeTracked)) {
-    await copy(join(root, path), join(bundleRoot, path));
-  }
-  for (const packageName of ["schema", "parser", "core", "kb", "mcp", "cli"]) {
-    const distRoot = join(root, "packages", packageName, "dist");
-    for (const path of (await filesUnder(distRoot)).filter(includeGenerated)) {
-      await copy(path, join(bundleRoot, relative(root, path)));
-    }
-  }
-
-  await copyKnowledgeData(bundleRoot);
-  await copyPatternRuntime(bundleRoot);
-  for (const path of await filesUnder(skillsOutput)) {
-    await copy(path, join(bundleRoot, "agent-skills", basename(path)));
-  }
-  await copyDirectory(portableRuntime, join(bundleRoot, "runtime"));
 }
 
 function variantDescription(kind) {
@@ -473,6 +451,9 @@ async function writePackageManifest(stageRoot, kind) {
   for (const path of (await filesUnder(stageRoot)).sort((left, right) => left.localeCompare(right, "en"))) {
     const packagePath = relative(stageRoot, path).replaceAll("\\", "/");
     if (["release.json", "SHA256SUMS.txt"].includes(packagePath)) continue;
+    if (/(?:^|\/)(?:\.git|\.codegraph(?:-rwmod(?:-wsl)?)?|\.rwmod|\.local)(?:\/|$)|\.(?:db|bak)$/iu.test(packagePath)) {
+      throw new Error(`发布包包含本地文件：${packagePath}`);
+    }
     const bytes = await readFile(path);
     files.push({ path: packagePath, bytes: bytes.length, sha256: sha256(bytes) });
   }
@@ -587,6 +568,7 @@ async function verifyVariant(artifact, kind) {
     const installedSkills = (await filesUnder(agentsSkills)).filter((path) => basename(path) === "SKILL.md");
     if (installedSkills.length !== 8 || !existsSync(join(agentsSkills, ".rwmod-toolkit-stamp"))) throw new Error(`${kind} 无法显式安装八个 Agent Skill`);
     if (kind !== "core") {
+      run(process.execPath, [join(extracted, "rwmod.mjs"), "search", "--query", "maxHp", "--json"], { cwd: extracted, env: { PATH: emptyPath } });
       if (!existsSync(await embeddedEntrypoint(join(extracted, "knowledge"), "manifest"))) throw new Error(`${kind} 缺少基础知识库`);
       if (!existsSync(join(extracted, "extensions", "rwmod-simulator", "rwmod-simulator.exe"))) throw new Error(`${kind} 缺少模拟器预构建包`);
       for (const name of ["rocketConnector64.dll", "RocketCore.dll"]) {
@@ -599,7 +581,19 @@ async function verifyVariant(artifact, kind) {
       const visualRoot = join(extracted, "extensions", "rwmod-visual");
       if (!existsSync(await embeddedEntrypoint(visualRoot, "worker"))) throw new Error("ultimate 缺少 rwmod-visual worker");
       const patternRoot = join(extracted, "knowledge", "extensions", "rwmod-pattern-library");
-      if (!existsSync(await embeddedEntrypoint(patternRoot, "catalog"))) throw new Error("ultimate 缺少模式库");
+      const catalog = JSON.parse(await readFile(await embeddedEntrypoint(patternRoot, "catalog"), "utf8"));
+      if (!Array.isArray(catalog.recipes) || catalog.recipes.length === 0) {
+        throw new Error("发布包的复杂配方 catalog 为空");
+      }
+      for (const recipe of catalog.recipes) {
+        for (const path of [...recipe.files, recipe.scenario]) {
+          if (!existsSync(join(patternRoot, path))) throw new Error(`发布包缺少复杂配方文件：${path}`);
+        }
+      }
+      const authorSkill = await readFile(join(extracted, "skills", "rwmod-author", "SKILL.md"), "utf8");
+      if (!authorSkill.includes("knowledge/extensions/rwmod-pattern-library") || !authorSkill.includes("examples/catalog.json")) {
+        throw new Error("rwmod-author 缺少示例或配方参考入口");
+      }
       const codegraph = join(extracted, "extensions", "codegraph-rwmod");
       const entry = await embeddedEntrypoint(codegraph, "cli");
       run(process.execPath, [entry, "version"], { cwd: extracted, env: { PATH: emptyPath } });
@@ -613,58 +607,6 @@ async function verifyVariant(artifact, kind) {
     }
   } finally {
     await rm(checkRoot, { recursive: true, force: true, maxRetries: 3 });
-  }
-}
-
-async function verifyArchive() {
-  const entries = String(run("tar", ["-tzf", artifactPath])).split(/\r?\n/u).filter(Boolean);
-  for (const required of [
-    "rwmod-toolkit/rwmod.mjs",
-    "rwmod-toolkit/packages/cli/dist/bin.js",
-    "rwmod-toolkit/skills/rwmod/SKILL.md",
-    "rwmod-toolkit/knowledge/release.json",
-    "rwmod-toolkit/knowledge/extensions/rwmod-pattern-library/release.json",
-    "rwmod-toolkit/agent-skills/rwmod.skill",
-  ]) {
-    if (!entries.includes(required)) throw new Error(`发布包缺少 ${required}`);
-  }
-  const forbidden = entries.filter((path) => /(?:^|\/)(?:\.git|\.codegraph|\.rwmod|\.local|local)(?:\/|$)|\.(?:db|bak)$/iu.test(path)
-    || (/(?:^|\/)node_modules(?:\/|$)/u.test(path) && !/(?:^|\/)runtime\/node_modules(?:\/|$)/u.test(path)));
-  if (forbidden.length > 0) throw new Error(`发布包包含本地文件：${forbidden.join("、")}`);
-}
-
-async function smokeTest() {
-  const smokeRoot = await mkdtemp(join(tmpdir(), "rwmod-toolkit-smoke-"));
-  try {
-    run("tar", ["-xzf", artifactPath, "-C", smokeRoot]);
-    const extracted = join(smokeRoot, "rwmod-toolkit");
-    const emptyPath = join(smokeRoot, "empty-path");
-    await mkdir(emptyPath);
-    const environment = { PATH: emptyPath };
-    run(process.execPath, [join(extracted, "rwmod.mjs"), "--help"], { cwd: extracted, env: environment });
-    run(process.execPath, [join(extracted, "rwmod.mjs"), "search", "--query", "maxHp", "--json"], {
-      cwd: extracted,
-      env: environment,
-    });
-    const patternRoot = join(extracted, "knowledge", "extensions", "rwmod-pattern-library");
-    const catalog = JSON.parse(await readFile(await embeddedEntrypoint(patternRoot, "catalog"), "utf8"));
-    if (!Array.isArray(catalog.recipes) || catalog.recipes.length === 0) {
-      throw new Error("发布包的复杂配方 catalog 为空");
-    }
-    for (const recipe of catalog.recipes) {
-      for (const path of [...recipe.files, recipe.scenario]) {
-        if (!existsSync(join(patternRoot, path))) throw new Error(`发布包缺少复杂配方文件：${path}`);
-      }
-    }
-    const authorSkill = await readFile(join(extracted, "skills", "rwmod-author", "SKILL.md"), "utf8");
-    if (!authorSkill.includes("knowledge/extensions/rwmod-pattern-library") || !authorSkill.includes("examples/catalog.json")) {
-      throw new Error("rwmod-author 缺少示例或配方参考入口");
-    }
-    const agentsSkills = join(smokeRoot, ".agents", "skills");
-    run(process.execPath, [join(extracted, "rwmod.mjs"), "install", "--skills-dir", agentsSkills], { cwd: extracted, env: environment });
-    if (!existsSync(join(agentsSkills, "rwmod", "SKILL.md"))) throw new Error("发布包无法安装 Agent Skill");
-  } finally {
-    await rm(smokeRoot, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -688,14 +630,6 @@ try {
     "--json",
   ]);
 
-  await stageBundle();
-  await rejectMachinePaths(bundleRoot);
-  await rm(artifactPath, { force: true });
-  run("tar", ["-czf", artifactPath, "-C", temporaryRoot, "rwmod-toolkit"]);
-  await verifyArchive();
-  await smokeTest();
-
-  const artifactBytes = await readFile(artifactPath);
   const sourceByPath = new Map(sources.map((source) => [source.repository, source]));
   const commit = sourceByPath.get(root).commit;
   const dirty = sources.some((source) => source.dirty);
@@ -720,16 +654,8 @@ try {
     })),
     ...(sourceByPath.has(simulatorRoot) ? { simulatorCommit: sourceByPath.get(simulatorRoot).commit } : {}),
     ...(sourceByPath.has(codegraphRoot) ? { codegraphCommit: sourceByPath.get(codegraphRoot).commit } : {}),
-    artifact: artifactName,
-    bytes: artifactBytes.length,
-    sha256: sha256(artifactBytes),
     skills: [],
   };
-  await writeFile(releasePath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-  await writeFile(checksumsPath, [
-    `${manifest.sha256}  ${artifactName}`,
-    "",
-  ].join("\n"), "ascii");
   const variants = [];
   for (const kind of selectedVariants) {
     const artifact = await stageVariant(kind);
@@ -737,7 +663,8 @@ try {
     const bytes = await readFile(artifact);
     variants.push({ kind, artifact: basename(artifact), bytes: bytes.length, sha256: sha256(bytes) });
   }
-  manifest.variants = variants;
+  const preferred = variants.find((item) => item.kind === "ultimate") ?? variants[0];
+  Object.assign(manifest, { artifact: preferred.artifact, bytes: preferred.bytes, sha256: preferred.sha256, variants });
   let rustCliEntry;
   if (rustCliBinary !== undefined) {
     const rustStageParent = join(temporaryRoot, "rust-cli");
@@ -770,7 +697,6 @@ try {
   }
   await writeFile(releasePath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   await writeFile(checksumsPath, [
-    `${manifest.sha256}  ${artifactName}`,
     ...variants.map((item) => `${item.sha256}  ${item.artifact}`),
     ...(rustCliEntry !== undefined ? [`${rustCliEntry.sha256}  ${rustCliEntry.artifact}`] : []),
     "",
