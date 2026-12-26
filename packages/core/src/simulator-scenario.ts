@@ -1,3 +1,4 @@
+import { expandScenarioFragments } from "./simulator-fragments.js";
 import { SimulatorRemoteError } from "./simulator-client.js";
 import { randomUUID } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -33,6 +34,7 @@ import {
   type SimulatorEvent,
   type SimulatorNativeChecksum,
   type SimulatorScenario,
+  type SimulatorLiveSelector,
   type SimulatorScenarioRunDependency,
   type SimulatorScenarioCommand,
   type SimulatorScenarioCondition,
@@ -267,7 +269,58 @@ function delay(milliseconds: number): Promise<void> {
 
 type Flow = "normal" | "break";
 
+export async function selectSimulatorUnit(request: SimulatorScenarioRequest, selector: SimulatorLiveSelector, alias = "target", tick: number | null = null) {
+  const { unitType, teamId, tags, hostId, slot, unitId } = selector;
+  let childId: string | undefined;
+  if (hostId !== undefined && slot !== undefined) {
+    const runtime = SimulatorUnitRuntimeResultSchema.parse(await request("unit_runtime", { unitId: hostId }));
+    const matches = runtime.attachmentSlots.filter(item => item.name === slot);
+    if (!matches.length) scenarioError("scenario_slot_missing", "宿主没有挂点 " + slot);
+    if (matches.length !== 1) scenarioError("scenario_slot_ambiguous", "宿主挂点重名 " + slot);
+    childId = matches[0]!.unitId ?? undefined;
+    if (!childId) scenarioError("scenario_slot_empty", "挂点当前没有附属单位 " + slot);
+  }
+  const units = SimulatorUnitsResultSchema.parse(await request("units", {
+    ...((childId ?? unitId) ? { unitIds: [childId ?? unitId!] } : {}),
+    ...(unitType === undefined ? {} : { types: [unitType] }),
+    ...(teamId === undefined ? {} : { teamIds: [teamId] }),
+    ...(tags === undefined ? {} : { tags }),
+    alive: true, limit: 100,
+  }));
+  if (units.total !== 1 || units.unitDetails.length !== 1) scenarioError(units.total ? "scenario_unit_ambiguous" : "scenario_unit_missing", `选择器 ${alias} 命中 ${units.total} 个单位`, jsonPayload({ ...units, selector, alias, tick, reason: units.total ? "multiple" : "unknown" }));
+  const unit = units.unitDetails[0]!;
+  if ((unitId && unit.unitId !== unitId) || (childId && unit.unitId !== childId)) scenarioError("scenario_slot_mismatch", "单位查询结果与挂点不符");
+  return unit;
+}
+
+export async function resolveActionSection(request: SimulatorScenarioRequest, unitId: string, section: string): Promise<string> {
+  const actions = [];
+  for (;;) {
+    const page = SimulatorUnitActionsResultSchema.parse(await request("unit_actions", actions.length ? { unitId, offset: actions.length, limit: 1000 } : { unitId }));
+    if (actions.length && page.offset !== actions.length) scenarioError("scenario_invalid_response", "行动分页游标不一致");
+    actions.push(...page.actions);
+    if (!page.truncated && actions.length >= (page.total ?? 0)) break;
+    if (!page.actions.length || actions.length >= 10000) scenarioError("scenario_invalid_response", "行动列表不完整");
+  }
+  const matches = actions.filter((action) => action.actionSection === section);
+  if (matches.length !== 1) {
+    const candidates = matches.length ? matches : actions;
+    return scenarioError(matches.length ? "scenario_action_ambiguous" : "scenario_action_not_visible",
+      matches.length ? `单位 ${unitId} 行动节 ${section} 命中 ${matches.length} 项` : `单位 ${unitId} 的当前可见列表中没有行动节 ${section}`,
+      jsonPayload({ total: candidates.length, candidates: candidates.slice(0, 30).map(
+        ({ actionId, actionSection, title, locked, lockMessage, price, unitType }) =>
+          ({ actionId, actionSection, title, locked, lockMessage, price, unitType })) }));
+  }
+  return matches[0]!.actionId;
+}
+
 class ScenarioExecution {
+  async observe(condition: SimulatorScenarioCondition) {
+    const evaluations: SimulatorScenarioAssertionEvaluation[] = [];
+    const matched = await this.condition(condition, evaluations);
+    return { matched, evaluations };
+  }
+
   private readonly scenario: SimulatorScenario;
   private tracing = false;
   private traceCursor = 0;
@@ -685,32 +738,18 @@ class ScenarioExecution {
     return value as JsonValue;
   }
 
-  private async resolveActionSection(unitId: string, section: string): Promise<string> {
-    const actions = SimulatorUnitActionsResultSchema.parse(await this.request("unit_actions", { unitId })).actions;
-    const matches = actions.filter((action) => action.actionSection === section);
-    if (matches.length !== 1) {
-      const candidates = matches.length ? matches : actions;
-      return scenarioError(matches.length ? "scenario_action_ambiguous" : "scenario_action_not_visible",
-        matches.length ? `单位 ${unitId} 行动节 ${section} 命中 ${matches.length} 项` : `单位 ${unitId} 的当前可见列表中没有行动节 ${section}`,
-        jsonPayload({ total: candidates.length, candidates: candidates.slice(0, 30).map(
-          ({ actionId, actionSection, title, locked, lockMessage, price, unitType }) =>
-            ({ actionId, actionSection, title, locked, lockMessage, price, unitType })) }));
-    }
-    return matches[0]!.actionId;
-  }
-
   private async resolveMutation(mutation: SimulatorScenarioMutation) {
     switch (mutation.kind) {
       case "completeAction":
         return SimulatorMutationPayloadSchema.parse({ kind: mutation.kind, unitId: this.resolveUnitId(mutation.unitId) });
       case "queueAction": {
         const unitId = this.resolveUnitId(mutation.unitId);
-        const actionId = mutation.actionSection === undefined ? mutation.actionId : await this.resolveActionSection(unitId, mutation.actionSection);
+        const actionId = mutation.actionSection === undefined ? mutation.actionId : await resolveActionSection(this.request, unitId, mutation.actionSection);
         return SimulatorMutationPayloadSchema.parse({ kind: mutation.kind, unitId, actionId, operation: mutation.operation });
       }
       case "executePositionAction": {
         const unitId = this.resolveUnitId(mutation.unitId);
-        const target = mutation.actionSection === undefined ? mutation.target : await this.resolveActionSection(unitId, mutation.actionSection);
+        const target = mutation.actionSection === undefined ? mutation.target : await resolveActionSection(this.request, unitId, mutation.actionSection);
         return SimulatorMutationPayloadSchema.parse({ kind: mutation.kind, unitId, target, targetKind: mutation.targetKind,
           x: this.resolveNumber(mutation.x, "mutation.x"), y: this.resolveNumber(mutation.y, "mutation.y") });
       }
@@ -874,6 +913,8 @@ class ScenarioExecution {
     for (const [index, step] of steps.entries()) {
       const op = step.type === "mutation" ? step.mutation : step.type === "query" ? step.query : null;
       this.step = { stepPath: [parent["stepPath"], branch, index].filter(x => x !== undefined).join("/"), operation: op?.kind ?? step.type };
+      const source = parent["source"] ?? this.scenario.stepSources?.[index];
+      if (source) this.step["source"] = source;
       if (op && "unitId" in op) this.noteUnit(op.unitId);
       if (op && "actionSection" in op && op.actionSection) this.step["actionSection"] = op.actionSection;
       if ("alias" in step && step.alias) this.step["alias"] = step.alias;
@@ -924,26 +965,10 @@ class ScenarioExecution {
       }
       case "bindUnit": {
         const { unitType, teamId, tags, hostAlias, slot } = step.selector;
-        let childId: string | undefined;
-        if (hostAlias !== undefined && slot !== undefined) {
-          const hostId = this.resolveUnitId({ alias: hostAlias });
-          const runtime = SimulatorUnitRuntimeResultSchema.parse(await this.request("unit_runtime", { unitId: hostId }));
-          const matches = runtime.attachmentSlots.filter(item => item.name === slot);
-          if (!matches.length) scenarioError("scenario_slot_missing", "宿主没有挂点 " + slot);
-          if (matches.length !== 1) scenarioError("scenario_slot_ambiguous", "宿主挂点重名 " + slot);
-          childId = matches[0]!.unitId ?? undefined;
-          if (!childId) scenarioError("scenario_slot_empty", "挂点当前没有附属单位 " + slot);
-        }
-        const units = SimulatorUnitsResultSchema.parse(await this.request("units", {
-          ...(childId ? { unitIds: [childId] } : {}),
-          ...(unitType === undefined ? {} : { types: [unitType] }),
-          ...(teamId === undefined ? {} : { teamIds: [integer(this.resolveNumber(teamId, "selector.teamId"), "selector.teamId", -1, 99)] }),
-          ...(tags === undefined ? {} : { tags }),
-          alive: true, limit: 100,
-        }));
-        if (units.total !== 1) scenarioError("scenario_unit_ambiguous", `选择器 ${step.alias} 命中 ${units.total} 个单位`, jsonPayload({ ...units, selector: step.selector, alias: step.alias, tick: this.stateTimeline.at(-1)?.tick ?? null }));
-        const unit = units.unitDetails[0]!;
-        if (childId && unit.unitId !== childId) scenarioError("scenario_slot_mismatch", "单位查询结果与挂点不符");
+        const unit = await selectSimulatorUnit(this.request, {
+          unitType, tags, slot, hostId: hostAlias === undefined ? undefined : this.resolveUnitId({ alias: hostAlias }),
+          teamId: teamId === undefined ? undefined : integer(this.resolveNumber(teamId, "selector.teamId"), "selector.teamId", -1, 99),
+        }, step.alias, this.stateTimeline.at(-1)?.tick);
         this.unitTypes.set(unit.unitId, unit.unitType);
         this.aliases.set(step.alias, unit.unitId);
         return "normal";
@@ -1173,6 +1198,21 @@ class ScenarioExecution {
       await delay(10);
     }
   }
+}
+
+/** 交互条件没有场景事件订阅和跨步骤绑定，使用同一求值器读取实时字段。 */
+export function liveCondition(condition: SimulatorScenarioCondition, request: SimulatorScenarioRequest) {
+  const check = (value: SimulatorScenarioCondition): void => {
+    if (value.kind === "not") check(value.condition);
+    if (value.kind === "all" || value.kind === "any") value.conditions.forEach(check);
+    if (value.kind === "compare" && [value.left, value.right].some(o => o.kind === "eventCount" || o.kind === "eventIntervals"))
+      scenarioError("unsupported_condition", "事件等待需要场景可靠订阅，请使用 sim run");
+  };
+  check(condition);
+  const execution = new ScenarioExecution(SimulatorScenarioSchema.parse({
+    schemaVersion: "1.0", name: "until", steps: [{ type: "assert", condition }],
+  }), request, 30000);
+  return () => execution.observe(condition);
 }
 
 export async function executeSimulatorScenario(
@@ -1414,6 +1454,8 @@ export async function loadSimulatorScenarioFile(root: string, input: string): Pr
     }
     throw error;
   }
+  const expanded = await expandScenarioFragments(projectRoot, scenarioPath(path), parsed, scenarioError);
+  parsed = expanded.input;
   const checked = SimulatorScenarioSchema.safeParse(parsed);
   if (!checked.success) {
     // 只展开与实际步骤类型相符的联合分支，避免整棵 Zod 错误树掩盖字段路径。
@@ -1428,8 +1470,10 @@ export async function loadSimulatorScenarioFile(root: string, input: string): Pr
     const value = issue.path.reduce<unknown>((item, key) =>
       item && typeof item === "object" && Object.hasOwn(item, key) ? (item as Record<string, unknown>)[key] : undefined, parsed);
     const actual = (JSON.stringify(value) ?? "未提供").slice(0, 160);
-    throw new SimulatorScenarioError("scenario_invalid_schema", "场景字段 " + (field || "根对象")
-      + " 无效，实际值 " + actual + "，" + issue.message, { field, actual, rule: issue.message });
+    const source = issue.path[0] === "steps" && typeof issue.path[1] === "number" ? expanded.stepSources?.[issue.path[1]] : undefined;
+    const where = source ? source.path + " steps/" + source.step + "，" : "";
+    throw new SimulatorScenarioError("scenario_invalid_schema", where + "场景字段 " + (field || "根对象")
+      + " 无效，实际值 " + actual + "，" + issue.message, { field, actual, rule: issue.message, ...(source && { source }) });
   }
   const scenario = checked.data;
   const payload = JSON.parse(JSON.stringify(scenario)) as JsonValue;

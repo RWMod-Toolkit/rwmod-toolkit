@@ -21,7 +21,8 @@ import {
   readSimulatorSession,
   runSimulatorScenario,
   executeUnsafeSimulatorRequest,
-  startSimulatorSession,
+  startSimulatorSession, startSimulatorGui, type StartSimulatorGuiOptions,
+  inspectSimulator, queueSimulatorAction, untilSimulator, waitSimulatorStep,
   type SimulatorExecuteOptions,
   type SimulatorOperation,
   type SimulatorOperationInput,
@@ -191,6 +192,7 @@ export interface SimulatorMcpArtifact {
 
 export interface SimulatorMcpRuntime {
   readLogic?(query:SimulatorLogicRead, sessionId:string|undefined,timeoutMs:number):Promise<unknown>;
+  gui?(options: StartSimulatorGuiOptions): Promise<unknown>;
   start(options: StartSimulatorOptions): Promise<unknown>;
   list(): Promise<unknown>;
   component?(): Promise<unknown>;
@@ -288,6 +290,7 @@ export function createLocalSimulatorMcpRuntime(
   const project = resolve(projectInput);
   const registration = (sessionId: string) => readSimulatorSession(project, sessionId);
   return {
+    gui: (options) => startSimulatorGui(project, { ...options, localConfigPath }),
     start: (options) => startSimulatorSession(project, { ...options, localConfigPath }),
     list: () => listSimulatorSessions(project),
     component: async () => (await getSimulatorLocalStatus(localConfigPath) as { component: unknown }).component,
@@ -425,6 +428,35 @@ export function createSimulatorMcpServer(
     annotations: ReadOnlyAnnotations,
   }, async (_input, request) => execute(() => SIMULATOR_RECORD_ID_HELP, request.mcpReq.signal));
 
+  const live = (sessionId: string): Pick<ReturnType<typeof openSimulatorSession>, "execute"> => ({
+    execute: (op, payload, opts) => runtime.execute(sessionId, op, payload, opts),
+  });
+  const selectorFields = {
+    unitId: UnitIdSchema.optional(), teamId: z.number().int().min(-1).max(99).optional(),
+    unitType: z.string().optional(), tags: z.array(z.string()).optional(),
+    hostId: UnitIdSchema.optional(), slot: z.string().optional(),
+  };
+  const waitFields = {
+    epoch: z.number().int().nonnegative().optional(),
+    waitTimeoutMs: z.number().int().min(1).max(3600000).optional(),
+  };
+  server.registerTool("sim_inspect", {
+    title: "同刻读取单位", description: "暂停后按 ID、类型、标签或宿主槽位读取单位和运行时，可附资源和 Memory 名单。",
+    inputSchema: z.object({ sessionId: SessionIdSchema, ...selectorFields, resources: z.array(z.string()).default([]),
+      memory: z.array(z.string()).default([]), timeoutMs: TimeoutSchema }).strict(),
+    outputSchema: JsonOutputSchema, annotations: ReadOnlyAnnotations,
+  }, async ({ sessionId, resources, memory, timeoutMs, ...selector }, request) =>
+    execute(() => inspectSimulator(live(sessionId), selector, resources, memory, timeoutMs), request.mcpReq.signal));
+
+  server.registerTool("sim_until", {
+    title: "按条件推进", description: "对暂停会话逐 Tick 检查场景 condition，期限为绝对 deadlineTick。仅使用实时字段。",
+    inputSchema: z.object({ sessionId: SessionIdSchema, ...waitFields, condition: z.looseObject({ kind: z.string() }),
+      deadlineTick: z.number().int().min(0).max(2147483647), timeoutMs: TimeoutSchema }).strict(),
+    outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, async ({ sessionId, condition, deadlineTick, timeoutMs, waitTimeoutMs, epoch }, request) =>
+    execute(() => untilSimulator(live(sessionId), condition, deadlineTick, { timeoutMs, waitTimeoutMs: waitTimeoutMs ?? 30000,
+      epoch, signal: request.mcpReq.signal }), request.mcpReq.signal));
+
   server.registerTool("sim_start", {
     title: "启动仿真会话",
     description: "为绑定项目启动一个独立 JVM 仿真会话；unsafeDev 会暴露整个 JVM 的反射操作，等同本机任意代码执行。",
@@ -434,6 +466,7 @@ export function createSimulatorMcpServer(
       aiDifficulty: z.enum(["very-easy", "easy", "medium", "hard", "very-hard", "impossible"])
         .optional(),
       noNukes: z.boolean().optional(),
+      gui: z.boolean().optional(),
       startPaused: z.boolean().default(false),
       eventLimitBytes: z.number().int().min(1_024).max(1_073_741_824).optional(),
       unsafeDev: z.boolean().default(false),
@@ -441,10 +474,15 @@ export function createSimulatorMcpServer(
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: SessionAnnotations,
-  }, async ({ map, seed, aiDifficulty, noNukes, startPaused, eventLimitBytes, unsafeDev, timeoutMs }, request) =>
+  }, async ({ gui, map, seed, aiDifficulty, noNukes, startPaused, eventLimitBytes, unsafeDev, timeoutMs }, request) =>
     execute(() => {
       if (unsafeDev && options.allowUnsafeDev !== true) {
         throw new Error("MCP 服务未使用 --allow-unsafe-dev 启动，拒绝开启 unsafe-dev");
+      }
+      if (gui) {
+        if (!runtime.gui || unsafeDev || eventLimitBytes !== undefined) throw new Error("不支持此 GUI 启动配置");
+        return runtime.gui({ ...(map && { map }), ...(seed !== undefined && { seed }), ...(aiDifficulty && { aiDifficulty }),
+          ...(noNukes !== undefined && { noNukes }), startPaused, timeoutMs });
       }
       return runtime.start({
         ...(map === undefined ? {} : { map }),
@@ -542,14 +580,20 @@ export function createSimulatorMcpServer(
     description: "GUI 可用 fastForward 设置 speed（1、2、3、4、5、10）或 restoreSpeed 恢复原速度。暂停、恢复、单步或停止仿真；tick-metrics-* 控制无头会话的引擎更新时间采样。",
     inputSchema: z.object({
       sessionId: SessionIdSchema,
-      action: z.enum(["pause", "resume", "step", "stop", "fastForward", "restoreSpeed", "tick-metrics-start", "tick-metrics-read", "tick-metrics-stop"]),
+      ...waitFields, wait: z.boolean().optional(), rendered: z.boolean().optional(), targetTick: z.number().int().nonnegative().optional(),
+      action: z.enum(["pause", "resume", "step", "wait", "stop", "fastForward", "restoreSpeed", "tick-metrics-start", "tick-metrics-read", "tick-metrics-stop"]),
       count: z.number().int().min(1).max(1_000_000).optional(),
       speed: z.number().int().optional(),
       timeoutMs: TimeoutSchema,
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: MutatingAnnotations,
-  }, async ({ sessionId, action, count, speed, timeoutMs }, request) => execute(async () => {
+  }, async ({ sessionId, action, count, speed, timeoutMs, epoch, waitTimeoutMs, targetTick, rendered, wait }, request) => execute(async () => {
+    if (action === "wait" || wait || rendered || targetTick !== undefined || epoch !== undefined || waitTimeoutMs !== undefined) {
+      if (action !== "wait" && action !== "step" || (action === "wait" ? count !== undefined : targetTick !== undefined)) throw new Error("续等仅传 targetTick 和 epoch，步进仅传 count");
+      return waitSimulatorStep(live(sessionId), { timeoutMs, epoch, waitTimeoutMs: waitTimeoutMs ?? 30000,
+        count: action === "step" ? count ?? 1 : undefined, targetTick, rendered, signal: request.mcpReq.signal });
+    }
     if (action === "tick-metrics-start" || action === "tick-metrics-read" || action === "tick-metrics-stop") {
       const sampling = action === "tick-metrics-start" ? "start" : action === "tick-metrics-read" ? "read" : "stop";
       return sessionRequest(runtime, sessionId, "tick_metrics", { action: sampling }, timeoutMs);
@@ -700,15 +744,16 @@ export function createSimulatorMcpServer(
     description: "按原版可见性、锁定、重复限制和价格规则提交无坐标行动；返回队列项、资源变化及业务拒绝原因。",
     inputSchema: z.object({
       sessionId: SessionIdSchema,
-      unitId: UnitIdSchema,
-      actionId: z.string().trim().min(1).max(512),
+      ...selectorFields,
+      actionId: z.string().trim().min(1).max(512).optional(),
+      actionSection: z.string().trim().min(1).max(512).optional(),
       operation: z.enum(["enqueue", "cancel"]).default("enqueue"),
       timeoutMs: TimeoutSchema,
     }).strict(),
     outputSchema: JsonOutputSchema,
     annotations: MutatingAnnotations,
-  }, async ({ sessionId, unitId, actionId, operation, timeoutMs }, request) => execute(
-    () => mutationRequest(runtime, sessionId, { kind: "queueAction", unitId, actionId, operation }, timeoutMs),
+  }, async ({ sessionId, actionId, actionSection, operation, timeoutMs, ...selector }, request) => execute(
+    () => queueSimulatorAction(live(sessionId), { selector, actionId, actionSection, operation, timeoutMs }),
     request.mcpReq.signal,
   ));
 

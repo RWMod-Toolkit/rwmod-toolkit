@@ -24,6 +24,7 @@ export * from "./simulator-local.js";
 export { readSimulatorInputs, cleanSimulatorInputs } from "./simulator-inputs.js";
 export * from "./simulator-client.js";
 export * from "./simulator-operation.js";
+export * from "./simulator-live.js";
 export * from "./simulator-trace.js";
 export * from "./simulator-process.js";
 export * from "./simulator-scenario.js";

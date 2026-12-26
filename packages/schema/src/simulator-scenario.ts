@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { JsonValueSchema, RelativePathSchema, Sha256Schema } from "./common.js";
+import { JsonPrimitiveSchema, JsonValueSchema, RelativePathSchema, Sha256Schema } from "./common.js";
 import { SimulatorAiDifficultySchema, SimulatorModIdSchema } from "./project.js";
 import {
   SimulatorSessionRegistrationSchema,
@@ -496,11 +496,32 @@ export const SimulatorScenarioStepSchema = z.lazy(() => {
   ]);
 }) as z.ZodType<SimulatorScenarioStep>;
 
+// 片段仅作为文件加载语法。执行、证据及离线复核均使用原有步骤。
+export const SimulatorScenarioIncludeSchema = z.object({
+  type: z.literal("include"),
+  path: RelativePathSchema.refine(path => !path.includes(":") && /\.rwfrag\.json$/iu.test(path), "片段应为相对路径 *.rwfrag.json"),
+  params: z.record(ScenarioNameSchema, JsonPrimitiveSchema).default({}),
+}).strict();
+
+export const SimulatorScenarioFragmentSchema = z.object({
+  steps: z.array(z.unknown()).min(1).max(10_000),
+}).strict();
+
+const StepSourceSchema = z.object({
+  path: RelativePathSchema,
+  step: z.number().int().min(0).max(9_999),
+  fragment: z.number().int().min(0).max(1_023).nullable(),
+}).strict();
+
 export const SimulatorScenarioSchema = z
   .object({
     schemaVersion: z.literal(SIMULATOR_SCENARIO_VERSION),
     name: z.string().min(1).max(256),
     group: z.string().trim().min(1).max(128).optional(),
+    coverage: z.object({
+      paths: z.array(RelativePathSchema).optional(), units: z.array(z.string().min(1)).optional(),
+      tags: z.array(z.string().min(1)).optional(), resources: z.array(z.string().min(1)).optional(),
+    }).strict().optional(),
     supersedes: z.array(Sha256Schema).min(1).max(64).optional(),
     map: RelativePathSchema.optional(),
     noNukes: z.boolean().optional(),
@@ -517,6 +538,10 @@ export const SimulatorScenarioSchema = z
       .strict()
       .default({}),
     steps: z.array(SimulatorScenarioStepSchema).min(1).max(10_000),
+    stepSources: z.array(StepSourceSchema).max(10_000).optional(),
+    fragments: z.array(z.object({
+      path: RelativePathSchema, source: StepSourceSchema, hash: Sha256Schema, paramsHash: Sha256Schema,
+    }).strict()).max(1_024).optional(),
   })
   .strict();
 

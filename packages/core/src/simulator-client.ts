@@ -199,6 +199,7 @@ export async function sendSimulatorRequest(
   try {
     await exchange(socket, reader, registration, "handshake", {
       token: registration.token,
+      stepStatus: true,
       protocolVersion: registration.protocolVersion,
       schemaHash: registration.schemaHash,
       engineBuildHash: registration.engineBuildHash,

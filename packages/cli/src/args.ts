@@ -31,6 +31,8 @@ const BOOLEAN_OPTIONS = new Set([
   "all",
   "full",
   "start-paused",
+  "wait",
+  "rendered",
   "cancel",
   "unsafe-dev",
   "measure-engine-ticks",

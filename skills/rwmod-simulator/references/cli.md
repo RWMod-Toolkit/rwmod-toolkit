@@ -117,3 +117,23 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 - 已有会话先用 `sim list` 确认。读取列表优先调用 `sim_units`、`sim_unit_actions` 或 CLI 的 `sim units`、`sim unit-actions <unitId>`，用 `offset` 和 `limit` 翻页。需要稳定翻页时先暂停，并按原状态恢复。能用单位 ID 和动作 ID 完成的操作直接走语义接口。
 - 对于需要观察界面的操作，使用 `sim_screenshot`、`sim_click`、`sim_scroll`。CLI 对应 `sim screenshot`、`sim click <x> <y>`、`sim scroll <x> <y> <steps>`。它们只操作当前模拟器，通常无需激活窗口或移动系统鼠标。截图以游戏画面左上角为原点，按实际像素定位。正数向上，负数向下，滚轮落在地图上会缩放镜头。
 - 同一窗口按顺序操作，点击前看最新帧，之后用新帧或单位状态确认。遇到超时先核对是否已生效。遇到 `gui_busy` 等待上一条完成。旧版或无头会话没有窗口接口，提示能力缺失，避免切换到桌面鼠标模拟。
+
+### 暂停启动与定点观察
+
+需要对照窗口时，先执行 `sim gui --start-paused`。看返回的 sessionId、status.epoch、tick 和 gameTimeMillis，后续指定同一 --session。以下示例中的类型和节名按模组替换。
+
+```text
+rwmod sim control step 130 --rendered --session <id>
+rwmod sim inspect --type factory --team 0 --resource credits --memory ready --session <id>
+rwmod sim queue-action --type factory --team 0 --action-section action_train --session <id>
+rwmod sim until condition.json --deadline-tick 500 --wait-timeout-ms 30000 --session <id>
+rwmod sim screenshot --session <id>
+```
+
+--wait 等逻辑到达，--rendered 还等待 GUI 渲染。若等待超时，按错误里的 targetTick 和 epoch 用 `sim control wait <targetTick> --epoch <epoch> --rendered` 续等，不能重复追加步数。会话重建后重新定位。inspect 在空闲暂停态读取并核对前后状态，挂件可按 --host ID --slot 槽位重查。原版扣费和锁定由 queue-action 回执的 accepted、failureReason 和 resourceChanges 判断。等待和采样都不更改原速度。
+
+condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","expression":"memory.ready"}`，使用当前会话查得的 ID。仅比较实时数据，不沿用场景变量、历史事件或别名。暂停下逐 Tick 求值，截止 Tick 包含在内。单请求超时用 --timeout-ms，等待预算单列。MCP 使用 sim_start 的 gui 和 startPaused、sim_control 的 wait 或 rendered、sim_inspect、sim_queue_action 的 actionSection、sim_until 的 condition 和 deadlineTick。
+
+### 场景片段
+
+把公共开局保存为同目录的 open.rwfrag.json，例如 `{"steps":[{"type":"wait","ticks":{"$param":"ticks"}}]}`。在场景 steps 中写 `{"type":"include","path":"open.rwfrag.json","params":{"ticks":130}}`。参数只替换完整值，子片段可继续传参。sim scenario-check 在启动前校验，返回步数和片段数。片段内容与参数参与场景标识，失败时按 source.path 和零基 source.step 回查。用 waitUntil 等就绪条件，固定帧本身需要验证时保留 wait。

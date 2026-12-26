@@ -9,6 +9,7 @@ import { mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  inspectSimulator, queueSimulatorAction, untilSimulator, waitSimulatorStep,
   initializeProjectConfig,
   findAppliedChangeTransaction,
   prepareSimulatorSession,
@@ -282,7 +283,7 @@ async function waitForSimulatorStop(project: string, sessionId: string, timeoutM
 function briefError(error: { code: string; details?: unknown }) {
   const details = error.details as Record<string, unknown> | null;
   const remote = details?.["remoteCode"];
-  return { code: typeof remote === "string" ? remote : error.code, stepPath: details?.["stepPath"] };
+  return { code: typeof remote === "string" ? remote : error.code, stepPath: details?.["stepPath"], source: details?.["source"] };
 }
 
 function errorRecord(error: unknown): {
@@ -478,7 +479,7 @@ export async function runSimulatorCommand(
   }
 
   if (subcommand === "gui") {
-    assertNoUnknownOptions(arguments_, ["project", "local-config", "mod", "map", "seed", "width", "height", "timeout-ms", "ai-difficulty", "no-nukes"]);
+    assertNoUnknownOptions(arguments_, ["project", "local-config", "mod", "map", "seed", "width", "height", "timeout-ms", "ai-difficulty", "no-nukes"], ["start-paused"]);
     requirePositionals(arguments_, 0, "sim gui 不接受位置参数");
     const modIds = optionValues(arguments_, "mod");
     const seed = option(arguments_, "seed") === undefined
@@ -493,10 +494,57 @@ export async function runSimulatorCommand(
       ...(option(arguments_, "map") === undefined ? {} : { map: option(arguments_, "map")! }),
       ...(aiDifficulty === undefined ? {} : { aiDifficulty }),
       ...(noNukes === undefined ? {} : { noNukes }),
+      startPaused: arguments_.flags.has("start-paused"),
       width: integerOption(arguments_, "width", 1280, { min: 640, max: 7680 }),
       height: integerOption(arguments_, "height", 720, { min: 480, max: 4320 }),
       timeoutMs: integerOption(arguments_, "timeout-ms", 30_000, { min: 500, max: 120_000 }),
     });
+  }
+
+  if (subcommand === "inspect" || subcommand === "queue-action") {
+    const inspect = subcommand === "inspect";
+    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms", "type", "team", "tag", "host", "slot",
+      ...(inspect ? ["resource", "memory"] : ["action-section"])], inspect ? [] : ["cancel"]);
+    const tags = optionValues(arguments_, "tag");
+    const actionSection = option(arguments_, "action-section");
+    const args = [...arguments_.positionals];
+    const actionId = !inspect && actionSection === undefined ? args.pop() : undefined;
+    if (args.length > 1 || (!inspect && !actionId && !actionSection)) throw new CliUsageError("请提供单位 ID 或选择器，排队时指定 actionId 或 --action-section");
+    const selector = { unitId: args[0], unitType: option(arguments_, "type"),
+      teamId: option(arguments_, "team") === undefined ? undefined : integerOption(arguments_, "team", 0, { min: -1, max: 99 }),
+      tags: tags.length ? [...tags] : undefined, hostId: option(arguments_, "host"), slot: option(arguments_, "slot") };
+    const session = openSimulatorSession(await targetSimulatorSession(arguments_));
+    const timeoutMs = integerOption(arguments_, "timeout-ms", 5000, { min: 100, max: 60000 });
+    return inspect ? inspectSimulator(session, selector, optionValues(arguments_, "resource"), optionValues(arguments_, "memory"), timeoutMs)
+      : queueSimulatorAction(session, { selector, actionId, actionSection, operation: arguments_.flags.has("cancel") ? "cancel" : "enqueue", timeoutMs });
+  }
+
+  if (subcommand === "until" || (subcommand === "control" && ["step", "wait"].includes(arguments_.positionals[0] ?? ""))) {
+    const until = subcommand === "until";
+    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms", "wait-timeout-ms", "epoch", ...(until ? ["deadline-tick"] : [])],
+      until ? [] : ["wait", "rendered"]);
+    const options = {
+      timeoutMs: integerOption(arguments_, "timeout-ms", 5000, { min: 100, max: 60000 }),
+      waitTimeoutMs: integerOption(arguments_, "wait-timeout-ms", 30000, { min: 1, max: 3600000 }),
+      epoch: option(arguments_, "epoch") === undefined ? undefined : integerOption(arguments_, "epoch", 0, { min: 0, max: 2147483647 }),
+    };
+    const session = openSimulatorSession(await targetSimulatorSession(arguments_));
+    if (until) {
+      const [path] = requirePositionals(arguments_, 1, "sim until <condition.json> --deadline-tick N");
+      return untilSimulator(session, await readJson(path!), integerOption(arguments_, "deadline-tick", -1, { min: 0, max: 2147483647 }), options);
+    }
+    const [action, n] = arguments_.positionals;
+    const rendered = arguments_.flags.has("rendered");
+    if (arguments_.positionals.length > 2) throw new CliUsageError("sim control step [count] 或 wait <tick>");
+    if (action === "wait") {
+      if (!Number.isSafeInteger(Number(n)) || Number(n) < 0 || options.epoch === undefined) throw new CliUsageError("续等需要目标 Tick 和 --epoch");
+      return waitSimulatorStep(session, { ...options, rendered, targetTick: Number(n) });
+    }
+    const step = SimulatorControlPayloadSchema.parse({ action, count: Number(n ?? 1) });
+    if (step.action !== "step") throw new CliUsageError("步进参数无效");
+    return rendered || arguments_.flags.has("wait") || options.epoch !== undefined || option(arguments_, "wait-timeout-ms") !== undefined
+      ? waitSimulatorStep(session, { ...options, rendered, count: step.count })
+      : session.execute("control", step, { timeoutMs: options.timeoutMs });
   }
 
   if (subcommand === "control" || subcommand === "state" || subcommand === "query") {
@@ -694,21 +742,6 @@ export async function runSimulatorCommand(
     assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms"]);
     const [unitId] = requirePositionals(arguments_, 1, "sim complete-action 必须提供一个单位 ID");
     return sendMutation(arguments_, { kind: "completeAction", unitId });
-  }
-
-  if (subcommand === "queue-action") {
-    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms"], ["cancel"]);
-    const [unitId, actionId] = requirePositionals(
-      arguments_,
-      2,
-      "sim queue-action 必须提供单位 ID 和 actionId",
-    );
-    return sendMutation(arguments_, {
-      kind: "queueAction",
-      unitId,
-      actionId,
-      operation: arguments_.flags.has("cancel") ? "cancel" : "enqueue",
-    });
   }
 
   if (subcommand === "select-unit") {
@@ -966,7 +999,7 @@ export async function runSimulatorCommand(
     const runs = await mapWithConcurrency(arguments_.positionals, 4, async path => {
       try {
         const loaded = await loadSimulatorScenarioFile(root, path);
-        return { ok: true, scenario: loaded.projectPath, scenarioHash: loaded.hash, name: loaded.scenario.name, phase: null };
+        return { ok: true, scenario: loaded.projectPath, scenarioHash: loaded.hash, name: loaded.scenario.name, stepCount: loaded.scenario.steps.length, fragmentCount: loaded.scenario.fragments?.length ?? 0, phase: null };
       } catch (error) {
         const { code, message, details } = errorRecord(error);
         return { ok: false, scenario: path, phase: "load", error: { code, message, details } };
@@ -1458,5 +1491,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

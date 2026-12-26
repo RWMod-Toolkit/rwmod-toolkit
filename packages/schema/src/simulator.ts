@@ -51,6 +51,7 @@ const SimulatorRequestIdSchema = z.string().min(1).max(128);
 export const SimulatorHandshakePayloadSchema = z
   .object({
     token: SimulatorSessionTokenSchema,
+    stepStatus: z.boolean().optional(),
     protocolVersion: z.literal(SIMULATOR_PROTOCOL_VERSION),
     schemaHash: Sha256Schema,
     engineBuildHash: Sha256Schema,
@@ -191,6 +192,8 @@ export const SimulatorStatusSchema = z
     requestedSpeed: z.number().finite().optional(),
     gameSpeed: z.number().finite().optional(),
     gameTimeMillis: z.number().int().optional(),
+    renderedTick: z.number().int().nonnegative().optional(),
+    stepRemaining: z.number().int().nonnegative().optional(),
     acceptedTick: z.number().int().nonnegative().optional(),
     targetTick: z.number().int().nonnegative().optional(),
     completed: z.boolean().optional(),
@@ -408,6 +411,18 @@ export const SimulatorGuiResultSchema = z.union([
   z.object({ ...frameSize, action: z.enum(["click", "scroll"]) }).strict(),
 ]);
 
+const SimulatorUnitIdSchema = z.string().regex(/^\d+$/u);
+export const SimulatorLiveSelectorSchema = z.object({
+  unitId: SimulatorUnitIdSchema.optional(),
+  unitType: z.string().trim().min(1).max(512).optional(),
+  teamId: z.number().int().min(-1).max(99).optional(),
+  tags: z.array(z.string().trim().min(1).max(128)).min(1).max(128).optional(),
+  hostId: SimulatorUnitIdSchema.optional(),
+  slot: z.string().trim().min(1).max(512).optional(),
+}).strict().refine(v => Object.values(v).some(x => x !== undefined), "请提供单位 ID 或筛选条件")
+  .refine(v => (v.hostId === undefined) === (v.slot === undefined), "宿主和槽位必须一起提供");
+export type SimulatorLiveSelector = z.infer<typeof SimulatorLiveSelectorSchema>;
+
 export const SimulatorUnitsPayloadSchema = z
   .object({
     unitIds: z.array(z.string().regex(/^\d+$/u)).max(1_000).optional(),
@@ -424,7 +439,6 @@ export const SimulatorUnitsPayloadSchema = z
   })
   .strict();
 
-const SimulatorUnitIdSchema = z.string().regex(/^\d+$/u);
 export const SimulatorUnitPropertySchema = z.enum([
   "x",
   "y",

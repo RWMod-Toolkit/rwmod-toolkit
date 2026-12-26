@@ -70,6 +70,7 @@ export interface StartedSimulatorSession {
 }
 
 export interface StartSimulatorGuiOptions {
+  readonly startPaused?: boolean;
   readonly localConfigPath?: string;
   readonly map?: string;
   readonly modIds?: readonly string[];
@@ -83,6 +84,7 @@ export interface StartSimulatorGuiOptions {
 }
 
 export interface StartedSimulatorGui {
+  readonly status?: import("@rwmod/schema").SimulatorStatus;
   readonly opening?: SimulatorSessionRegistration["opening"];
   readonly initialStateHash?: string | undefined;
   readonly timingMs: StartupTimings;
@@ -286,6 +288,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
   arguments_.push("--ai-difficulty", aiDifficulty, "--no-nukes", String(noNukes),
     "--requested-map", requestedMap, "--project-hash", projectHash, "--dependency-hash", dependencyHash);
   for (const [id, path] of Object.entries(sources)) arguments_.push("--mod-source", `${id}=${path}`);
+  if (options.startPaused) arguments_.push("--start-paused");
   const spawning = performance.now();
   const child = spawn(launcher, arguments_, {
     cwd: home,
@@ -306,11 +309,15 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
   }
   if (child.pid === undefined) throw new Error("有头仿真器进程未返回 PID");
   const waiting = performance.now();
-  let registration;
+  let registration, status;
   try {
     await inputs.retain(child.pid, false);
     await waitForGuiReady(child, logPath, timeoutMs);
     registration = await readSimulatorSession(project, sessionId);
+    if (options.startPaused) {
+      status = await openSimulatorSession(registration).execute("status", {}, { timeoutMs });
+      if (!status.paused || status.stepRemaining === undefined) throw new Error("当前 GUI 引擎不支持暂停启动和可靠步进，请更新模拟器");
+    }
     if (registration.pid !== child.pid) await inputs.retain(registration.pid, false);
   } catch (error) {
     await terminateGuiProcess(child);
@@ -324,6 +331,7 @@ async function launchGui(loaded: Awaited<ReturnType<typeof loadProjectConfig>>, 
     },
     sessionId,
     component,
+    ...(status ? { status } : {}),
     opening: registration.opening, initialStateHash: registration.initialStateHash,
     pid: registration.pid,
     registrationPath: join(sessionDirectory, `${sessionId}.json`),
