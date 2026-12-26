@@ -339,12 +339,14 @@ class ScenarioExecution {
     const linked = this.events.filter(e=>e.rootCauseId && e.eventType!=="state.delta");
     return {logicEvents:[...this.logicEvents,...linked.slice(0,4096)],logicTruncated:this.logicTruncated||linked.length>4096};
   }
-  private async captureLogic() {
+  private async captureLogic(deadline?: number) {
     if (!this.tracing || this.logicEvents.length>=4096) return;
     for(;;) {
+      const remaining = deadline === undefined ? undefined : deadline - Date.now();
+      if (remaining !== undefined && remaining <= 0) scenarioError("scenario_wait_timeout", "等待追踪事件排空超时");
       const page=SimulatorTraceEventPageSchema.parse(await this.request("trace",{
         kind:"events",cursor:this.traceCursor,limit:Math.min(1000,4096-this.logicEvents.length),phases:["logic"]
-      }));
+      }, remaining));
       this.logicEvents.push(...page.items);
       if (page.hasMore && page.nextCursor<=this.traceCursor) scenarioError("scenario_invalid_response","追踪游标没有前进");
       this.traceCursor=page.nextCursor;
@@ -353,6 +355,7 @@ class ScenarioExecution {
     }
   }
   private readonly request: SimulatorScenarioRequest;
+  private guardedSteps = false;
   private readonly waitTimeoutMs: number;
   private readonly variables = new Map<string, JsonValue>();
   private readonly variableDefinitions = new Map<string, SimulatorScenarioVariable>();
@@ -390,6 +393,9 @@ class ScenarioExecution {
     try {
       const startValue = await this.request("control", { action: "pause" });
       const start = statusFrom(startValue);
+      const paused = jsonObject(startValue, "status");
+      this.guardedSteps = paused["liveGuards"] === true;
+      if (paused["stepRemaining"]) scenarioError("session_not_idle", "请先等待已有步进完成");
       const startProof = parseSimulatorConsistencyProofStatus(startValue);
       this.proofStatus = startProof;
       // 长驻会话已确认的事件可能已回收。先读当前最早可用游标，再登记可靠消费。
@@ -488,8 +494,8 @@ class ScenarioExecution {
     );
   }
 
-  private async status(): Promise<SimulatorStateCheckpoint> {
-    const value = await this.request("status", {});
+  private async status(timeoutMs?: number): Promise<SimulatorStateCheckpoint> {
+    const value = await this.request("status", {}, timeoutMs);
     this.proofStatus = parseSimulatorConsistencyProofStatus(value);
     return statusFrom(value);
   }
@@ -575,6 +581,9 @@ class ScenarioExecution {
       this.eventMetrics.lastCursor = this.eventCursor;
       this.eventMetrics.lastTick = this.stateTimeline.at(-1)?.tick ?? null;
       if (page.status && targetTick !== undefined) {
+        if (!page.status.failed && (page.status.epoch !== this.step["epoch"] || !page.status.paused
+          || page.status.tick + page.status.stepRemaining !== targetTick))
+          scenarioError("session_changed", "步进期间会话或目标 Tick 发生变化", { target: targetTick, ...page.status });
         if (page.status.tick >= targetTick) reachedAt ??= performance.now();
         const checkpoint = this.stateTimeline.at(-1);
         if (!page.hasMore && !page.status.failed && (page.status.stateHash !== checkpoint?.stateHash
@@ -582,7 +591,7 @@ class ScenarioExecution {
           scenarioError("scenario_invalid_response", "事件页状态与增量时间线不一致");
       }
       if (!page.hasMore && page.items.length === 0) {
-        await this.captureLogic();
+        await this.captureLogic(deadline);
         if (reachedAt !== undefined) this.eventMetrics.drainMs += performance.now() - reachedAt;
         return page.status;
       }
@@ -1214,32 +1223,34 @@ class ScenarioExecution {
   private async stepTicks(count: number, start?: SimulatorStateCheckpoint): Promise<void> {
     const before = start ?? await this.status();
     if (before.tick > 2_147_483_647 - count) scenarioError("scenario_tick_overflow", "Tick 达到整数上限");
-    this.step = { ...this.step, epoch: before.epoch, targetTick: before.tick + count };
-    const receipt = jsonObject(await this.request("control", { action: "step", count }), "step");
-    const target = receipt["targetTick"] ?? before.tick + count;
-    if (typeof target !== "number" || !Number.isSafeInteger(target) || target < before.tick + count)
+    const target = before.tick + count;
+    this.step = { ...this.step, epoch: before.epoch, targetTick: target };
+    const receipt = jsonObject(this.guardedSteps
+      ? await this.request("guarded_control", { action: "step", count, expectedEpoch: before.epoch, expectedTick: before.tick })
+      : await this.request("control", { action: "step", count }), "step");
+    if ((this.guardedSteps || "targetTick" in receipt) && receipt["targetTick"] !== target)
       scenarioError("scenario_invalid_response", "步进返回的目标 Tick 无效");
-    this.step["targetTick"] = target;
     const deadline = Date.now() + this.waitTimeoutMs;
     for (;;) {
       const status = await this.refreshEvents(deadline, target);
       if (status) {
         if (status.failed) scenarioError("scenario_run_failed", "模拟器步进失败", await this.request("status", {}));
-        if (status.epoch !== before.epoch || !status.paused || status.tick + status.stepRemaining !== target)
-          scenarioError("session_changed", "步进期间会话或目标 Tick 发生变化", { target, ...status });
         if (status.tick === target) return;
         if (status.eventBackpressured) await delay(Math.min(10, Math.max(0, deadline - Date.now())));
         continue;
       }
-      const current = await this.status();
-      if (current.tick >= target) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) scenarioError("scenario_wait_timeout", `等待 Tick ${target} 超时`);
+      const current = await this.status(remaining);
+      if (current.epoch !== before.epoch || current.tick > target)
+        scenarioError("session_changed", "步进期间会话或目标 Tick 发生变化", { target, tick: current.tick, epoch: current.epoch });
+      if (current.tick === target) {
         const started = performance.now();
         try { await this.refreshEvents(deadline); }
         finally { this.eventMetrics.drainMs += performance.now() - started; }
         return;
       }
-      if (Date.now() >= deadline) scenarioError("scenario_wait_timeout", `等待 Tick ${target} 超时`);
-      await delay(10);
+      await delay(Math.min(10, Math.max(0, deadline - Date.now())));
     }
   }
 }
@@ -1323,7 +1334,7 @@ export async function runSimulatorScenario(
         throw new SimulatorScenarioError("scenario_invalid_operation", `不支持的仿真操作：${type}`);
       }
       const response = await session.execute(type, payload as never, { timeoutMs, metrics });
-      if (type === "control" || type === "status") {
+      if (type === "control" || type === "guarded_control" || type === "status") {
         const status = response as { mods: string[]; tick: number };
         options.progress?.(status.tick);
         if (inputs) {

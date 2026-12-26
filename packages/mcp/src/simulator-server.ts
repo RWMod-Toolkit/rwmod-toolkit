@@ -487,16 +487,17 @@ export function createSimulatorMcpServer(
     title: "观测 GUI 游戏音效", description: "start 开始新观测，read 读取事件，export 保存事件重建 WAV。includeAudio 仅随 export 返回音频附件。",
     inputSchema: z.object({ sessionId: SessionIdSchema, action: z.enum(["start", "stop", "status", "read", "export"]),
       fromTick: z.number().optional(), toTick: z.number().optional(), limit: z.number().optional(),
-      includeAudio: z.boolean().optional(), structuredOnly: z.boolean().optional(), timeoutMs: TimeoutSchema }).strict(),
+      includeAudio: z.boolean().optional(), ...projection, timeoutMs: TimeoutSchema }).strict(),
     outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
-  }, async ({ sessionId, timeoutMs, includeAudio, structuredOnly, ...payload }, request) => {
+  }, async ({ sessionId, timeoutMs, includeAudio, structuredOnly, select, ...payload }, request) => {
     let clip: string | undefined;
     const reply = await execute(async () => {
       if (!runtime.audio) throw new Error("当前运行环境未提供声音观测");
       if (includeAudio && payload.action !== "export") throw new Error("仅导出时支持音频附件");
+      if (select && !["read", "status"].includes(payload.action)) throw new Error("仅查询音效时支持字段投影");
       const { result, wavBase64 } = await runtime.audio(sessionId, payload, timeoutMs, request.mcpReq.signal);
       clip = wavBase64;
-      return result;
+      return simulatorProjection(result, select ?? []);
     }, request.mcpReq.signal, structuredOnly);
     if (includeAudio && clip && !reply.isError) reply.content.push({ type: "audio", mimeType: "audio/wav", data: clip });
     return reply;

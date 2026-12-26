@@ -422,6 +422,7 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
     logDirectory,
     `start-${new Date().toISOString().replaceAll(":", "-")}-${randomUUID()}.log`,
   );
+  if (options.admitWorld) await mkdir(sessionDirectory, { recursive: true });
   const log = await open(logPath, "a");
   const sessionId = options.preparation ? randomBytes(16).toString("hex") : preparation.id;
   const arguments_ = [
@@ -448,10 +449,7 @@ async function launchServer(preparation: Awaited<ReturnType<typeof prepareSimula
   }
   if (options.startPaused === true) arguments_.push("--start-paused");
   if (options.unsafeDev === true) arguments_.push("--unsafe-dev");
-  if (options.admitWorld) {
-    await mkdir(sessionDirectory, { recursive: true });
-    arguments_.push("--prewarm");
-  }
+  if (options.admitWorld) arguments_.push("--prewarm", String(process.pid));
   const spawning = performance.now();
   const child = spawn(launcher, arguments_, {
     cwd: simulatorHome,

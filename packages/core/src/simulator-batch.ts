@@ -77,7 +77,11 @@ export function simulatorProjection(value: unknown, fields: readonly string[]) {
     }
     result[path] = current;
   }
-  for (const key of ["runId", "batchId", "epoch", "tick", "truncated", "nextOffset", "missingParents", "sample", "hashConflict", "content"])
+  const required = ["runId", "batchId", "sessionId", "epoch", "tick", "truncated", "nextOffset", "missingParents",
+    "depthLimited", "intervention", "sample", "hashConflict", "content"];
+  if (Array.isArray(data["columns"]) && paths.some(path => path === "items" || path.startsWith("items.")))
+    required.push("columns", "unitColumns", "units", "sections", "paths", "changeColumns");
+  for (const key of required)
     if (Object.hasOwn(data, key)) result[key] = data[key]!;
   return result;
 }

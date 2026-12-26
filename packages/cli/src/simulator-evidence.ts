@@ -312,9 +312,10 @@ export function eventReport(data: ObjectValue, log: Awaited<ReturnType<typeof re
     items.push({ ...group, payloadFields: [...fields].sort() });
   }
   const total = metrics ? groups.size : selected;
+  const sample = !events.length ? "missing" : selected ? "observed" : "unobserved";
   if (args.flags.has("compact")) return {
     content: "eventTimeline", sessionId: data["sessionId"] ?? null, intervention: data["intervention"] ?? "unknown",
-    truncated: log.truncated, missingParents, total, offset, nextOffset: offset + items.length < total ? offset + items.length : null,
+    truncated: log.truncated, missingParents, sample, total, offset, nextOffset: offset + items.length < total ? offset + items.length : null,
     ...compactSimulatorEvents(compactItems),
   };
   return {
@@ -322,7 +323,7 @@ export function eventReport(data: ObjectValue, log: Awaited<ReturnType<typeof re
     intervention: data["intervention"] ?? "unknown", eventFiles: log.eventFiles, duplicates: log.duplicates,
     truncated: log.truncated, missingParents, logicObserved: events.some(e => e.eventType.startsWith("logic.") &&
       e.tick >= start && e.tick <= end && (epoch === undefined || epoch === e.epoch)),
-    observedEvents: selected, sample: !events.length ? "missing" : selected ? "observed" : "unobserved",
+    observedEvents: selected, sample,
     total, offset, nextOffset: offset + items.length < total ? offset + items.length : null, items,
     ...(!metrics && typeof unit === "string" ? { runtimeSamples: runtimeSamples(data, unit, epoch, start, end) } : {}),
     note: "仅 direct 为直接因果。同刻状态和绑定是线索。缺失时补采 logicTrace、unitRuntime 或资源变化。队列已接收不代表已执行，生命净变化不能推算伤害或治疗总量。",
@@ -393,15 +394,16 @@ export async function readRun(runs: string, name: string, args: ParsedArguments)
     if (epoch !== Number(eventId.split(":")[1])) throw new CliUsageError("事件编号与 epoch 不匹配");
     const sessionId = object(value.result)["sessionId"] ?? object(value.evidence)["sessionId"];
     if (!sessionId || sessionId !== data["sessionId"]) throw new CliUsageError("无法核对运行记录与证据的会话身份");
-    return simulatorEventChain(data, await readSimulatorEventLog(runs, name + "-recording", data), {
+    const chain = simulatorEventChain(data, await readSimulatorEventLog(runs, name + "-recording", data), {
       runId: meta.runId, eventId, direction, epoch, compact: args.flags.has("compact"),
       depth: integerOption(args, "depth", 8, { min: 1, max: 64 }),
       offset: integerOption(args, "offset", 0, { min: 0, max: 2147483647 }),
       limit: integerOption(args, "limit", 50, { min: 1, max: 500 }),
     });
+    return { ...chain, hashConflict: identity.hashConflict };
   }
   if (view === "timeline" && args.flags.has("compact"))
-    return { runId: meta.runId, ...eventReport(data, await readSimulatorEventLog(runs, name + "-recording", data), args) };
+    return { runId: meta.runId, hashConflict: identity.hashConflict, ...eventReport(data, await readSimulatorEventLog(runs, name + "-recording", data), args) };
   if (view) return { ...details, ...eventReport(data, await readSimulatorEventLog(runs, name + "-recording", data), args) };
   if (binding !== undefined) {
     const bindings = object(data["bindings"]);

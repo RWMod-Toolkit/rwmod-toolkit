@@ -2,6 +2,7 @@ import { readFile, readdir, stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import {
+  sha256,
   SimulatorEventSchema,
   SimulatorEventChainQuerySchema,
   SimulatorSessionIdSchema,
@@ -24,20 +25,33 @@ const object = (v: unknown): Record<string, unknown> =>
 const maxEvents = 16384;
 const bytes = 64 * 1024 * 1024;
 
-async function readRecordedFile(root: string, name: string) {
+async function readRecordedFile(root: string, name: string, digest?: string) {
   const path = await resolveWritableInsideRoot(root, name);
   const info = await stat(path);
   if (!info.isFile() || info.size > bytes) throw new Error("运行文件超出读取范围");
   const data = await readFile(path);
+  if (digest !== undefined && sha256(data) !== digest) throw new Error("录制分段摘要不匹配");
   return name.endsWith(".gz") ? gunzipSync(data, { maxOutputLength: bytes }) : data;
 }
 
 export async function readSimulatorEventLog(root: string, dir: string, evidence: Record<string, unknown>) {
   const files = (await readdir(await resolveWritableInsideRoot(root, dir)))
     .filter(n => /^events-\d+\.jsonl\.gz$/u.test(n)).sort();
+  const manifest = evidence["eventSegments"];
+  const segments = new Map<string, string>();
+  if (manifest !== undefined) {
+    if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) throw new Error("录制分段清单无效");
+    for (const [name, digest] of Object.entries(manifest)) {
+      if (!/^events-\d+\.jsonl\.gz$/u.test(name) || typeof digest !== "string" || !/^[a-f0-9]{64}$/u.test(digest))
+        throw new Error("录制分段清单无效");
+      segments.set(name, digest);
+    }
+    for (const name of files) if (!segments.has(name)) throw new Error("录制清单中没有事件分段：" + name);
+  }
   const events: SimulatorEvent[] = [];
   const seen = new Map<string, SimulatorEvent>();
-  const missingSegments = files.some((file, i) => Number(/^events-(\d+)/u.exec(file)?.[1]) !== i + 1);
+  const missingSegments = files.some((file, i) => Number(/^events-(\d+)/u.exec(file)?.[1]) !== i + 1) ||
+    (manifest !== undefined && files.length !== segments.size);
   let truncated = false, total = 0, duplicates = 0;
   const append = (raw: unknown) => {
     const event = SimulatorEventSchema.parse(raw);
@@ -53,8 +67,8 @@ export async function readSimulatorEventLog(root: string, dir: string, evidence:
     events.push(event);
   };
   for (const name of files) {
-    const buffer = await readRecordedFile(root, dir + "/" + name).catch((cause: NodeJS.ErrnoException) => {
-      throw Object.assign(new Error("无法读取事件分段 " + dir + "/" + name, { cause }), {
+    const buffer = await readRecordedFile(root, dir + "/" + name, segments.get(name)).catch((cause: NodeJS.ErrnoException) => {
+      throw Object.assign(new Error("无法读取事件分段 " + dir + "/" + name + "：" + cause.message, { cause }), {
         code: cause.code ?? "RWMOD_SIMULATOR_RECORDING_INVALID",
       });
     });
@@ -79,8 +93,24 @@ export async function readSimulatorEventLog(root: string, dir: string, evidence:
   }
   // 独立逻辑追踪会额外合入事件，不能用这些事件补足丢失的主录制分段。
   if (typeof evidence["eventCount"] === "number" && events.length < evidence["eventCount"]) truncated = true;
-  if (Array.isArray(evidence["stateTimeline"]) &&
-      events.filter(event => event.eventType === "state.delta").length < evidence["stateTimeline"].length - 1) truncated = true;
+  if (Array.isArray(evidence["stateTimeline"])) {
+    const frames = evidence["stateTimeline"].map(object);
+    const deltas = events.filter(event => event.eventType === "state.delta");
+    if (deltas.length < frames.length - 1) truncated = true;
+    // 旧录制允许缺段，已读取的状态增量仍须按顺序匹配时间线。失败后引擎可能继续推进。
+    if (manifest === undefined && frames.length > 1 && frames.every(frame => typeof frame["stateHash"] === "string")) {
+      const last = object(evidence["eventMetrics"])["lastCursor"];
+      let i = 1;
+      for (const event of deltas) {
+        if (typeof last === "number" && event.sequence > last) break;
+        const delta = object(event.payload);
+        while (i < frames.length && (frames[i]!["epoch"] !== event.epoch || frames[i]!["tick"] !== event.tick ||
+          frames[i - 1]!["stateHash"] !== delta["fromHash"] || frames[i]!["stateHash"] !== delta["toHash"])) i++;
+        if (i === frames.length) throw new Error("事件分段与状态时间线不符：" + event.recordId);
+        i++;
+      }
+    }
+  }
   const captured = Array.isArray(evidence["logicEvents"]) ? evidence["logicEvents"] : [];
   for (const raw of captured.slice(0, 8192)) append(raw);
   return {
@@ -107,7 +137,9 @@ async function recording(root: string, id: string, projectId: string) {
     (evidence["scenarioHash"] !== run.scenario.hash || (evidence["projectId"] && evidence["projectId"] !== projectId))
   )
     throw new Error("场景证据与记录不匹配");
-  return { ...await readSimulatorEventLog(root, dir, evidence), evidence, projectHash: run.project.hash, sessionId };
+  const hashConflict = [run.plan?.afterProjectHash, object(run.result)["projectHash"], evidence["projectHash"]]
+    .some(hash => typeof hash === "string" && hash !== run.project.hash);
+  return { ...await readSimulatorEventLog(root, dir, evidence), evidence, projectHash: run.project.hash, sessionId, hashConflict };
 }
 
 export function simulatorEventOutcome(event: SimulatorEvent) {
@@ -246,7 +278,7 @@ export async function readSimulatorEventChain(project: string, input: SimulatorE
   const loaded = await loadProjectConfig(project);
   const log = await recording(loaded.root, query.runId, loaded.config.projectId);
   if (!log.sessionId || log.sessionId !== log.evidence["sessionId"]) throw new Error("无法核对运行记录与证据的会话身份");
-  return simulatorEventChain(log.evidence, log, query);
+  return { ...simulatorEventChain(log.evidence, log, query), hashConflict: log.hashConflict };
 }
 
 async function live(root: string, session: SimulatorSession, timeoutMs: number) {

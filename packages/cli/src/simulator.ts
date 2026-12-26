@@ -4,7 +4,7 @@ import { readJson, resolveProjectArtifact, writeArtifact } from "./io.js";
 import { captureSimulator } from "./simulator-capture.js";
 import { recommendSimulatorRuns } from "./simulator-recommend.js";
 import { batchEvidence, compareRuns, openingReport, readRun } from "./simulator-evidence.js";
-import { existsSync } from "node:fs";
+import { existsSync, createReadStream } from "node:fs";
 import { createRequire } from "node:module";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath } from "node:fs/promises";
@@ -1287,7 +1287,16 @@ export async function runSimulatorCommand(
           if (fullEvidence !== null) {
             const path = join(recordingDirectory, "scenario-evidence.json.gz");
             try {
-              await writeSimulatorScenarioEvidence(path, fullEvidence);
+              if (typeof fullEvidence !== "object" || Array.isArray(fullEvidence)) throw new Error("场景证据格式无效");
+              const eventSegments: Record<string, string> = {};
+              for (const name of await readdir(recordingDirectory)) {
+                if (!/^events-\d+\.jsonl\.gz$/u.test(name)) continue;
+                const file = await resolveWritableInsideRoot(recordingDirectory, name);
+                const hash = createHash("sha256");
+                for await (const chunk of createReadStream(file)) hash.update(chunk);
+                eventSegments[name] = hash.digest("hex");
+              }
+              await writeSimulatorScenarioEvidence(path, { ...fullEvidence, eventSegments });
               evidencePath = path;
             } catch (error) {
               evidenceError = errorRecord(error);
