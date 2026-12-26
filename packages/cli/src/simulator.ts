@@ -1,6 +1,7 @@
 export { cleanupSimulatorRuns } from "./simulator-runs.js";
 import { mapWithConcurrency, cleanupSimulatorRuns, publishRun, pinRun, scenarioState, writeJsonFile, importLocalSimulatorScenario, latestScenarioRuns, scenarioId } from "./simulator-runs.js";
 import { readJson, resolveProjectArtifact, writeArtifact } from "./io.js";
+import { captureSimulator } from "./simulator-capture.js";
 import { recommendSimulatorRuns } from "./simulator-recommend.js";
 import { batchEvidence, compareRuns, openingReport, readRun } from "./simulator-evidence.js";
 import { existsSync } from "node:fs";
@@ -538,6 +539,7 @@ export async function runSimulatorCommand(
     const rendered = arguments_.flags.has("rendered");
     if (arguments_.positionals.length > 2) throw new CliUsageError("sim control step [count] 或 wait <tick>");
     if (action === "wait") {
+      if (!option(arguments_, "session")) throw new CliUsageError("续等必须用 --session 指定原会话");
       if (!Number.isSafeInteger(Number(n)) || Number(n) < 0 || options.epoch === undefined) throw new CliUsageError("续等需要目标 Tick 和 --epoch");
       return waitSimulatorStep(session, { ...options, rendered, targetTick: Number(n) });
     }
@@ -588,6 +590,14 @@ export async function runSimulatorCommand(
     return openSimulatorSession(await targetSimulatorSession(arguments_)).execute("unit", payload, {
       timeoutMs: integerOption(arguments_, "timeout-ms", 5_000, { min: 100, max: 60_000 }),
     });
+  }
+
+  if (subcommand === "capture") {
+    assertNoUnknownOptions(arguments_, ["project", "session", "timeout-ms", "wait-timeout-ms", "offsets", "unit-id",
+      "deadline-tick", "projectile", "effect", "condition", "action-section"]);
+    requirePositionals(arguments_, 0, "sim capture 不接受位置参数");
+    const { root } = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
+    return captureSimulator(root, openSimulatorSession(await targetSimulatorSession(arguments_)), arguments_);
   }
 
   if (subcommand === "screenshot" || subcommand === "click" || subcommand === "scroll") {
@@ -984,8 +994,8 @@ export async function runSimulatorCommand(
 
   if (subcommand === "run-clean" || subcommand === "run-pin" || subcommand === "run-read") {
     assertNoUnknownOptions(arguments_, subcommand === "run-pin" ? ["project", "pinned"] : subcommand === "run-read"
-      ? ["project", "binding", "alias", "team", "field", "from-tick", "to-tick", "offset", "limit"] : ["project"],
-      subcommand === "run-read" ? ["full"] : subcommand === "run-clean" ? ["dry-run"] : []);
+      ? ["project", "binding", "alias", "team", "field", "view", "unit-id", "epoch", "action-id", "event-type", "from-tick", "to-tick", "offset", "limit"] : ["project"],
+      subcommand === "run-read" ? ["full", "changes-only"] : subcommand === "run-clean" ? ["dry-run"] : []);
     const loaded = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
     const runs = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/runs");
     if (subcommand === "run-clean") {
@@ -1328,7 +1338,8 @@ export async function runSimulatorCommand(
           if (arguments_.flags.has("progress")) stderr(`[${++completed}/${inputs.length}] ${scenarioPath}\n`);
         }
       });
-      await cleanupSimulatorRuns(runsDirectory, { project: index.configPath, maxBytes: config.simulator.logQuotaBytes });
+      await cleanupSimulatorRuns(runsDirectory, { project: index.configPath, maxBytes: config.simulator.logQuotaBytes,
+        protectedRuns: new Set(results.flatMap(r => r.runId ? [r.runId] : [])) });
       const runs = results.map(run => ({
         ...run,
         assertionsPassed: run.assertionCount === 0 ? null : run.assertions.every(a => a !== null && typeof a === "object" && !Array.isArray(a) && a["passed"] === true),
@@ -1518,5 +1529,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、state、query、spawn、unit、units、screenshot、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、state、query、spawn、unit、units、screenshot、capture、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

@@ -1,8 +1,8 @@
 import { readFile, stat } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
-import { loadProjectConfig, readSimulatorSession, resolveWritableInsideRoot } from "@rwmod/core";
-import { canonicalJson, SIMULATOR_RUN_RECORD_VERSION, type JsonValue } from "@rwmod/schema";
-import { CliUsageError, integerOption, option, type ParsedArguments } from "./args.js";
+import { loadProjectConfig, readSimulatorEventLog, readSimulatorSession, resolveWritableInsideRoot } from "@rwmod/core";
+import { canonicalJson, SIMULATOR_RUN_RECORD_VERSION, type JsonValue, type SimulatorEvent } from "@rwmod/schema";
+import { CliUsageError, integerOption, option, optionValues, type ParsedArguments } from "./args.js";
 import { cachedIndex, parseRun, projectIdentity } from "./simulator-runs.js";
 
 type ObjectValue = Record<string, JsonValue>;
@@ -208,6 +208,134 @@ export async function compareRuns(runs: string, names: readonly string[], select
       (!initialStateEqual ? "initialStateHash" : !assertionsEqual ? "assertions" : bindings[0]?.name ?? null) };
 }
 
+function outcome(event: SimulatorEvent) {
+  const p = object(event.payload);
+  switch (event.eventType) {
+    case "logic.condition":
+      if (typeof p["result"] !== "boolean") return p["reason"] ? "notEvaluated" : "unobserved";
+      // isLocked 为真会阻断，不能统一把 false 当拒绝。
+      if (p["reason"]) return "conditionRejected";
+      return /^isLocked/u.test(String(p["branch"] ?? event.source.key)) === p["result"] ? "conditionRejected" : "conditionPassed";
+    case "logic.queue.result":
+      if (p["accepted"] === false) return "notScheduled";
+      if (p["accepted"] !== true) return "unobserved";
+      return p["operation"] === "cancel" ? "cancelled" : "queued";
+    case "logic.action.end":
+      if (p["reason"] === "requireConditionalFalse") return "conditionRejected";
+      return p["handled"] === true && !p["reason"] ? "executed" : "executionNotConfirmed";
+  }
+  return undefined;
+}
+
+function runtimeSamples(data: ObjectValue, unit: string, epoch: number | undefined, start: number, end: number) {
+  const samples = Object.entries(object(data["bindings"])).flatMap(([binding, raw]) => {
+    const v = object(raw), tick = v["tick"];
+    if (v["unitId"] !== unit || typeof tick !== "number" || tick < start || tick > end ||
+      (epoch !== undefined && v["epoch"] !== epoch) || !Array.isArray(v["waypoints"])) return [];
+    const queue = Array.isArray(v["actionQueue"]) ? v["actionQueue"] : null;
+    return [{ binding, tick, epoch: v["epoch"], waypoint: v["waypoints"][0] ?? null,
+      queued: queue?.length ?? null, queueInProgress: queue?.filter(entry => {
+        const progress = object(entry)["progress"];
+        return typeof progress === "number" && progress >= 0 && progress < 1;
+      }).slice(0, 8), transportUnitIds: v["transportUnitIds"], attackTargetUnitId: v["attackTargetUnitId"] }];
+  }).sort((a, b) => a.tick - b.tick);
+  return { total: samples.length, items: samples.slice(0, 32).map((item, i) => {
+    const last = samples[i - 1];
+    if (!last || last.epoch !== item.epoch || last.tick === item.tick || !last.waypoint ||
+      canonicalJson(item.waypoint) === canonicalJson(last.waypoint)) return item;
+    const replaced = object(item.waypoint)["type"] !== object(last.waypoint)["type"];
+    return { ...item, since: last.binding, change: !item.waypoint ? "waypointCleared" : replaced ? "waypointReplaced" : "waypointChanged" };
+  }) };
+}
+
+export function eventReport(data: ObjectValue, log: Awaited<ReturnType<typeof readSimulatorEventLog>>, args: ParsedArguments) {
+  const metrics = option(args, "view") === "metrics", changes = args.flags.has("changes-only");
+  const alias = option(args, "alias"), id = option(args, "unit-id");
+  if (id !== undefined && alias !== undefined) throw new CliUsageError("请选择 --alias 或 --unit-id");
+  const unit = alias === undefined ? id : object(data["aliases"])[alias];
+  if ((id !== undefined || alias !== undefined) && (typeof unit !== "string" || !/^\d+$/u.test(unit))) {
+    throw new CliUsageError("未知别名或无效单位 ID");
+  }
+  const action = option(args, "action-id"), types = new Set(optionValues(args, "event-type"));
+  if (changes && (metrics || action !== undefined || types.size)) {
+    throw new CliUsageError("--changes-only 仅用于时间线状态变化，不能与行动或事件类型组合");
+  }
+  const number = (key: string, initial: number) => integerOption(args, key, initial, { min: 0, max: 2147483647 });
+  const start = number("from-tick", 0), end = number("to-tick", 2147483647);
+  if (start > end) throw new CliUsageError("起始 Tick 必须小于或等于结束 Tick");
+  const epoch = args.options.has("epoch") ? number("epoch", 0) : undefined;
+  const offset = number("offset", 0), limit = integerOption(args, "limit", 50, { min: 1, max: 500 });
+  const events = log.events.sort((a, b) => a.epoch - b.epoch || a.sequence - b.sequence);
+  const epochs = [...new Set(events.map(e => e.epoch))];
+  if (alias !== undefined && epochs.length > 1) throw new CliUsageError("多 epoch 记录请按 --epoch 和 --unit-id 查询");
+  const lookup = new Map<string, SimulatorEvent>(), chain = new Set<string>();
+  const groups = new Map<string, { epoch: number; eventType: string; count: number; firstTick: number; lastTick: number; fields: Set<string> }>();
+  const items = [];
+  let selected = 0, missingParents = 0;
+  for (const event of events) {
+    const { epoch: generation, tick, eventType, actor, target, source, parentCauseId } = event;
+    if (epoch !== undefined && generation !== epoch) continue;
+    const key = generation + "/" + event.recordId, parentKey = generation + "/" + parentCauseId;
+    const parent = parentCauseId ? lookup.get(parentKey) : undefined;
+    lookup.set(key, event);
+    const payload = object(event.payload);
+    const byUnit = !unit || unit === actor?.id || unit === target?.id || unit === payload["unitId"] || unit === payload["targetUnitId"];
+    if (action !== undefined) {
+      if (byUnit && [source.action, source.section, payload["actionId"]].includes(action) ||
+        (parent && chain.has(parentKey))) chain.add(key);
+      else continue;
+    } else if (!byUnit && eventType !== "state.delta") continue;
+    if (tick < start || tick > end || (types.size && !types.has(eventType))) continue;
+    if (changes && eventType !== "state.delta") continue;
+    let rows: JsonValue[] | undefined;
+    if (eventType === "state.delta") {
+      if (!metrics && !changes && !types.has(eventType)) continue;
+      const raw = payload["changes"];
+      rows = Array.isArray(raw) ? raw.filter(row => {
+        const c = object(row), path = c["path"];
+        if (typeof path !== "string" || c["before"] === c["after"]) return false;
+        const parts = path.split("/");
+        return unit ? (parts[1] === "units" || parts[1] === "modRuntime") && parts[2] === unit :
+          !changes || (path !== "/tick" && path !== "/gameTimeMillis");
+      }) : [];
+      if ((changes || unit) && !rows.length) continue;
+    }
+    if (parentCauseId && !parent) missingParents++;
+    selected++;
+    if (metrics) {
+      const groupId = generation + "/" + eventType;
+      const group = groups.get(groupId) ?? { epoch: generation, eventType, count: 0, firstTick: tick, lastTick: tick, fields: new Set<string>() };
+      group.count++;
+      group.lastTick = tick;
+      for (const field of Object.keys(payload)) group.fields.add(field);
+      groups.set(groupId, group);
+    } else if (selected > offset && items.length < limit) {
+      const value = rows ? { changes: rows.slice(0, 64).map(row => {
+        const c = object(row), path = String(c["path"]);
+        return { ...c, beforeValue: decoded(path, c["before"]), afterValue: decoded(path, c["after"]) };
+      }), changedCount: rows.length, truncated: rows.length > 64 } : event.payload;
+      items.push({ ...event, payload: value, outcome: outcome(event),
+        relation: parent ? "direct" : parentCauseId ? "parentMissing" : null,
+        ...(parent ? { parent: { recordId: parent.recordId, eventType: parent.eventType, tick: parent.tick,
+          unitId: parent.actor?.id, action: parent.source.action } } : {}) });
+    }
+  }
+  if (metrics) for (const { fields, ...group } of [...groups.values()].slice(offset, offset + limit)) {
+    items.push({ ...group, payloadFields: [...fields].sort() });
+  }
+  const total = metrics ? groups.size : selected;
+  return {
+    content: metrics ? "eventMetrics" : "eventTimeline", sessionId: data["sessionId"] ?? null, epochs,
+    intervention: data["intervention"] ?? "unknown", eventFiles: log.eventFiles, duplicates: log.duplicates,
+    truncated: log.truncated, missingParents, logicObserved: events.some(e => e.eventType.startsWith("logic.") &&
+      e.tick >= start && e.tick <= end && (epoch === undefined || epoch === e.epoch)),
+    observedEvents: selected, sample: !events.length ? "missing" : selected ? "observed" : "unobserved",
+    total, offset, nextOffset: offset + items.length < total ? offset + items.length : null, items,
+    ...(!metrics && typeof unit === "string" ? { runtimeSamples: runtimeSamples(data, unit, epoch, start, end) } : {}),
+    note: "仅 direct 为直接因果。同刻状态和绑定是线索。缺失时补采 logicTrace、unitRuntime 或资源变化。队列已接收不代表已执行，生命净变化不能推算伤害或治疗总量。",
+  };
+}
+
 export async function readRun(runs: string, name: string, args: ParsedArguments) {
   const raw = object(JSON.parse(await readFile(await resolveWritableInsideRoot(runs, name + ".json"), "utf8")));
   if (typeof raw["schemaVersion"] === "string" && raw["schemaVersion"] !== SIMULATOR_RUN_RECORD_VERSION) {
@@ -218,7 +346,13 @@ export async function readRun(runs: string, name: string, args: ParsedArguments)
   const current = await cachedIndex(runs, name);
   if (current?.deleting) throw new CliUsageError("记录正在删除");
   const binding = option(args, "binding");
-  const filter = ["alias", "team", "field", "from-tick", "to-tick", "offset", "limit"].some(k => args.options.has(k));
+  const view = option(args, "view");
+  if (view !== undefined && view !== "metrics" && view !== "timeline") throw new CliUsageError("--view 应为 timeline 或 metrics");
+  if (!view && (args.flags.has("changes-only") || ["unit-id", "epoch", "event-type", "action-id"].some(k => args.options.has(k)))) {
+    throw new CliUsageError("事件筛选需要 --view timeline 或 metrics");
+  }
+  if (view && (args.options.has("team") || args.options.has("field"))) throw new CliUsageError("按队伍或字段读取请去掉 --view");
+  const filter = !!view || ["alias", "team", "field", "from-tick", "to-tick", "offset", "limit"].some(k => args.options.has(k));
   const full = args.flags.has("full");
   if (Number(full) + Number(filter) + Number(binding !== undefined) > 1) throw new CliUsageError("请选择 --full、--binding 或时间线筛选");
   const value = record.data;
@@ -233,13 +367,22 @@ export async function readRun(runs: string, name: string, args: ParsedArguments)
   };
   if (!full && !filter && binding === undefined) return { ...value, ...meta, pinned: current?.pinned ?? value.pinned, ...projectIdentity(value) };
   if (!exists) return { ...meta, ...projectIdentity(value), content: "unavailable", error: value.error };
-  const data = object(JSON.parse(gunzipSync(await readFile(path)).toString("utf8")));
+  let data: ObjectValue;
+  try {
+    data = object(JSON.parse(gunzipSync(await readFile(path)).toString("utf8")));
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code ?? "RWMOD_SIMULATOR_EVIDENCE_INVALID";
+    throw Object.assign(new Error("无法读取运行证据 " + name + "-recording/scenario-evidence.json.gz，请检查文件是否完整", { cause }), {
+      code, details: { runId: meta.runId, artifact: "scenario-evidence.json.gz" },
+    });
+  }
   if (data["scenarioHash"] !== value.scenario.hash || (data["projectId"] && data["projectId"] !== value.project.id)) {
     throw new CliUsageError("证据与运行记录的场景或项目不匹配");
   }
   const identity = projectIdentity(value, data["projectHash"]);
   const details = { ...meta, effectiveProjectHash: identity.projectHash, recordedProjectHash: identity.recordedProjectHash, hashConflict: identity.hashConflict };
   if (full) return { ...data, ...details, content: "full" };
+  if (view) return { ...details, ...eventReport(data, await readSimulatorEventLog(runs, name + "-recording", data), args) };
   if (binding !== undefined) {
     const bindings = object(data["bindings"]);
     if (!Object.hasOwn(bindings, binding)) throw new CliUsageError("未知绑定：" + binding);

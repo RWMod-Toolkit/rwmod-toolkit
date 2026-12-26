@@ -130,7 +130,7 @@ rwmod sim until condition.json --deadline-tick 500 --wait-timeout-ms 30000 --ses
 rwmod sim screenshot --session <id>
 ```
 
---wait 等逻辑到达，--rendered 还等待 GUI 渲染。若等待超时，按错误里的 targetTick 和 epoch 用 `sim control wait <targetTick> --epoch <epoch> --rendered` 续等，不能重复追加步数。会话重建后重新定位。inspect 在空闲暂停态读取并核对前后状态，挂件可按 --host ID --slot 槽位重查。原版扣费和锁定由 queue-action 回执的 accepted、failureReason 和 resourceChanges 判断。等待和采样都不更改原速度。
+--wait 等逻辑到达，--rendered 还等待 GUI 渲染。若等待超时，按错误里的 targetTick 和 epoch 用 `sim control wait <targetTick> --session <id> --epoch <epoch> --rendered` 续等，不能重复追加步数。会话重建后重新定位。inspect 在空闲暂停态读取并核对前后状态，挂件可按 --host ID --slot 槽位重查。原版扣费和锁定由 queue-action 回执的 accepted、failureReason 和 resourceChanges 判断。等待和采样都不更改原速度。
 
 condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","expression":"memory.ready"}`，使用当前会话查得的 ID。仅比较实时数据，不沿用场景变量、历史事件或别名。暂停下逐 Tick 求值，截止 Tick 包含在内。单请求超时用 --timeout-ms，等待预算单列。MCP 使用 sim_start 的 gui 和 startPaused、sim_control 的 wait 或 rendered、sim_inspect、sim_queue_action 的 actionSection、sim_until 的 condition 和 deadlineTick。
 
@@ -145,3 +145,9 @@ condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","exp
 ### 选择受影响回归
 
 `sim recommend --plan .rwmod/plans/<计划文件> --limit 20 --offset 0` 在应用前读取直接修改、继承消费者、资源与标签引用和场景选择器，返回推荐原因、覆盖缺口和上次运行。--all 扩展到全部有效场景，均不启动引擎。可在场景根使用 coverage 的 paths、units、resources、tags 字符串数组声明覆盖。动态目标可能扩大候选。失效输入单列，历史清理先用 sim run-clean --dry-run 核对预计回收空间与绝对路径。
+
+### 追踪与帧证据
+
+- `sim run-read <run-文件名.json> --view timeline --alias scout --from-tick 20 --to-tick 60` 查看跨单位事件。--action-id 匹配行动或节并保留有明确父事件的后代。--changes-only 单独看状态变化。仅同 Tick 的事件只能当线索。--view metrics 汇总可观测事件和字段，按干预类型分别统计；缺失的来源、截断和未求值条件不能按零处理。
+- `sim capture --session <id> --unit-id 42 --projectile shell --offsets 0,5,15,30` 在已暂停 GUI 中等待该来源的活动弹体。也可用 --effect、--condition <条件文件> 或 --action-section <节名>。最后一种向指定单位正常入队一次，偏移从入队时刻算起，失败时先检查队列，不能重复提交。输出实际 PNG、SVG 拼图与 manifest.json，保留每帧镜头、缩放和 Tick。负偏移不支持。若窗口与触发目标变化，保留已有帧并检查 complete。分辨率或镜头不同的画面不直接比较。
+- 同刻 inspect 由引擎一次读取，字段 unavailable 说明当前无法观测。历史 actionCooldowns.remainingTicks 字段按引擎毫秒处理。等待超时后使用原 sessionId 和 epoch 续等。拒绝码 action_already_queued、action_inactive、action_cooldown 分别对应重复、未激活、冷却；仅有实际价格检查失败时才按 insufficient_resources 判断余额。

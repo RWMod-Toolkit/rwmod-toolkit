@@ -20,32 +20,40 @@ const object = (v: unknown): Record<string, unknown> =>
 const maxEvents = 16384;
 const bytes = 64 * 1024 * 1024;
 
-async function recording(root: string, id: string, projectId: string) {
-  const file = (name: string) => resolveWritableInsideRoot(root, ".rwmod/simulator/runs/" + name);
-  const json = async (name: string, gz = false) => {
-    const path = await file(name);
-    const info = await stat(path);
-    if (!info.isFile() || info.size > bytes) throw new Error("运行文件超出读取范围");
-    const data = await readFile(path);
-    return gz ? gunzipSync(data, { maxOutputLength: bytes }) : data;
-  };
-  const run = SimulatorScenarioRunRecordSchema.parse(JSON.parse((await json(id)).toString("utf8")));
-  if (run.project.id !== projectId) throw new Error("记录与当前项目不匹配");
-  const dir = id.slice(0, -5) + "-recording";
-  const names = (await readdir(await file(dir))).sort();
-  const evidence = names.includes("scenario-evidence.json.gz")
-    ? object(JSON.parse((await json(dir + "/scenario-evidence.json.gz", true)).toString("utf8")))
-    : {};
-  if (
-    Object.keys(evidence).length &&
-    (evidence["scenarioHash"] !== run.scenario.hash || (evidence["projectId"] && evidence["projectId"] !== projectId))
-  )
-    throw new Error("场景证据与记录不匹配");
+async function readRecordedFile(root: string, name: string) {
+  const path = await resolveWritableInsideRoot(root, name);
+  const info = await stat(path);
+  if (!info.isFile() || info.size > bytes) throw new Error("运行文件超出读取范围");
+  const data = await readFile(path);
+  return name.endsWith(".gz") ? gunzipSync(data, { maxOutputLength: bytes }) : data;
+}
+
+export async function readSimulatorEventLog(root: string, dir: string, evidence: Record<string, unknown>) {
+  const files = (await readdir(await resolveWritableInsideRoot(root, dir)))
+    .filter(n => /^events-\d+\.jsonl\.gz$/u.test(n)).sort();
   const events: SimulatorEvent[] = [];
-  let truncated = false,
-    total = 0;
-  for (const name of names.filter((n) => /^events-\d+\.jsonl\.gz$/u.test(n))) {
-    const buffer = await json(dir + "/" + name, true);
+  const seen = new Map<string, SimulatorEvent>();
+  const missingSegments = files.some((file, i) => Number(/^events-(\d+)/u.exec(file)?.[1]) !== i + 1);
+  let truncated = false, total = 0, duplicates = 0;
+  const append = (raw: unknown) => {
+    const event = SimulatorEventSchema.parse(raw);
+    const key = event.epoch + "/" + event.recordId;
+    const prior = seen.get(key);
+    if (prior) {
+      if (prior.sequence !== event.sequence || prior.tick !== event.tick || prior.eventType !== event.eventType)
+        throw new Error("同一录制内事件标识冲突：" + event.recordId);
+      duplicates++;
+      return;
+    }
+    seen.set(key, event);
+    events.push(event);
+  };
+  for (const name of files) {
+    const buffer = await readRecordedFile(root, dir + "/" + name).catch((cause: NodeJS.ErrnoException) => {
+      throw Object.assign(new Error("无法读取事件分段 " + dir + "/" + name, { cause }), {
+        code: cause.code ?? "RWMOD_SIMULATOR_RECORDING_INVALID",
+      });
+    });
     total += buffer.length;
     if (total > bytes) {
       truncated = true;
@@ -57,25 +65,39 @@ async function recording(root: string, id: string, projectId: string) {
         truncated = true;
         break;
       }
-      events.push(SimulatorEventSchema.parse(JSON.parse(line)));
+      try {
+        append(JSON.parse(line));
+      } catch (cause) {
+        throw new Error("事件分段记录损坏 " + dir + "/" + name + "：" + (cause instanceof Error ? cause.message : String(cause)), { cause });
+      }
     }
     if (truncated) break;
   }
   const captured = Array.isArray(evidence["logicEvents"]) ? evidence["logicEvents"] : [];
-  const seen = new Set(events.map((e) => e.recordId));
-  for (const raw of captured.slice(0, 8192)) {
-    const event = SimulatorEventSchema.parse(raw);
-    if (!seen.has(event.recordId)) {
-      events.push(event);
-      seen.add(event.recordId);
-    }
-  }
+  for (const raw of captured.slice(0, 8192)) append(raw);
   return {
-    events,
-    truncated: truncated || captured.length > 8192 || evidence["logicTruncated"] === true,
-    evidence,
-    projectHash: run.project.hash,
+    events, duplicates, eventFiles: files.length,
+    truncated: truncated || missingSegments || (!files.length && captured.length > 0) ||
+      captured.length > 8192 || evidence["logicTruncated"] === true,
   };
+}
+
+async function recording(root: string, id: string, projectId: string) {
+  const file = (name: string) => ".rwmod/simulator/runs/" + name;
+  const run = SimulatorScenarioRunRecordSchema.parse(JSON.parse((await readRecordedFile(root, file(id))).toString("utf8")));
+  if (run.project.id !== projectId) throw new Error("记录与当前项目不匹配");
+  const dir = file(id.slice(0, -5) + "-recording");
+  const buffer = await readRecordedFile(root, dir + "/scenario-evidence.json.gz").catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return undefined;
+  });
+  const evidence = buffer ? object(JSON.parse(buffer.toString("utf8"))) : {};
+  if (
+    Object.keys(evidence).length &&
+    (evidence["scenarioHash"] !== run.scenario.hash || (evidence["projectId"] && evidence["projectId"] !== projectId))
+  )
+    throw new Error("场景证据与记录不匹配");
+  return { ...await readSimulatorEventLog(root, dir, evidence), evidence, projectHash: run.project.hash };
 }
 
 async function live(root: string, session: SimulatorSession, timeoutMs: number) {
@@ -145,17 +167,24 @@ function explain(
     );
   });
   const page = selected.slice(query.offset, query.offset + query.limit);
-  const lookup = new Map(all.map((e) => [e.recordId, e]));
+  const lookup = new Map(all.map((e) => [e.epoch + "/" + e.recordId, e]));
   const deltas = new Map<string, unknown[]>();
+  const merge = (key: string, changes: unknown[]) => {
+    const rows = deltas.get(key) ?? [];
+    for (const change of changes) rows.push(change);
+    deltas.set(key, rows);
+  };
   for (const e of all)
     if (e.eventType === "state.delta") {
       const changes = object(e.payload)["changes"];
-      if (Array.isArray(changes)) deltas.set(e.epoch + "/" + e.tick, changes);
+      if (Array.isArray(changes)) merge(e.epoch + "/" + e.tick, changes);
     }
+  const recorded = new Set(deltas.keys());
   if (Array.isArray(evidence["stateTimeline"]))
     for (const row of evidence["stateTimeline"]) {
       const frame = object(row);
-      if (Array.isArray(frame["changes"])) deltas.set(frame["epoch"] + "/" + frame["tick"], frame["changes"]);
+      const key = frame["epoch"] + "/" + frame["tick"];
+      if (!recorded.has(key) && Array.isArray(frame["changes"])) merge(key, frame["changes"]);
     }
   const origins = (event: SimulatorEvent) => {
     const { section, key } = event.source;
@@ -187,13 +216,13 @@ function explain(
   const items = page.map((e) => {
     const id = e.actor?.id,
       team = e.actor?.teamId;
-    const parent = e.parentCauseId ? lookup.get(e.parentCauseId) : undefined;
+    const parent = e.parentCauseId ? lookup.get(e.epoch + "/" + e.parentCauseId) : undefined;
     const changes = id
       ? (deltas.get(e.epoch + "/" + e.tick) ?? []).filter((v) => {
           const path = object(v)["path"];
           return (
             typeof path === "string" &&
-            ["/units/" + id, "/teams/" + team].some((p) => path === p || path.startsWith(p + "/"))
+            ["/units/" + id, "/modRuntime/" + id, "/teams/" + team].some((p) => path === p || path.startsWith(p + "/"))
           );
         })
       : [];
