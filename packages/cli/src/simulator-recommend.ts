@@ -88,8 +88,19 @@ function match(scene: SimulatorScenario, impact: ReturnType<typeof affected>) {
   const declaration = scene.coverage;
   for (const path of declaration?.paths ?? []) if (impact.paths.has(pathKey(path))) reasons.add("声明路径 " + path);
   for (const unit of declaration?.units ?? []) if (impact.units.has(key(unit))) reasons.add("声明单位 " + unit);
-  for (const tag of declaration?.tags ?? []) if (impact.tags.has(key(tag))) reasons.add("声明标签 " + tag);
+  for (const tag of declaration?.tags ?? []) if (impact.tags.has(key(tag)) || impact.ownerTags.has(key(tag))) reasons.add("声明标签 " + tag);
   for (const resource of declaration?.resources ?? []) if (impact.resources.has(key(resource))) reasons.add("声明资源 " + resource);
+  function runtimeIds(value: unknown, field = ""): boolean {
+    if (Array.isArray(value)) return value.some(item => runtimeIds(item, field));
+    if (["unitId", "unitIds", "targetUnitId", "sourceUnit", "targetUnit", "unit"].includes(field)) {
+      if (typeof value === "string") return true;
+      if (value && typeof value === "object") return "variable" in value
+        || ("alias" in value && Object.hasOwn(scene.aliases, String(value.alias)));
+    }
+    return !!value && typeof value === "object" && !("kind" in value && value.kind === "literal")
+      && Object.entries(value).some(([k, v]) => runtimeIds(v, k));
+  }
+  if (runtimeIds(scene.steps)) gaps.add("运行时单位 ID 无法静态确定单位类型");
   function visit(steps: readonly SimulatorScenarioStep[]) {
     for (const step of steps) {
       if (step.type === "if") { visit(step.then); visit(step.else ?? []); }
@@ -105,6 +116,8 @@ function match(scene: SimulatorScenario, impact: ReturnType<typeof affected>) {
       }
       if (step.type === "mutation") {
         const op = step.mutation;
+        if (op.kind === "executePositionAction" && op.targetKind === "build" && op.target && impact.units.has(key(op.target)))
+          reasons.add("建造单位 " + op.target);
         if ("resourceName" in op && impact.resources.has(key(op.resourceName))) reasons.add("读取或修改资源 " + op.resourceName);
         if ("tag" in op && impact.tags.has(key(op.tag))) reasons.add("修改标签 " + op.tag);
       }
@@ -154,13 +167,24 @@ export async function recommendSimulatorRuns(project: string, planPath: string, 
     };
   });
   const valid = rows.filter(row => row !== undefined);
-  const byId = new Map(valid.map(row => [row.scenarioId, row]));
+  const successors = new Map<string, typeof valid>();
   for (const row of valid) {
     for (const oldId of row.supersedes ?? []) {
-      const old = byId.get(oldId);
-      if (!old?.reasons.length || old === row) continue;
+      const rows = successors.get(oldId) ?? [];
+      rows.push(row);
+      successors.set(oldId, rows);
+    }
+  }
+  const queue = valid.filter(row => row.reasons.length > 0);
+  const visited = new Set(queue.map(row => row.scenarioId));
+  for (const old of queue) {
+    for (const row of successors.get(old.scenarioId) ?? []) {
+      if (row === old) continue;
       row.reasons.push("替代已命中的场景 " + old.path);
       old.gaps.push("已有替代场景 " + row.path);
+      if (visited.has(row.scenarioId)) continue;
+      visited.add(row.scenarioId);
+      queue.push(row);
     }
   }
   const recommendations = valid.filter(row => row.reasons.length > 0);

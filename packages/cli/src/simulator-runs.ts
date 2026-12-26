@@ -57,6 +57,7 @@ function safeRunArtifactPath(runsDirectory: string, input: string): string | und
 }
 
 interface SimulatorRunCleanupOptions {
+  readonly protectedRuns?: ReadonlySet<string>;
   readonly dryRun?: boolean;
   readonly project?: string;
   readonly now?: number;
@@ -149,14 +150,14 @@ async function buildIndex(root: string, name: string, previous?: SimulatorRunInd
   if (!stamp) return undefined;
   const value = record ?? JSON.parse(await readFile(path, "utf8"));
   if (typeof value?.pinned !== "boolean" || !["success", "failed"].includes(value.status) || !Number.isFinite(Date.parse(value.finishedAt))) return undefined;
-  const unsupported = value.schemaVersion !== undefined && value.schemaVersion !== SIMULATOR_RUN_RECORD_VERSION;
+  const unsupported = value.schemaVersion !== SIMULATOR_RUN_RECORD_VERSION;
   const parsed = record ?? (unsupported ? undefined : parseRun(value).data);
   const recording = join(root, name + "-recording");
   const hasRecording = typeof value.recordingDirectory === "string" && safeRunArtifactPath(root, value.recordingDirectory) === recording;
   const index: SimulatorRunIndex = {
     status: value.status, pinned: previous?.pinned ?? value.pinned, finishedAt: value.finishedAt, stamp, hasRecording,
     bytes: await runPathSize(path) + (hasRecording ? await runPathSize(recording) : 0),
-    ...(parsed ? { projection: projectRun(parsed) } : value.schemaVersion === undefined ? {} : {
+    ...(parsed ? { projection: projectRun(parsed) } : {
       issue: unsupported ? "运行记录版本不匹配：" + String(value.schemaVersion).slice(0, 16) : "无法校验运行记录",
     }),
   };
@@ -374,7 +375,10 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
       if (!index) index = await buildIndex(root, name);
       if (!index) { issue(name, "无法识别记录"); return; }
       if (index.issue) issue(name,index.issue);
-      if (index.stamp && !index.deleting && index.stamp !== await fileStamp(join(root, name + ".json"))) {
+      if (!index.stamp || (index.deleting && !SimulatorRunProjectionSchema.safeParse(index.projection).success)) {
+        issue(name, "缺少原始记录身份，保留待复核"); return;
+      }
+      if (!index.deleting && index.stamp !== await fileStamp(join(root, name + ".json"))) {
         issue(name, "记录身份变化，保留待复核"); return;
       }
       candidates.push({ name, index });
@@ -388,50 +392,48 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
   const selected = new Map<string, { path: string; absolutePaths: string[]; reason: string; bytes: number }>();
   const active = async () => options.project !== undefined && (await listSimulatorSessions(options.project, false)).some(s => s.running);
   const remove = async (name: string, index: SimulatorRunIndex, reason: string) => {
-    if (index.pinned || index.issue) return;
+    if (index.pinned || index.issue || options.protectedRuns?.has(name + ".json")) return;
     const path = name + ".json";
     try {
-      const absolutePaths = [join(root, path)];
+      const recordPath = join(root, path);
+      const recording = join(root, name + "-recording");
+      const absolutePaths: string[] = [];
       const indexPath = join(root, name + ".index.json");
       const indexBytes = await runPathSize(indexPath);
-      if (indexBytes) absolutePaths.push(indexPath);
-      if (index.hasRecording) {
-        const recording = join(root, name + "-recording");
-        if (await active()) throw new Error("存在活动会话，保留录制待复核");
-        await recordingFiles(recording);
-        absolutePaths.push(recording);
-      }
-      if (dryRun && !index.deleting) {
-        const current = await buildIndex(root, name, index);
-        if (!current || current.issue || current.bytes !== index.bytes || current.finishedAt !== index.finishedAt
-          || current.status !== index.status || current.hasRecording !== index.hasRecording) {
-          throw new Error(current?.issue ?? "记录发生变化，保留待复核");
-        }
-      }
-      if (!dryRun) {
-        const lock = await lockSimulatorRun(root, name);
-        try {
-          const latest = await cachedIndex(root, name);
-          if (latest?.pinned) { index.pinned = true; return; }
-          const stamp = await fileStamp(join(root, path));
-          if (Boolean(index.deleting) !== Boolean(latest?.deleting)) throw new Error("清理状态已变化");
-          if (latest?.deleting && index.deleting) {
-            if (stamp && latest.stamp && stamp !== latest.stamp) throw new Error("删除中断后记录已被替换");
-            if (latest.hasRecording !== index.hasRecording) throw new Error("录制状态已变化");
-          } else {
-            const current = await buildIndex(root, name, latest);
-            if (!current || current.issue || current.pinned || current.bytes !== index.bytes || current.status !== index.status
-              || current.finishedAt !== index.finishedAt || current.hasRecording !== index.hasRecording
-              || (index.projection && current.projection?.plan?.planHash !== index.projection.plan?.planHash)
-              || (index.stamp && current.stamp !== index.stamp)) throw new Error("记录发生变化，保留待复核");
-            await saveIndex(root, name, { ...current, deleting: true });
+      const lock = dryRun ? undefined : await lockSimulatorRun(root, name);
+      try {
+        const latest = await cachedIndex(root, name);
+        if (latest?.pinned) { index.pinned = true; return; }
+        if (Boolean(index.deleting) !== Boolean(latest?.deleting) || (latest && latest.stamp !== index.stamp))
+          throw new Error("清理状态已变化");
+        const current = await buildIndex(root, name, latest);
+        if (!current && index.deleting) {
+          // 删除顺序为录制、记录、索引。原记录已不存在时只允许收尾索引。
+          if (await lstat(recording).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; }))
+            throw new Error("记录缺失但录制仍在，保留待复核");
+        } else {
+          if (!current || !current.projection || current.pinned || current.stamp !== index.stamp
+            || (!index.deleting && current.bytes !== index.bytes) || current.status !== index.status
+            || current.finishedAt !== index.finishedAt || current.hasRecording !== index.hasRecording
+            || (index.projection && current.projection.plan?.planHash !== index.projection.plan?.planHash))
+            throw new Error(current?.issue ?? "记录发生变化，保留待复核");
+          absolutePaths.push(recordPath);
+          if (index.hasRecording) {
+            if (await active()) throw new Error("存在活动会话，保留录制待复核");
+            await recordingFiles(recording);
+            absolutePaths.push(recording);
           }
-          if (index.hasRecording) await removeManagedRunPath(root, join(root, name + "-recording"));
-          await removeManagedRunPath(root, join(root, path));
-          await removeManagedRunPath(root, join(root, name + ".index.json"));
-        } finally { await lock.release(); }
-      }
-      selected.set(path, { path, absolutePaths, reason, bytes: index.bytes + indexBytes });
+          if (!dryRun) {
+            if (!index.deleting) await saveIndex(root, name, { ...current, deleting: true });
+            if (index.hasRecording) await removeManagedRunPath(root, recording);
+            if (await fileStamp(recordPath) !== index.stamp) throw new Error("删除期间记录已被替换");
+            await removeManagedRunPath(root, recordPath);
+          }
+        }
+        if (indexBytes) absolutePaths.push(indexPath);
+        if (!dryRun) await removeManagedRunPath(root, indexPath);
+        selected.set(path, { path, absolutePaths, reason, bytes: (current?.bytes ?? 0) + indexBytes });
+      } finally { await lock?.release(); }
       totalBytes -= index.bytes;
     } catch (e) { issue(path, e); }
   };
