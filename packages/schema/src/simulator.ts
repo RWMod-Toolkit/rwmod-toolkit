@@ -68,12 +68,30 @@ export const SimulatorRequestSchema = z
   })
   .strict();
 
+// 事件页会先经过消息封套、再通过事件及增量结构校验。直接遍历 JSON，避免逐标量反复构造联合分支错误。
+function validWireValue(value: unknown, depth: number): boolean {
+  if (depth > 256) return false;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value !== "object") return Number.isFinite(value);
+  if (Array.isArray(value)) {
+    for (const item of value) if (!validWireValue(item, depth + 1)) return false;
+    return true;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return false;
+  for (const key of Object.keys(value)) {
+    if (!validWireValue((value as Record<string, unknown>)[key], depth + 1)) return false;
+  }
+  return true;
+}
+const WireValue = z.custom<import("./common.js").JsonValue>(value => validWireValue(value, 0), "无效或过深的仿真 JSON");
+
 export const SimulatorResponseSchema = z.discriminatedUnion("ok", [
   z
     .object({
       id: SimulatorRequestIdSchema,
       ok: z.literal(true),
-      result: JsonValueSchema,
+      result: WireValue,
     })
     .strict(),
   z
@@ -141,7 +159,7 @@ export const SimulatorEventSchema = z
         action: z.string().min(1).max(512).optional(),
       })
       .strict(),
-    payload: JsonValueSchema,
+    payload: WireValue,
   })
   .strict();
 
@@ -261,8 +279,8 @@ export const SimulatorStateSchema = z
 export const SimulatorStateChangeSchema = z
   .object({
     path: z.string().startsWith("/").max(4_096),
-    before: JsonValueSchema,
-    after: JsonValueSchema,
+    before: WireValue,
+    after: WireValue,
   })
   .strict();
 
