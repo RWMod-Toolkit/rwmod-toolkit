@@ -1,5 +1,5 @@
 import {
-  JsonValueSchema,
+  JsonValueSchema, GuardedQueueSchema, GuardedStepSchema, LiveInspectSchema, LiveSnapshotSchema,
   SimulatorCommandPayloadSchema,
   SimulatorCommandResultSchema,
   SimulatorControlPayloadSchema,
@@ -97,6 +97,9 @@ export interface SimulatorOperationMap {
   readonly command: { readonly input: SimulatorCommandPayload; readonly result: SimulatorCommandResult };
   readonly spawn: { readonly input: SimulatorSpawnPayload; readonly result: SimulatorUnitDetails };
   readonly mutate: { readonly input: SimulatorMutationPayload; readonly result: SimulatorMutationResult };
+  readonly guarded_control: { input: ReturnType<typeof GuardedStepSchema.parse>; result: SimulatorStatus };
+  readonly guarded_mutate: { input: ReturnType<typeof GuardedQueueSchema.parse>; result: SimulatorMutationResult };
+  readonly inspect: { input: ReturnType<typeof LiveInspectSchema.parse>; result: ReturnType<typeof LiveSnapshotSchema.parse> };
   readonly control: { readonly input: SimulatorControlPayload; readonly result: SimulatorStatus };
   readonly sync: { readonly input: SimulatorSyncPayload; readonly result: SimulatorSyncResult };
   readonly reload_units: { readonly input: EmptyPayload; readonly result: SimulatorReloadResult };
@@ -165,6 +168,9 @@ const OPERATION_CODECS: Readonly<Record<SimulatorOperation, OperationCodec>> = {
   command: { input: SimulatorCommandPayloadSchema, result: SimulatorCommandResultSchema },
   spawn: { input: SimulatorSpawnPayloadSchema, result: SimulatorUnitDetailsSchema },
   mutate: { input: SimulatorMutationPayloadSchema, result: SimulatorMutationResultSchema },
+  guarded_control: { input: GuardedStepSchema, result: SimulatorStatusSchema },
+  guarded_mutate: { input: GuardedQueueSchema, result: SimulatorMutationResultSchema },
+  inspect: { input: LiveInspectSchema, result: LiveSnapshotSchema },
   control: { input: SimulatorControlPayloadSchema, result: SimulatorStatusSchema },
   sync: { input: SimulatorSyncPayloadSchema, result: SimulatorSyncResultSchema },
   reload_units: { input: EmptyPayloadSchema, result: SimulatorReloadResultSchema },

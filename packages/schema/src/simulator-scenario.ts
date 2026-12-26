@@ -350,7 +350,7 @@ const LogicStepSchema = SimulatorLogicTraceSchema.omit({kind:true}).extend({
 }).strict();
 
 const RejectionSchema = z.enum([
-  "action_locked", "action_not_visible", "insufficient_resources", "action_rejected",
+  "action_already_queued", "action_inactive", "action_cooldown", "action_locked", "action_not_visible", "insufficient_resources", "action_rejected",
   "action_not_queued", "action_not_cancellable", "invalid_build_placement", "invalid_action_target",
 ]);
 

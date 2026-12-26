@@ -428,7 +428,8 @@ export function createSimulatorMcpServer(
     annotations: ReadOnlyAnnotations,
   }, async (_input, request) => execute(() => SIMULATOR_RECORD_ID_HELP, request.mcpReq.signal));
 
-  const live = (sessionId: string): Pick<ReturnType<typeof openSimulatorSession>, "execute"> => ({
+  const live = (sessionId: string): import("@rwmod/core").LiveSession => ({
+    sessionId,
     execute: (op, payload, opts) => runtime.execute(sessionId, op, payload, opts),
   });
   const selectorFields = {
@@ -1059,6 +1060,8 @@ export function createSimulatorMcpServer(
     outputSchema: JsonOutputSchema,
     annotations: MutatingAnnotations,
   }, async ({ sessionId, path, scenario, timeoutMs }, request) => execute(async () => {
+    if (path === undefined && scenario && typeof scenario === "object" && ("fragments" in scenario || "stepSources" in scenario))
+      throw new SimulatorScenarioError("scenario_fragment_invalid", "内联场景不能自填文件来源");
     const input = path === undefined ? scenario : await runtime.loadScenario(path);
     return runtime.runScenario(sessionId, SimulatorScenarioSchema.parse(input), timeoutMs, path);
   }, request.mcpReq.signal));

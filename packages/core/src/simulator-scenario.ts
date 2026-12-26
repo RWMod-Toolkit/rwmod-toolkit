@@ -296,7 +296,7 @@ export async function selectSimulatorUnit(request: SimulatorScenarioRequest, sel
 export async function resolveActionSection(request: SimulatorScenarioRequest, unitId: string, section: string): Promise<string> {
   const actions = [];
   for (;;) {
-    const page = SimulatorUnitActionsResultSchema.parse(await request("unit_actions", actions.length ? { unitId, offset: actions.length, limit: 1000 } : { unitId }));
+    const page = SimulatorUnitActionsResultSchema.parse(await request("unit_actions", { unitId, offset: actions.length, limit: 1000 }));
     if (actions.length && page.offset !== actions.length) scenarioError("scenario_invalid_response", "行动分页游标不一致");
     actions.push(...page.actions);
     if (!page.truncated && actions.length >= (page.total ?? 0)) break;
@@ -1020,7 +1020,8 @@ class ScenarioExecution {
             if (response.unitId !== payload.unitId || response.actionId !== payload.actionId || response.operation !== payload.operation) {
               scenarioError("scenario_invalid_response", "队列响应与请求目标不匹配");
             }
-            if (!response.accepted) rejection = response.failureReason ?? "action_rejected";
+            if (!response.accepted && !response.failureReason) scenarioError("scenario_invalid_response", "行动拒绝缺少原因码", { result: response });
+            if (!response.accepted) rejection = response.failureReason;
           }
           result = response as JsonValue;
         } catch (error) {

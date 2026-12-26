@@ -210,6 +210,7 @@ export const SimulatorStatusSchema = z
     requestedSpeed: z.number().finite().optional(),
     gameSpeed: z.number().finite().optional(),
     gameTimeMillis: z.number().int().optional(),
+    liveGuards: z.boolean().optional(),
     renderedTick: z.number().int().nonnegative().optional(),
     stepRemaining: z.number().int().nonnegative().optional(),
     acceptedTick: z.number().int().nonnegative().optional(),
@@ -423,6 +424,7 @@ export const SimulatorGuiPayloadSchema = z.discriminatedUnion("action", [
 const frameSize = { width: z.number().int().positive(), height: z.number().int().positive() };
 export const SimulatorGuiResultSchema = z.union([
   z.object({ ...frameSize, action: z.literal("screenshot"), frame: z.object({
+    camera: z.object({ x: z.number().finite(), y: z.number().finite(), zoom: z.number().positive().finite() }).strict().optional(),
     number: z.number().int().positive(), tick: z.number().int().nonnegative(), paused: z.boolean(),
     selectedUnitIds: z.array(z.string().regex(/^\d+$/u)),
   }).strict().optional(), png: z.string().max(8 * 1024 * 1024).startsWith("iVBORw0KGgo") }).strict(),
@@ -578,14 +580,27 @@ const SimulatorMemoryMutationPayloadSchema = z.discriminatedUnion("operation", [
   }).strict(),
 ]);
 
-export const SimulatorMutationPayloadSchema = z.union([
-  z.object({ kind: z.literal("completeAction"), unitId: SimulatorUnitIdSchema }).strict(),
-  z.object({
+const QueueActionSchema = z.object({
     kind: z.literal("queueAction"),
     unitId: SimulatorUnitIdSchema,
     actionId: z.string().trim().min(1).max(512),
     operation: z.enum(["enqueue", "cancel"]).default("enqueue"),
-  }).strict(),
+  }).strict();
+const expectedEpoch = z.number().int().nonnegative();
+export const GuardedStepSchema = z.object({
+  action: z.literal("step"), count: z.number().int().min(1).max(1000000), expectedEpoch, expectedTick: expectedEpoch,
+}).strict();
+export const GuardedQueueSchema = QueueActionSchema.extend({
+  expectedEpoch, expectedTick: expectedEpoch.optional(),
+  expectedActionSection: z.string().min(1).max(512).optional(),
+  expectedType: z.string().min(1).max(512).optional(), expectedTeamId: z.number().int().min(-1).max(99).optional(),
+  expectedTags: z.array(z.string().min(1).max(128)).max(128).optional(),
+  hostId: SimulatorUnitIdSchema.optional(), slot: z.string().min(1).max(512).optional(),
+}).strict();
+
+export const SimulatorMutationPayloadSchema = z.union([
+  z.object({ kind: z.literal("completeAction"), unitId: SimulatorUnitIdSchema }).strict(),
+  QueueActionSchema,
   z.object({ kind: z.literal("selectUnit"), unitId: SimulatorUnitIdSchema }).strict(),
   z.object({ kind: z.literal("centerCameraOnUnit"), unitId: SimulatorUnitIdSchema }).strict(),
   z.object({
@@ -1265,6 +1280,14 @@ export type SimulatorResponse = z.infer<typeof SimulatorResponseSchema>;
 export type SimulatorEvent = z.infer<typeof SimulatorEventSchema>;
 export type SimulatorEventPage = z.infer<typeof SimulatorEventPageSchema>;
 export type SimulatorStateHashes = z.infer<typeof SimulatorStateHashesSchema>;
+const fieldNames = z.array(z.string().trim().min(1).max(512)).max(128);
+export const LiveInspectSchema = z.object({ unitId: SimulatorUnitIdSchema, resources: fieldNames, memory: fieldNames }).strict();
+export const LiveSnapshotSchema = z.object({
+  unit: SimulatorUnitDetailsSchema, runtime: SimulatorUnitRuntimeResultSchema,
+  fields: z.array(z.union([SimulatorMutationResultSchema, z.object({
+    kind: z.enum(["resource", "memory"]), name: z.string(), unavailable: z.string().min(1),
+  }).strict()])).max(256),
+}).strict();
 export type SimulatorStatus = z.infer<typeof SimulatorStatusSchema>;
 export type SimulatorState = z.infer<typeof SimulatorStateSchema>;
 export type SimulatorStateChange = z.infer<typeof SimulatorStateChangeSchema>;
