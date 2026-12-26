@@ -17,17 +17,16 @@
 
 ## 下载哪一包
 
-**推荐 Windows x64 用户下载 [Ultimate 完整版](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases/latest)**，一次获得编辑、知识与配方查询、工程图、画板、动画预览和原版仿真功能。v0.7.5 提供 Core、Agent、Pro、Ultimate。Pro 和 Ultimate 内置模拟器 v0.6.5，Ultimate 另含视觉扩展 v0.4.5 和 CodeGraph-RWMod v0.8.5。下表说明各档的内容。请在[工具包发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases)查看目标版本实际提供的附件。文件名中的 `<版本>` 对应本体版本。下载后可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <文件>` 对照同一发布中的 `SHA256SUMS.txt`。
+**推荐 Windows x64 用户下载 [Ultimate 完整版](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases/latest)**，一次获得编辑、知识与配方查询、工程图、画板、动画预览和原版仿真功能。v0.8.0 提供 Core、Pro、Ultimate 三档。Pro 和 Ultimate 内置模拟器 v0.7.0，Ultimate 另含视觉扩展 v0.5.0 和 CodeGraph-RWMod v0.9.0。下表说明各档的内容。请在[工具包发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases)查看目标版本实际提供的附件。文件名中的 `<版本>` 对应本体版本。下载后可用 `Get-FileHash -Algorithm SHA256 -LiteralPath <文件>` 对照同一发布中的 `SHA256SUMS.txt`。
 
 | 文件后缀 | 适合 | 包含内容 |
 | --- | --- | --- |
-| `-agent.tar.gz` | 用 Agent 查规范、参考配方、编辑配置 | 核心、基础知识库、进阶配方和可单独导入的技能包 |
 | `-core.zip` | 轻量扫描、诊断、引用查询和打包 | 核心 CLI、MCP、技能和预编译产物。使用知识查询或需要知识预检的编辑时，另配基础知识库 |
 | `-pro.zip` | 复现运行问题、验证模组行为 | Core 加基础知识库、Windows x64 模拟器 |
 | `-ultimate.zip` | 同时需要编辑、画面预览、工程图和仿真 | Pro 加进阶配方、视觉扩展和 CodeGraph-RWMod |
 | `-windows-x64-rust.zip`（可选） | 运行独立原生 CLI/MCP | 仅在发布清单含 `rustCli` 时提供。使用条件同步、视觉或仿真时请用 Node.js 入口 |
 
-Agent 包和三档部署 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。各档都内置 Agent 技能，可直接运行 `install` 安装，无需单独下载技能文件。
+三档 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。各档都内置八个 Agent 技能，可直接运行 `install` 安装。原 Agent 包用户如需同时使用基础知识和进阶配方，请选择 Ultimate。
 
 ## 机制索引与示例
 
@@ -48,6 +47,15 @@ Agent 包和三档部署 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本�
 | 渡船与旅客 | `attachments-transport-05` 和 `06` 分别给水陆两用宿主与陆地单位继承 | 登记渡船后换位，检查返回对象及剩余运力 |
 | 计件器 | 宿主继承 `templates-resources-03.template`，同时放入 `02` 模板和[随附的十帧数字图集](examples/tutorial-templates-resources/samples/digits.png)（每帧 7 × 13） | 比较 09 与 10 的两个取帧表达式 |
 | 航标镜片 | `visual-effects-01` 和 `02` | 只生成派生航标，分别选装左灯或右灯 |
+
+## 从 v0.7.5 升级
+
+- 推荐解压 Ultimate 到新目录，保留原项目、钩子登记和历史。若安装过技能，在新目录重新运行 `node .\rwmod.mjs install --skills-dir "<你的技能目录>"`，并将 MCP 客户端的启动路径改到新版入口。
+- 曾用 `sim link` 指定外部程序的用户，先运行 `sim status` 核对实际路径。需要使用随包模拟器时，停止旧会话后执行 `sim link managed` 并重新开局。使用外部视觉或工程图扩展时也请核对环境变量。
+- 首次切换到专用工程图索引时，按 `project graph-status` 返回的 `rebuildCommand` 初始化。原通用索引可保留。
+- 升级前已运行的场景如果有意测试行动被拒绝，请在场景中声明 `expectRejection`。未声明的拒绝现在会让该场景失败。
+
+完整更新与兼容性说明见 [v0.8.0 发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases/tag/v0.8.0)。
 
 ## 先试一次只读检查
 
@@ -88,7 +96,7 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 基础知识库提供 `rustedwarfare-rwmod` 规范表。CLI 与 MCP 可自动发现 `knowledge/`，首次查询可能生成 SQLite 缓存。外部知识库可通过 `RWMOD_KNOWLEDGE_ROOT` 指向包含 `rustedwarfare-rwmod/` 的目录。查询和引用规范时应核对适用版本与证据来源。原始资料通过适配、审核和人工确认后才能作为已确认规范使用。
 
-`rwmod-author` 创作前参考相关示例，复杂机制还需核对配方。参考数量按任务决定。Agent 和 Ultimate 包在 `knowledge/extensions/rwmod-pattern-library/` 提供配方索引及自包含示例。
+`rwmod-author` 创作前参考相关示例，复杂机制还需核对配方。参考数量按任务决定。Ultimate 包在 `knowledge/extensions/rwmod-pattern-library/` 提供配方索引及自包含示例。
 
 工具包会自动检查内置扩展和同工作区 `codegraph-rwmod`。外部解压或源码目录可设置 `RWMOD_CODEGRAPH_HOME`。使用 `rwmod project graph-status --project <项目> --json` 查看机器语言 ID、补丁基线、补丁清单哈希、解析器版本与索引状态。就绪后使用 `graph-query` 和 `graph-read`。请使用含 RWMod 补丁的入口。需要把图节点作为变更依据时，使用 `rwmod project graph-bridge <query> --spec-id <specId> --json` 或 MCP 的 `codegraph_bridge`，将结果放入 ChangePlan 的 `metadata.graphBridge`。工具会绑定项目哈希、ProjectIndex 符号范围和补丁来源，快照过期或路径不一致时拒绝计划。
 
@@ -111,7 +119,7 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 `summary`、`effective` 和 `references` 共用一份项目快照。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
 
-使用当前源码版的 CodeGraph-RWMod 时，模组索引存放在 `.codegraph-rwmod/`，与通用 `.codegraph/` 分开。旧项目首次切换时运行 `rwmod project graph-status --project <项目> --json`，按返回的 `rebuildCommand` 创建专用索引。遇到 `writer_locked` 请等待写入进程完成，保留原索引和锁文件。
+使用 CodeGraph-RWMod v0.9.0 时，模组索引存放在 `.codegraph-rwmod/`，与通用 `.codegraph/` 分开。旧项目首次切换时运行 `rwmod project graph-status --project <项目> --json`，按返回的 `rebuildCommand` 创建专用索引。遇到 `writer_locked` 请等待写入进程完成，保留原索引和锁文件。
 
 批量命令也可用 `--requests -` 直接接收标准输入中的 UTF-8 JSON 数组，最多 1 MiB。只查有效值的 CLI 批次会跳过全局诊断并保留项目哈希。
 
@@ -146,7 +154,7 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 
 测试行动是否按设计被锁定，可给对应的 mutation 步骤加 `"expectRejection":"action_locked"`，再断言资源和队列没有变化。历史记录用 `sim run-list --compare-current` 核对版本。详见[场景与证据说明](skills/rwmod-simulator/references/cli.md#运行和判读场景)。
 
-搭配当前源码编译的模拟器，GUI 可用 `sim control fastForward 5` 和 `sim control restoreSpeed` 切换并恢复倍速。用 `sim opening` 比较两次开局，批次查看 `evidenceSummary`。调试子动作可用 `sim trigger-action <单位ID> <行动名> --mode conditional` 核对顶层条件，该操作仍绕过付费与入队。正式玩法验证应通过玩家操作入口。
+搭配模拟器 v0.7.0，GUI 可用 `sim control fastForward 5` 和 `sim control restoreSpeed` 切换并恢复倍速。用 `sim opening` 比较两次开局，批次查看 `evidenceSummary`。调试子动作可用 `sim trigger-action <单位ID> <行动名> --mode conditional` 核对顶层条件，该操作仍绕过付费与入队。正式玩法验证应通过玩家操作入口。
 
 ### 后台操作模拟器
 
@@ -207,7 +215,7 @@ node .\rwmod.mjs --help
 ## 维护者构建发行包
 
 1. 在干净的工作区核对本体、知识库和模式库的提交。先生成知识库与模式库发布产物。模拟器、视觉扩展与 CodeGraph-RWMod 的正式标签、提交及产物角色由 [extensions.lock.json](release/extensions.lock.json) 固定。
-2. 单独构建 Core 和 Agent 时可设置 `RWMOD_RELEASE_VARIANTS=core`，无需下载独立扩展。构建完整套件时，使用 `node scripts/download-extension-releases.mjs` 获取锁定的正式包，核对 Git 标签实际指向、发布状态和清单。标签或资产未就绪时构建会失败。扩展源码的最新提交不会自动替换聚合包里的旧版本。
+2. 单独构建 Core 时可设置 `RWMOD_RELEASE_VARIANTS=core`，无需下载独立扩展。构建完整套件时，使用 `node scripts/download-extension-releases.mjs` 获取锁定的正式包，核对 Git 标签实际指向、发布状态和清单。标签或资产未就绪时构建会失败。扩展源码的最新提交不会自动替换聚合包里的旧版本。
 3. 运行 `corepack pnpm run release`。本地流程执行类型检查、测试、构建、技能校验和解包烟雾测试。CI 可复用同一次提交已经通过的验证。仅本地验收可用 `RWMOD_ALLOW_DIRTY_RELEASE=1`，禁止上传带 `dirty: true` 的正式包。
 4. 核对 `artifacts/` 下的归档、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。仅在构建时存在原生二进制（默认 `target/release` 或 `RWMOD_RUST_BIN` 指定）才会额外封装 Rust CLI。发布前核对实际平台和程序版本。
 
