@@ -52,6 +52,7 @@ export const SimulatorHandshakePayloadSchema = z
   .object({
     token: SimulatorSessionTokenSchema,
     stepStatus: z.boolean().optional(),
+    liveStatus: z.boolean().optional(),
     protocolVersion: z.literal(SIMULATOR_PROTOCOL_VERSION),
     schemaHash: Sha256Schema,
     engineBuildHash: Sha256Schema,

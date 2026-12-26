@@ -149,5 +149,5 @@ condition.json 采用场景条件，例如 `{"kind":"unitLogic","unit":"42","exp
 ### 追踪与帧证据
 
 - `sim run-read <run-文件名.json> --view timeline --alias scout --from-tick 20 --to-tick 60` 查看跨单位事件。--action-id 匹配行动或节并保留有明确父事件的后代。--changes-only 单独看状态变化。仅同 Tick 的事件只能当线索。--view metrics 汇总可观测事件和字段，按干预类型分别统计；缺失的来源、截断和未求值条件不能按零处理。
-- `sim capture --session <id> --unit-id 42 --projectile shell --offsets 0,5,15,30` 在已暂停 GUI 中等待该来源的活动弹体。也可用 --effect、--condition <条件文件> 或 --action-section <节名>。最后一种向指定单位正常入队一次，偏移从入队时刻算起，失败时先检查队列，不能重复提交。输出实际 PNG、SVG 拼图与 manifest.json，保留每帧镜头、缩放和 Tick。负偏移不支持。若窗口与触发目标变化，保留已有帧并检查 complete。分辨率或镜头不同的画面不直接比较。
+- `sim capture --session <id> --unit-id 42 --projectile shell --offsets 0,5,15,30` 在已暂停 GUI 中等待该来源的活动弹体。对于 --effect，--unit-id 按附着对象过滤，未附着特效请省略它。也可用 --effect、--condition <条件文件> 或 --action-section <节名>。最后一种向指定单位正常入队一次，偏移从入队时刻算起，失败时先检查队列，不能重复提交。输出实际 PNG、SVG 拼图与 manifest.json，保留每帧镜头、缩放和 Tick。负偏移不支持。若窗口与触发目标变化，保留已有帧并检查 complete。分辨率或镜头不同的画面不直接比较。
 - 同刻 inspect 由引擎一次读取，字段 unavailable 说明当前无法观测。历史 actionCooldowns.remainingTicks 字段按引擎毫秒处理。等待超时后使用原 sessionId 和 epoch 续等。拒绝码 action_already_queued、action_inactive、action_cooldown 分别对应重复、未激活、冷却；仅有实际价格检查失败时才按 insufficient_resources 判断余额。

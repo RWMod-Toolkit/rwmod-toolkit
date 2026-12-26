@@ -33,7 +33,7 @@ function interrupted(error: unknown, details: unknown): never {
   if (error instanceof Error) {
     const code = "code" in error ? error.code : undefined;
     if (code === "unit_not_found" || code === "query_target_not_found") fail("unit_not_found", error.message, details);
-    if (code === "ECONNREFUSED" || code === "ECONNRESET" || error.message === "simulator_connection_closed")
+    if (code === "ENOENT" || code === "ECONNREFUSED" || code === "ECONNRESET" || error.message === "simulator_connection_closed")
       fail("session_disconnected", "会话连接中断，请确认窗口和会话状态", details);
   }
   throw error;
@@ -163,14 +163,14 @@ export async function inspectSimulator(session: LiveSession, selector: Simulator
 
 export async function queueSimulatorAction(session: LiveSession, input: {
   selector: SimulatorLiveSelector; actionId?: string | undefined; actionSection?: string | undefined;
-  operation: "enqueue" | "cancel"; timeoutMs: number;
+  operation: "enqueue" | "cancel"; timeoutMs: number; initial?: SimulatorStatus;
 }) {
   const { timeoutMs, actionSection, operation } = input;
   if ((input.actionId === undefined) === (actionSection === undefined)) throw new Error("行动 ID 和节名必须且只能选择一项");
   const selector = SimulatorLiveSelectorSchema.parse(input.selector);
   const request = requestFor(session, timeoutMs);
   const direct = selector.unitId && Object.values(selector).filter(x => x !== undefined).length === 1;
-  const before = direct && !actionSection ? undefined : await session.execute("status", {}, { timeoutMs });
+  const before = input.initial ?? (direct && !actionSection ? undefined : await session.execute("status", {}, { timeoutMs }));
   const unitId = direct ? selector.unitId! : (await selectSimulatorUnit(request, selector, "target", before?.tick)).unitId;
   const actionId = actionSection === undefined ? input.actionId : await resolveActionSection(request, unitId, actionSection);
   if (!before) return session.execute("mutate", SimulatorMutationPayloadSchema.parse({ kind: "queueAction", unitId, actionId, operation }), { timeoutMs });
