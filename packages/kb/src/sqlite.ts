@@ -1,4 +1,5 @@
-import { mkdir, rename, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { canonicalJson, type JsonValue } from "@rwmod/schema";
@@ -63,9 +64,49 @@ function validateSnapshot(snapshot: KnowledgeSnapshot): void {
 export async function buildKnowledgeDatabase(snapshot: KnowledgeSnapshot, outputPath: string): Promise<void> {
   validateSnapshot(snapshot);
   await mkdir(dirname(outputPath), { recursive: true });
-  const temporaryPath = `${outputPath}.tmp`;
-  await rm(temporaryPath, { force: true });
-  const database = new DatabaseSync(temporaryPath);
+  const temporaryPath = `${outputPath}.${randomUUID()}.tmp`;
+  try {
+    writeDatabase(snapshot, temporaryPath);
+    try {
+      await rename(temporaryPath, outputPath);
+    } catch (error) {
+      if (process.platform !== "win32" || !["EPERM", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      await replaceOpenIndex(temporaryPath, outputPath);
+    }
+  } finally {
+    await rm(temporaryPath, { force: true });
+  }
+}
+
+// Windows 常驻读连接可能阻止替换文件。在原索引上串行提交同一批表，避免读到半更新的 FTS。
+async function replaceOpenIndex(path: string, outputPath: string) {
+  const target = await lstat(outputPath);
+  if (!target.isFile() || target.nlink !== 1) throw new Error("占用的知识库必须是单链接普通文件");
+  const db = new DatabaseSync(outputPath);
+  try {
+    db.exec("PRAGMA busy_timeout=10000; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY");
+    db.prepare("ATTACH DATABASE ? AS staged").run(path);
+    db.exec("BEGIN IMMEDIATE");
+    if (db.prepare("PRAGMA main.application_id").get()?.["application_id"] !== 1_381_453_135 ||
+        db.prepare("PRAGMA main.user_version").get()?.["user_version"] !== 2)
+      throw new Error("目标文件不是同版本工具包索引，请关闭占用后再重建");
+    for (const table of ["sources", "facts", "evidence", "conflicts", "fact_fts"]) {
+      const columns = table === "fact_fts" ? "rowid, *" : "*";
+      const current = "SELECT " + columns + " FROM main." + table;
+      const next = "SELECT " + columns + " FROM staged." + table;
+      if (db.prepare(current + " EXCEPT " + next + " LIMIT 1").get() ||
+          db.prepare(next + " EXCEPT " + current + " LIMIT 1").get()) {
+        db.exec("DELETE FROM main." + table);
+        if (table === "fact_fts") db.exec("INSERT INTO main.fact_fts(rowid, spec_id, original_identifier, aliases, section_patterns, description, constraints) " + next);
+        else db.exec("INSERT INTO main." + table + " " + next);
+      }
+    }
+    db.exec("COMMIT");
+  } finally { db.close(); }
+}
+
+function writeDatabase(snapshot: KnowledgeSnapshot, path: string): void {
+  const database = new DatabaseSync(path);
   try {
     database.exec(`
       PRAGMA page_size=4096;
@@ -197,6 +238,4 @@ export async function buildKnowledgeDatabase(snapshot: KnowledgeSnapshot, output
   } finally {
     database.close();
   }
-  await rm(outputPath, { force: true });
-  await rename(temporaryPath, outputPath);
 }

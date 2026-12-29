@@ -1,9 +1,8 @@
 import { existsSync } from "node:fs";
-import { opendir, stat } from "node:fs/promises";
 import { dirname, join, parse, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { KnowledgeSnapshot } from "./pipeline.js";
-import { ingestSources } from "./pipeline.js";
+import { hashSourcePath, ingestSources } from "./pipeline.js";
 import { buildKnowledgeDatabase } from "./sqlite.js";
 
 const KNOWLEDGE_ROOT_ENV = "RWMOD_KNOWLEDGE_ROOT";
@@ -85,33 +84,21 @@ export function resolveOfficialKnowledgePaths(
 
 const pendingBuilds = new Map<string, Promise<void>>();
 
-async function latestFileMtime(directory: string): Promise<number> {
-  let latest = 0;
-  const handle = await opendir(directory);
-  for await (const entry of handle) {
-    const path = join(directory, entry.name);
-    if (entry.isDirectory()) latest = Math.max(latest, await latestFileMtime(path));
-    else if (entry.isFile()) latest = Math.max(latest, (await stat(path)).mtimeMs);
-  }
-  return latest;
-}
-
 async function databaseNeedsRebuild(paths: OfficialKnowledgePaths): Promise<boolean> {
-  const sourceMtime = await latestFileMtime(paths.rwmodCodeTableDirectory);
+  if (!existsSync(paths.databasePath)) return true;
+  // 保留时间戳的覆盖、删除和切换同名库都可能绕过最新修改时间检查。
+  const hash = await hashSourcePath(paths.rwmodCodeTableDirectory);
+  const db = new DatabaseSync(paths.databasePath, { readOnly: true });
   try {
-    const databaseStats = await stat(paths.databasePath);
-    if (databaseStats.mtimeMs < sourceMtime) return true;
-    const database = new DatabaseSync(paths.databasePath, { readOnly: true });
-    try {
-      const version = database.prepare("PRAGMA user_version").get() as Readonly<Record<string, unknown>>;
-      return version["user_version"] !== 2;
-    } finally {
-      database.close();
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
-    throw error;
-  }
+    db.exec("PRAGMA busy_timeout=5000");
+    if (db.prepare("PRAGMA application_id").get()?.["application_id"] !== 1_381_453_135)
+      throw new Error("拒绝自动覆盖其他应用的数据库：" + paths.databasePath);
+    if (db.prepare("PRAGMA user_version").get()?.["user_version"] !== 2) return true;
+    const sources = db.prepare("SELECT source_id, content_hash FROM sources").all();
+    if (sources.length !== 1 || sources[0]?.["source_id"] !== "rustedwarfare-rwmod")
+      throw new Error("该路径已有独立知识库，请通过 --database 查询或另选官方索引路径");
+    return sources[0]["content_hash"] !== hash;
+  } finally { db.close(); }
 }
 
 export async function readOfficialKnowledgeSnapshot(
@@ -135,18 +122,17 @@ export async function ensureOfficialKnowledgeDatabase(
   options: OfficialKnowledgePathOptions = {},
 ): Promise<string> {
   const paths = resolveOfficialKnowledgePaths(options);
-  if (!(await databaseNeedsRebuild(paths))) return paths.databasePath;
-
-  let pending = pendingBuilds.get(paths.databasePath);
-  if (pending === undefined) {
+  const key = JSON.stringify([paths.databasePath, paths.rootDirectory]);
+  let pending = pendingBuilds.get(key);
+  if (!pending) {
     pending = (async () => {
-      const snapshot = await readOfficialKnowledgeSnapshot(options);
+      if (!(await databaseNeedsRebuild(paths))) return;
+      const snapshot = await readOfficialKnowledgeSnapshot(paths);
+      if (snapshot.sources[0]?.contentHash !== await hashSourcePath(paths.rwmodCodeTableDirectory))
+        throw new Error("构建时知识来源发生变化，请重试");
       await buildKnowledgeDatabase(snapshot, paths.databasePath);
-    })();
-    pendingBuilds.set(paths.databasePath, pending);
-    void pending.finally(() => {
-      if (pendingBuilds.get(paths.databasePath) === pending) pendingBuilds.delete(paths.databasePath);
-    }).catch(() => undefined);
+    })().finally(() => pendingBuilds.delete(key));
+    pendingBuilds.set(key, pending);
   }
   await pending;
   return paths.databasePath;

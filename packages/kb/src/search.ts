@@ -99,6 +99,7 @@ function openReader(path: string): Reader {
     const previous = readers.get(path);
     if (previous?.stamp === stamp && previous.version.get()?.["data_version"] === previous.dataVersion) return previous;
     database = new DatabaseSync(path, { readOnly: true });
+    database.exec("PRAGMA busy_timeout=5000");
     const quickCheck = database.prepare("PRAGMA quick_check").get();
     const applicationId = database.prepare("PRAGMA application_id").get();
     const userVersion = database.prepare("PRAGMA user_version").get();
