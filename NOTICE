@@ -13,6 +13,7 @@ examples/ 下标注“新版示例编写：shark”的配置由 shark 根据机�
 上述署名以教程的整体说明为据，具体案例的作者尚未逐一核实。原教程、代码表和原始案例的权利归各自权利人所有。
 
 icu_collator-2.0.0/LICENSE
+crates/rwmod-schema/src/han-order.txt 由 scripts/generate-han-order.mjs 从 ICU 77.1 的英文排序数据生成，按码点连续区间压缩。
 
 UNICODE LICENSE V3
 

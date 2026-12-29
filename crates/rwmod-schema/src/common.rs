@@ -42,12 +42,63 @@ impl ByteRange {
     }
 }
 
-/// 匹配 JS `left.localeCompare(right, "en")` 在对象键与 ASCII/路径名上的确定性排序。
+// ICU4X 按基本区、扩展区的码点排列汉字。只转换比较用的字符串，保留原文和字节位置。
+fn han_key(text: &str) -> std::borrow::Cow<'_, str> {
+    static MAP: std::sync::OnceLock<Vec<char>> = std::sync::OnceLock::new();
+    if !text
+        .chars()
+        .any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{323af}'))
+    {
+        return text.into();
+    }
+    let map = MAP.get_or_init(|| {
+        let mut order = Vec::with_capacity(97668);
+        let mut chars = include_str!("han-order.txt")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .peekable();
+        while let Some(first) = chars.next() {
+            let last = if chars.next_if_eq(&'-').is_some() {
+                chars.next().unwrap()
+            } else {
+                first
+            };
+            order.extend(first..=last);
+        }
+        let mut weights = order.clone();
+        weights.sort_unstable_by_key(|c| (!('\u{4e00}'..='\u{9fff}').contains(c), *c));
+        let mut map = vec!['\0'; 0x323b0];
+        for (ch, weight) in order.into_iter().zip(weights) {
+            map[ch as usize] = weight;
+        }
+        map
+    });
+    text.chars()
+        .map(|c| {
+            map.get(c as usize)
+                .copied()
+                .filter(|w| *w != '\0')
+                .unwrap_or(c)
+        })
+        .collect::<String>()
+        .into()
+}
+
+/// 按英文 ICU 比较对象键、节名和路径，保持项目哈希和引用分页顺序。
 pub fn cmp_en(left: &str, right: &str) -> Ordering {
-    // 文件和属性顺序参与项目哈希及稳定标识，必须与英文 ICU 的默认排序一致。
-    static COLLATOR: std::sync::OnceLock<icu_collator::CollatorBorrowed<'static>> = std::sync::OnceLock::new();
-    COLLATOR.get_or_init(|| icu_collator::Collator::try_new(Default::default(), Default::default())
-        .expect("内置 ICU 排序数据不可用")).compare(left, right)
+    if left == right {
+        return Ordering::Equal;
+    }
+    static COLLATOR: std::sync::OnceLock<icu_collator::CollatorBorrowed<'static>> =
+        std::sync::OnceLock::new();
+    let collator = COLLATOR.get_or_init(|| {
+        icu_collator::Collator::try_new(Default::default(), Default::default())
+            .expect("内置 ICU 排序数据不可用")
+    });
+    if left.is_ascii() || right.is_ascii() {
+        return collator.compare(left, right);
+    }
+    collator.compare(&han_key(left), &han_key(right))
 }
 
 /// 规范化 JSON 序列化：与 `@rwmod/schema` 的 `canonicalJson` 逐字节一致。
@@ -184,5 +235,8 @@ mod tests {
         assert_eq!(cmp_en("a", "A"), Ordering::Less);
         assert_eq!(cmp_en("A", "b"), Ordering::Less);
         assert_eq!(cmp_en("baseProjectHash", "createdAt"), Ordering::Less);
+        assert_eq!(cmp_en("行动_最后", "行动_初始"), Ordering::Less);
+        assert_eq!(cmp_en("一", "𪛙"), Ordering::Less);
+        assert_eq!(cmp_en("𪛙", "丁"), Ordering::Less);
     }
 }
