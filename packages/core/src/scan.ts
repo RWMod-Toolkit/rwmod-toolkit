@@ -135,9 +135,26 @@ async function mapLimited<T, R>(
   return output;
 }
 
-type ProjectScanOptions = ScanOptions & { readonly overlay?: ReadonlyMap<string, Uint8Array | null>; readonly sourceRoot?: string; readonly searchParents?: boolean; readonly baseline?: Pick<ProjectIndex, "configFiles" | "assets"> };
+/** 仅统计本次请求实际扫描的配置与素材，不含叠加内容、项目清单和外部图进程。 */
+export interface ScanMetrics {
+  scans: number;
+  bytesRead: number;
+  reusedConfigs: number;
+  reusedAssets: number;
+}
+
+type ProjectScanOptions = ScanOptions & {
+  readonly metrics?: ScanMetrics;
+  readonly overlay?: ReadonlyMap<string, Uint8Array | null>;
+  readonly sourceRoot?: string;
+  readonly searchParents?: boolean;
+  readonly baseline?: Pick<ProjectIndex, "configFiles" | "assets">;
+};
+export type ScanReadOptions = Pick<ProjectScanOptions, "signal" | "metrics">;
 
 async function readInputs(pathOrDirectory: string, options: ProjectScanOptions, mode: "all" | "hash" | "inheritance" | "config" = "all") {
+  const { metrics } = options;
+  if (metrics) metrics.scans++;
   const current = await loadProjectConfig(pathOrDirectory, { allowMissing: true, searchParents: options.searchParents ?? true });
   const configContent = options.overlay?.get("rwmod.config.json");
   const loaded = configContent === undefined || configContent === null ? current : {
@@ -178,11 +195,14 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions, 
     options.signal?.throwIfAborted();
     const overlay = options.overlay?.get(file.path);
     const content = overlay ? Buffer.from(overlay) : await readFile(file.absolutePath);
+    if (metrics && !overlay) metrics.bytesRead += content.byteLength;
     const contentHash = sha256(content);
     // 素材解析完头信息即可释放原字节，避免整批素材与解析后的配置同时驻留。
-    const cached = cachedAssets.get(file.path);
+    const cached = file.kind === "asset" && mode === "all" ? cachedAssets.get(file.path) : undefined;
+    const reuse = cached?.contentHash === contentHash;
+    if (metrics && reuse) metrics.reusedAssets++;
     const visual = file.kind !== "asset" || mode !== "all" ? undefined
-      : cached?.contentHash === contentHash ? cached.visual : parseAssetVisualMetadata(content);
+      : reuse ? cached.visual : parseAssetVisualMetadata(content);
     return { file, contentHash, size: content.byteLength, visual, content: file.kind === "config" && mode !== "hash" ? content : empty };
   });
 
@@ -191,18 +211,18 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions, 
 }
 
 // 与完整扫描共用发现规则、读盘和摘要，仿真校验无需构造符号或诊断。
-export async function scanProjectIdentity(pathOrDirectory: string): Promise<Pick<ProjectIndex, "root" | "config" | "configPath" | "projectHash">> {
-  const { root, loaded, projectHash } = await readInputs(pathOrDirectory, {}, "hash");
+export async function scanProjectIdentity(pathOrDirectory: string, options: ScanReadOptions = {}): Promise<Pick<ProjectIndex, "root" | "config" | "configPath" | "projectHash">> {
+  const { root, loaded, projectHash } = await readInputs(pathOrDirectory, options, "hash");
   return { root, config: loaded.config, configPath: loaded.configPath, projectHash };
 }
 
-export async function scanProjectHash(pathOrDirectory: string): Promise<string> {
-  return (await scanProjectIdentity(pathOrDirectory)).projectHash;
+export async function scanProjectHash(pathOrDirectory: string, options: ScanReadOptions = {}): Promise<string> {
+  return (await scanProjectIdentity(pathOrDirectory, options)).projectHash;
 }
 
 /** 仅展开配置文件继承，跳过不参与有效值计算的全项目诊断与素材引用。 */
-async function inheritanceSnapshot(pathOrDirectory: string, mode: "config" | "inheritance") {
-  const { loaded, indexed, projectHash } = await readInputs(pathOrDirectory, {}, mode);
+async function inheritanceSnapshot(pathOrDirectory: string, mode: "config" | "inheritance", options: ScanReadOptions = {}) {
+  const { loaded, indexed, projectHash } = await readInputs(pathOrDirectory, options, mode);
   const configFiles = indexed.filter(item => item.file.kind === "config").map(({ file, content, contentHash }) => ({
     path: file.path, absolutePath: file.absolutePath, contentHash, size: content.length, document: parseRwmod(content),
   }));
@@ -210,8 +230,8 @@ async function inheritanceSnapshot(pathOrDirectory: string, mode: "config" | "in
   return { config, configFiles, references: fileInheritance(config, configFiles), projectHash };
 }
 
-export async function scanInheritance(pathOrDirectory: string) {
-  return inheritanceSnapshot(pathOrDirectory, "inheritance");
+export async function scanInheritance(pathOrDirectory: string, options?: ScanReadOptions) {
+  return inheritanceSnapshot(pathOrDirectory, "inheritance", options);
 }
 
 export async function readEffective(pathOrDirectory: string, path: string, section?: string) {
@@ -260,7 +280,9 @@ export async function scanProject(pathOrDirectory: string, options: ProjectScanO
       continue;
     }
     const cached = cachedConfigs.get(item.file.path);
-    const document = cached?.contentHash === item.contentHash ? cached.document : parseRwmod(item.content);
+    const reuse = cached?.contentHash === item.contentHash;
+    if (options.metrics && reuse) options.metrics.reusedConfigs++;
+    const document = reuse ? cached.document : parseRwmod(item.content);
     configFiles.push({
       path: item.file.path,
       absolutePath: item.file.absolutePath,

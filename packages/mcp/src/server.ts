@@ -1,5 +1,5 @@
 import { searchPersonal } from "@rwmod/kb";
-import { BatchRequests } from "./batch.js";
+import { BatchRequests, BatchTimings } from "./batch.js";
 import { McpServer, fromJsonSchema, type CallToolResult, type JSONObject, type JsonSchemaType, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -7,7 +7,7 @@ import {
   describeAssetVisual,
   automaticHooks, hookGraph, hookStatus, prepareHookSync, syncHooks,
   ChangeApplyError,
-  compileConfigCandidates, compileRecipe,
+  compileConfigCandidates, compileRecipe, parseRecipeMapping,
   controlVisualServer,
   queryVisualGuiSnapshots,
   runVisualWorker,
@@ -870,12 +870,12 @@ export async function createRwmodMcpServer(
       "project_batch",
       {
         title: "批量读取项目、代码图、知识与配方",
-        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/references 复用项目快照，knowledge/recipes 返回精简条目。静态分页从 0 开始，原文行号从 1 开始。",
-        inputSchema: z.object({ projectId: ProjectIdSchema, requests: BatchRequests }).strict(),
-        outputSchema: z.object({ projectHash: z.string().optional(), status: CodeGraphStatusOutputSchema.optional(), results: z.array(z.json()) }).strict(),
+        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/references 复用项目快照，knowledge/recipes 返回精简条目，recipe 预览移植冲突。可用 timings 查看分段计时。静态分页从 0 开始，原文行号从 1 开始。",
+        inputSchema: z.object({ projectId: ProjectIdSchema, requests: BatchRequests, timings: z.boolean().optional() }).strict(),
+        outputSchema: z.object({ projectHash: z.string().optional(), status: CodeGraphStatusOutputSchema.optional(), results: z.array(z.json()), timings: BatchTimings.optional() }).strict(),
         annotations: ReadOnlyAnnotations,
       },
-      async ({ projectId, requests }, request) => execute(() => batch(projectId, requests, request.mcpReq.signal)),
+      async ({ projectId, requests, timings }, request) => execute(() => batch(projectId, requests, request.mcpReq.signal, timings)),
     );
   }
 
@@ -1640,6 +1640,7 @@ export async function createRwmodMcpServer(
             candidates: z.array(z.json()).min(1).max(10_000).optional(),
             explicitActions: ExplicitChangeActionSchema.array().max(4).default([]),
             recipe: z.string().trim().min(1).max(256).optional().describe("从内置或 local: 配方生成只新增的计划，与 operations、candidates 互斥"),
+            recipeMap: z.json().optional().describe("配方单位名和路径映射，units、paths 分别按原值到新值填写"),
             recipeIds: z.array(z.string().trim().min(1).max(256)).max(3).default([]),
             codeGraphEvidence: z.array(z.string().trim().min(1).max(2048)).max(20).default([]),
             graphBridge: GraphBridgeEvidenceInputSchema,
@@ -1648,22 +1649,25 @@ export async function createRwmodMcpServer(
         outputSchema: ChangePlanOutputSchema,
         annotations: ReadOnlyAnnotations,
       },
-      async ({ projectId, intent, operations, candidates, recipe, explicitActions, recipeIds, codeGraphEvidence, graphBridge }, request) =>
+      async ({ projectId, intent, operations, candidates, recipe, recipeMap, explicitActions, recipeIds, codeGraphEvidence, graphBridge }, request) =>
         execute(async () => {
           request.mcpReq.signal.throwIfAborted();
           requireChangeProject(projectId);
           if ([candidates, operations, recipe].filter(item => item !== undefined).length !== 1)
             throw new Error("请选择 operations、candidates 或 recipe 之一");
+          if (!recipe && recipeMap !== undefined) throw new Error("recipeMap 必须与 recipe 一起使用");
+          const mapping = recipeMap === undefined ? undefined : parseRecipeMapping(recipeMap);
           if (recipe && recipeIds.length) throw new Error("recipe 自动提供来源 ID，无需另填 recipeIds");
           const index = await context.getProjectIndex(projectId, { refresh: true, signal: request.mcpReq.signal });
           const plan = await runWithVisualActivity(index.root, { operation: "change-plan" }, () => context.createChangePlan(
             projectId,
             {
               intent,
-              operations: recipe ? compileRecipe(index, recipe)
+              operations: recipe ? compileRecipe(index, recipe, mapping)
                 : candidates === undefined ? ChangeOperationSchema.array().parse(operations) : compileConfigCandidates(index, candidates),
               metadata: {
                 ...(explicitActions.length === 0 ? {} : { explicitActions }),
+                ...(mapping && { recipeMap: mapping }),
                 ...(recipe ? { recipeIds: [recipe] } : recipeIds.length === 0 ? {} : { recipeIds }),
                 ...(codeGraphEvidence.length === 0 ? {} : { codeGraphEvidence }),
                 ...(graphBridge.length === 0 ? {} : { graphBridge: graphBridge as unknown as JsonValue }),

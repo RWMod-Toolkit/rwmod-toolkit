@@ -17,6 +17,7 @@ import {
   type CreateChangePlanInput,
   type ProjectIndex,
   type RwmodCodeGraphStatus,
+  type ScanReadOptions,
 } from "@rwmod/core";
 import {
   KnowledgeStore,
@@ -169,12 +170,15 @@ export class RwmodMcpContext implements Disposable {
     }
   }
 
-  async projectBatch(projectId: string, requests: BatchItems, signal?: AbortSignal) {
+  async projectBatch(projectId: string, requests: BatchItems, signal?: AbortSignal, timings = false) {
     const project = this.#project(projectId);
     const batch = await readProjectBatch(project.configPath, requests, {
-      index: () => this.getProjectIndex(projectId, signal ? { signal } : {}),
+      projectId,
+      hasIndex: this.#indexes.has(projectId) || this.#pendingIndexes.has(projectId) || this.#watchers.has(projectId),
+      index: options => this.getProjectIndex(projectId, options),
       search: (query, options) => this.searchKnowledge(query, options),
-    }, signal);
+    }, signal, timings);
+    this.#assertOpen();
     if (batch.status) this.#invalidateGraph(projectId);
     return batch;
   }
@@ -313,7 +317,7 @@ export class RwmodMcpContext implements Disposable {
 
   async getProjectIndex(
     projectId: string,
-    options: { readonly refresh?: boolean; readonly signal?: AbortSignal } = {},
+    options: ScanReadOptions & { readonly refresh?: boolean } = {},
   ): Promise<ProjectIndex> {
     const project = this.#project(projectId);
     options.signal?.throwIfAborted();
@@ -333,7 +337,9 @@ export class RwmodMcpContext implements Disposable {
     if (pending === undefined) {
       const epoch = this.#indexEpochs.get(projectId) ?? 0;
       const baseline = this.#indexes.get(projectId);
-      pending = scanProject(project.configPath, baseline ? { baseline } : {}).then((index) => {
+      // 扫描可由并发请求共享，各自的取消信号只中止等待。
+      const shared = options.metrics ? { metrics: options.metrics } : {};
+      pending = scanProject(project.configPath, { ...shared, ...(baseline && { baseline }) }).then((index) => {
         if (index.config.projectId !== projectId) {
           throw new Error(
             `白名单 projectId ${projectId} 与项目配置中的 ${index.config.projectId} 不一致`,
@@ -341,7 +347,7 @@ export class RwmodMcpContext implements Disposable {
         }
         this.#assertOpen();
         if ((this.#indexEpochs.get(projectId) ?? 0) !== epoch) {
-          return this.#indexes.get(projectId) ?? this.getProjectIndex(projectId);
+          return this.#indexes.get(projectId) ?? this.getProjectIndex(projectId, shared);
         }
         this.#indexes.set(projectId, index);
         return index;

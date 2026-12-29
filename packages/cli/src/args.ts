@@ -46,6 +46,7 @@ const BOOLEAN_OPTIONS = new Set([
   "compare-current",
   "progress",
   "changed-paths",
+  "timings",
   "values-only",
   "compare-created",
   "simulate",

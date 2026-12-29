@@ -114,7 +114,7 @@ export async function runProjectCommand(
   }
 
   if (subcommand === "batch") {
-    assertNoUnknownOptions(arguments_, ["project", "requests"]);
+    assertNoUnknownOptions(arguments_, ["project", "requests"], ["timings"]);
     const file = option(arguments_, "requests");
     if (!file || arguments_.positionals.length) throw new CliUsageError("project batch 需要 --requests <JSON 数组文件>");
     const { BatchRequests, readProjectBatch } = await import("@rwmod/mcp");
@@ -134,7 +134,7 @@ export async function runProjectCommand(
     } else input = await readJson(resolve(file));
     const parsed = BatchRequests.safeParse(input);
     if (!parsed.success) throw new CliUsageError(parsed.error.message);
-    return readProjectBatch(projectLocation(arguments_), parsed.data);
+    return readProjectBatch(projectLocation(arguments_), parsed.data, undefined, undefined, arguments_.flags.has("timings"));
   }
 
   if (subcommand === "graph-query") {
