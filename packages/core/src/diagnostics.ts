@@ -1,6 +1,10 @@
 import { SCHEMA_VERSION, makeStableId, type Diagnostic, type JsonValue } from "@rwmod/schema";
 import type { ByteSpan } from "@rwmod/parser";
 
+export function countDiagnosticSources(rows: readonly Diagnostic[]): number {
+  return new Set(rows.map(d => JSON.stringify([d.path, d.range?.startByte, d.range?.endByte, d.code, d.severity]))).size;
+}
+
 export interface DiagnosticInput {
   readonly projectId: string;
   readonly code: string;

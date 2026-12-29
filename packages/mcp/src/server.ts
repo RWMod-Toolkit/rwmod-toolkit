@@ -1,5 +1,5 @@
 import { searchPersonal } from "@rwmod/kb";
-import { BatchRequests, BatchTimings } from "./batch.js";
+import { AssetRequest, BatchRequests, BatchTimings, DiagnosticRequest, ReferenceKindSchema, readAssets, readDiagnostics } from "./batch.js";
 import { McpServer, fromJsonSchema, type CallToolResult, type JSONObject, type JsonSchemaType, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -159,29 +159,7 @@ const SymbolKindSchema = z.enum([
   "asset",
 ]);
 
-const ReferenceKindSchema = z.enum([
-  "contains",
-  "fileInherits",
-  "sectionInherits",
-  "unitRef",
-  "entityRef",
-  "memoryRead",
-  "memoryWrite",
-  "tagUse",
-  "resourceUse",
-  "assetUse",
-]);
 const WorkspaceReferenceStatusSchema = z.enum(["resolved", "ambiguous", "unresolved", "engine"]);
-
-const DiagnosticCategorySchema = z.enum([
-  "syntax",
-  "type",
-  "reference",
-  "asset",
-  "security",
-  "compatibility",
-  "probe",
-]);
 
 const JsonItemsOutputSchema = z
   .object({
@@ -870,7 +848,7 @@ export async function createRwmodMcpServer(
       "project_batch",
       {
         title: "批量读取项目、代码图、知识与配方",
-        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/references 复用项目快照，knowledge/recipes 返回精简条目，recipe 预览移植冲突。可用 timings 查看分段计时。静态分页从 0 开始，原文行号从 1 开始。",
+        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/references/diagnostics/assets 复用项目快照，knowledge/recipes 返回精简条目，recipe 预览移植冲突。可用 timings 查看分段计时。静态分页从 0 开始，原文行号从 1 开始。",
         inputSchema: z.object({ projectId: ProjectIdSchema, requests: BatchRequests, timings: z.boolean().optional() }).strict(),
         outputSchema: z.object({ projectHash: z.string().optional(), status: CodeGraphStatusOutputSchema.optional(), results: z.array(z.json()), timings: BatchTimings.optional() }).strict(),
         annotations: ReadOnlyAnnotations,
@@ -1330,66 +1308,26 @@ export async function createRwmodMcpServer(
     "get_diagnostics",
     {
       title: "读取项目诊断",
-      description: "分页读取语法、类型、引用、素材、安全、兼容性和运行检查诊断，可按根内路径、严重度、类别或诊断码过滤。",
-      inputSchema: z
-        .object({
-          projectId: ProjectIdSchema,
-          path: ProjectPathSchema.optional(),
-          severity: z.enum(["info", "warning", "error"]).optional(),
-          category: DiagnosticCategorySchema.optional(),
-          code: z.string().trim().min(1).max(128).optional(),
-          engineFatal: z.boolean().optional(),
-          ...PaginationInputShape,
-        })
-        .strict(),
+      description: "按路径、严重度、类别或诊断码过滤。summary=true 时按严重度和诊断码分组，统计条数、来源位置数和确定拒载条数。",
+      inputSchema: DiagnosticRequest.extend({ projectId: ProjectIdSchema }),
       outputSchema: JsonItemsOutputSchema,
       annotations: ReadOnlyAnnotations,
     },
-    async ({ projectId, path, severity, category, code, engineFatal, limit, offset }, request) =>
-      execute(async () => {
-        const index = await context.getProjectIndex(projectId, { signal: request.mcpReq.signal });
-        return queryProject(index, {
-          kind: "diagnostics",
-          ...(path === undefined ? {} : { path }),
-          ...(severity === undefined ? {} : { severity }),
-          ...(category === undefined ? {} : { category }),
-          ...(code === undefined ? {} : { code }),
-          ...(engineFatal === undefined ? {} : { engineFatal }),
-          limit,
-          offset,
-        });
-      }),
+    async (input, request) => execute(async () =>
+      readDiagnostics(await context.getProjectIndex(input.projectId, { signal: request.mcpReq.signal }), input)),
   );
 
   server.registerTool(
     "list_assets",
     {
       title: "列出模组素材",
-      description: "分页列出白名单项目根内已索引素材及其哈希和大小。电子表格只属于知识语料，永远不会作为素材或源码出现在这里。",
-      inputSchema: z
-        .object({
-          projectId: ProjectIdSchema,
-          pathPrefix: ProjectPathSchema.optional(),
-          query: z.string().trim().min(1).max(512).optional(),
-          includeVisual: z.boolean().default(false),
-          ...PaginationInputShape,
-        })
-        .strict(),
+      description: "分页列出白名单项目素材。duplicates=true 时按内容哈希查重，任一路径匹配即列出整组路径和有效引用数。零引用不能证明可删除。电子表格不参与扫描。",
+      inputSchema: AssetRequest.extend({ projectId: ProjectIdSchema }),
       outputSchema: JsonItemsOutputSchema,
       annotations: ReadOnlyAnnotations,
     },
-    async ({ projectId, pathPrefix, query, includeVisual, limit, offset }, request) =>
-      execute(async () => {
-        const index = await context.getProjectIndex(projectId, { signal: request.mcpReq.signal });
-        return queryProject(index, {
-          kind: "assets",
-          ...(pathPrefix === undefined ? {} : { pathPrefix }),
-          ...(query === undefined ? {} : { query }),
-          includeVisual,
-          limit,
-          offset,
-        });
-      }),
+    async (input, request) => execute(async () =>
+      readAssets(await context.getProjectIndex(input.projectId, { signal: request.mcpReq.signal }), input)),
   );
 
   server.registerTool(

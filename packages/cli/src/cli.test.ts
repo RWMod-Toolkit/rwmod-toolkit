@@ -223,6 +223,30 @@ describe("rwmod CLI", () => {
     }
   });
 
+  it("查重保留整组路径和视觉信息，诊断汇总可按码过滤", async () => {
+    const project = join(root, "audit");
+    await mkdir(project);
+    await writeFile(join(project, "rwmod.config.json"), JSON.stringify(createDefaultProjectConfig("audit")));
+    const png = await readFile(join(root, "mod", "unit.png"));
+    await writeFile(join(project, "图.png"), png);
+    await writeFile(join(project, "copy.png"), png);
+    const assets = parsedOutput(await capture(["project", "assets", "--project", project, "--duplicates", "--visual", "--query", "图", "--json"]));
+    expect(assets).toMatchObject({ ok: true, data: { total: 1, items: [
+      { duplicateBytes: png.length, visual: { width: 40 }, files: [{ path: "copy.png" }, { path: "图.png" }] },
+    ] } });
+    const diagnostics = parsedOutput(await capture(["project", "diagnose", "--project", project, "--summary", "--code", "RWMOD_ASSET_ORPHAN", "--json"]));
+    expect(diagnostics).toMatchObject({ ok: true, data: { total: 1, items: [{ code: "RWMOD_ASSET_ORPHAN", sourceCount: 2, count: 2 }] } });
+    const requests = join(root, "requests.json");
+    await writeFile(requests, JSON.stringify([
+      { op: "diagnostics", code: "RWMOD_ASSET_ORPHAN", summary: true },
+      { op: "assets", query: "图", includeVisual: true, duplicates: true },
+    ]));
+    const batch = parsedOutput(await capture(["project", "batch", "--project", project, "--requests", requests, "--json"]));
+    expect(batch).toMatchObject({ ok: true, data: { results: [
+      { op: "diagnostics", ...diagnostics["data"] as object }, { op: "assets", ...assets["data"] as object },
+    ] } });
+  });
+
   it("扫描项目但不把 XLS 当作源码或素材", async () => {
     const summary = parsedOutput(
       await capture(["project", "summary", "--project", configPath, "--json"]),

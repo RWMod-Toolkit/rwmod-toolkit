@@ -15,6 +15,7 @@ import {
   parseAssetVisualMetadata,
   packProject,
   prepareChangePlan,
+  queryProject,
   restoreHistoryEntries,
   restoreHistoryTransaction,
   resolveEffective,
@@ -494,6 +495,22 @@ async function enableWrite(root: string): Promise<void> {
 }
 
 describe("项目扫描与诊断", () => {
+  it("引用分页保持排序，切换筛选或重扫后不读取上一页的缓存", async () => {
+    const { root } = await createSyntheticProject();
+    const index = await scanProject(root);
+    const query = { kind: "references" as const, includeExternal: true };
+    const sorted = [...index.references].sort((a, b) => a.referenceId.localeCompare(b.referenceId, "en"));
+    expect(queryProject(index, { ...query, limit: 1 }).items).toEqual(sorted.slice(0, 1));
+    expect(queryProject(index, { ...query, offset: 1 }).items).toEqual(sorted.slice(1, 11));
+    const assets = { ...query, referenceKind: "assetUse" as const };
+    const before = queryProject(index, assets).total;
+    expect(before).toBe(index.references.filter(r => r.kind === "assetUse").length);
+    await writeFile(join(root, "unit.ini"), "[core]\nname:Child\n");
+    const next = await scanProject(root);
+    expect(queryProject(next, assets).total).toBeLessThan(before);
+    expect(queryProject(next, assets).total).toBe(next.references.filter(r => r.kind === "assetUse").length);
+  });
+
   it("报告显式或默认建筑框偏移与 footprint 中心不一致", async () => {
     const root = await temporaryDirectory("rwmod-footprint-offset-");
     await writeFile(

@@ -5,6 +5,7 @@ import {
   applyChangePlan,
   compileConfigCandidates, compileRecipe,
   computeChangePlanHash,
+  countDiagnosticSources,
   resolveWritableInsideRoot,
   ChangeApplyError,
   recoverHistoryTransaction,
@@ -65,10 +66,6 @@ function mutationSummary<T extends { readonly diagnostics: readonly { readonly s
   };
 }
 
-function countSources(rows: ChangePlan["baselineDiagnostics"]) {
-  return new Set(rows.map(d => JSON.stringify([d.path, d.range?.startByte, d.range?.endByte, d.code, d.severity]))).size;
-}
-
 function planSummary(plan: ChangePlan, outputPath: string | undefined, paths = false) {
   const preflight = object(plan.metadata["preflight"], "变更计划预检");
   return {
@@ -80,8 +77,8 @@ function planSummary(plan: ChangePlan, outputPath: string | undefined, paths = f
     candidateProjectHash: preflight["projectHash"],
     ...(paths ? {
       changedPaths: preflight["changedPaths"],
-      baselineDiagnosticSourceCount: countSources(plan.baselineDiagnostics),
-      newDiagnosticSourceCount: countSources(DiagnosticSchema.array().parse(preflight["diagnostics"] ?? []))
+      baselineDiagnosticSourceCount: countDiagnosticSources(plan.baselineDiagnostics),
+      newDiagnosticSourceCount: countDiagnosticSources(DiagnosticSchema.array().parse(preflight["diagnostics"] ?? []))
     } : {}),
     operationCount: plan.operations.length,
     changedFileCount: Array.isArray(preflight["changedPaths"]) ? preflight["changedPaths"].length : 0,

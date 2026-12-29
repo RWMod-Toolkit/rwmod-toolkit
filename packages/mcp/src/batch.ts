@@ -1,4 +1,5 @@
 import * as z from "zod/v4";
+import { DiagnosticSchema } from "@rwmod/schema";
 import {
   batchRwmodCodeGraph, paginateProjectItems, previewRecipe, queryProject, resolveEffective, scanInheritance, scanProject, scanProjectHash,
   type ProjectIndex, type RwmodCodeGraphRequest, type ScanReadOptions,
@@ -8,14 +9,51 @@ import { ensureOfficialKnowledgeDatabase, KnowledgeStore, searchPersonal, search
 const term = z.string().trim().min(1).max(512);
 const page = { limit: z.number().int().min(1).max(50).default(10), offset: z.number().int().min(0).default(0) };
 const file = z.string().min(1).max(4096).refine(s => !/^(?:[a-z]:|[\\/])|\0|(?:^|[\\/])\.\.(?:[\\/]|$)/iu.test(s), "仅允许模组内相对路径");
+export const ReferenceKindSchema = z.enum([
+  "contains", "fileInherits", "sectionInherits", "unitRef", "entityRef", "memoryRead", "memoryWrite",
+  "tagUse", "resourceUse", "assetUse",
+]);
+export const DiagnosticRequest = z.object({
+  path: file.optional(),
+  severity: z.enum(DiagnosticSchema.shape.severity.options).optional(),
+  category: z.enum(DiagnosticSchema.shape.category.options).optional(),
+  code: z.string().trim().min(1).max(128).optional(),
+  engineFatal: z.boolean().optional(),
+  summary: z.boolean().default(false),
+  ...page,
+}).strict();
+export const AssetRequest = z.object({
+  pathPrefix: file.optional(), query: term.optional(), includeVisual: z.boolean().default(false),
+  duplicates: z.boolean().default(false), ...page,
+}).strict();
+
+export function readDiagnostics(index: ProjectIndex, r: z.infer<typeof DiagnosticRequest>) {
+  return queryProject(index, {
+    kind: r.summary ? "diagnosticSummary" : "diagnostics", limit: r.limit, offset: r.offset,
+    ...(r.path && { path: r.path }), ...(r.severity && { severity: r.severity }),
+    ...(r.category && { category: r.category }), ...(r.code && { code: r.code }),
+    ...(r.engineFatal !== undefined && { engineFatal: r.engineFatal }),
+  });
+}
+
+export function readAssets(index: ProjectIndex, r: z.infer<typeof AssetRequest>) {
+  return queryProject(index, {
+    kind: r.duplicates ? "duplicateAssets" : "assets", limit: r.limit, offset: r.offset, includeVisual: r.includeVisual,
+    ...(r.pathPrefix && { pathPrefix: r.pathPrefix }), ...(r.query && { query: r.query }),
+  });
+}
+
 export const BatchRequests = z.array(z.discriminatedUnion("op", [
   z.object({ op: z.literal("query"), query: term, kind: term.optional(), limit: page.limit, full: z.boolean().default(false) }).strict(),
   z.object({ op: z.literal("read"), file: file.optional(), name: term.optional(),
     offset: z.number().int().positive().default(1), limit: z.number().int().min(1).max(2000).default(40) }).strict()
     .refine(r => r.name !== undefined || r.file !== undefined, "读取需提供 name 或 file"),
   z.object({ op: z.literal("summary") }).strict(),
+  DiagnosticRequest.extend({ op: z.literal("diagnostics") }),
+  AssetRequest.extend({ op: z.literal("assets") }),
   z.object({ op: z.literal("effective"), path: file, section: term, key: term.optional(), ...page }).strict(),
   z.object({ op: z.literal("references"), symbolId: term.optional(), target: term.optional(), path: file.optional(),
+    kind: ReferenceKindSchema.optional(), includeExternal: z.boolean().default(false),
     direction: z.enum(["incoming", "outgoing", "both"]).default("both"), ...page, full: z.boolean().default(false) }).strict(),
   z.object({ op: z.literal("knowledge"), query: term, personal: z.boolean().optional(), ...page }).strict(),
   z.object({ op: z.literal("recipes"), query: term, ...page }).strict(),
@@ -49,7 +87,8 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
   }
   signal?.throwIfAborted();
   const effective = requests.some(r => r.op === "effective");
-  const needIndex = (effective && context?.hasIndex) || requests.some(r => r.op === "summary" || r.op === "references" || r.op === "recipe");
+  const needIndex = (effective && context?.hasIndex)
+    || requests.some(r => ["summary", "references", "diagnostics", "assets", "recipe"].includes(r.op));
   const metrics = { scans: 0, bytesRead: 0, reusedConfigs: 0, reusedAssets: 0 };
   const options = { ...(signal && { signal }), ...(timings && { metrics }) };
   const index = needIndex ? await (context ? context.index(options) : scanProject(project, options)) : undefined;
@@ -100,6 +139,8 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
             ({ specId, originalIdentifier, kind, status, valueType })) };
         }
         case "summary": return { op: r.op, ...queryProject(index!, { kind: "summary" }) };
+        case "diagnostics": return { op: r.op, ...readDiagnostics(index!, r) };
+        case "assets": return { op: r.op, ...readAssets(index!, r) };
         case "effective": {
           const resolved = resolveEffective(snapshot!, r.path, r.section);
           const values = resolved.properties.filter(p => r.key === undefined || p.key === r.key);
@@ -109,6 +150,7 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
         }
         case "references": {
           const found = queryProject(index!, { kind: "references", direction: r.direction, limit: r.limit, offset: r.offset,
+            includeExternal: r.includeExternal, ...(r.kind && { referenceKind: r.kind }),
             ...(r.symbolId && { symbolId: r.symbolId }), ...(r.target && { target: r.target }), ...(r.path && { path: r.path }) });
           if (r.full) return { op: r.op, ...found };
           const { items, ...pageInfo } = found;

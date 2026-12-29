@@ -202,7 +202,7 @@ export async function runProjectCommand(
   }
 
   if (subcommand === "diagnose") {
-    assertNoUnknownOptions(arguments_, ["project", "path", "severity", "category", "code", "engine-fatal", "limit", "offset"]);
+    assertNoUnknownOptions(arguments_, ["project", "path", "severity", "category", "code", "engine-fatal", "limit", "offset"], ["summary"]);
     const path = option(arguments_, "path");
     const severity = option(arguments_, "severity");
     const category = option(arguments_, "category");
@@ -213,7 +213,7 @@ export async function runProjectCommand(
     if (engineFatal !== undefined && !["true", "false"].includes(engineFatal)) throw new CliUsageError("--engine-fatal 必须为 true 或 false");
     const index = await scanProject(projectLocation(arguments_));
     return queryProject(index, {
-      kind: "diagnostics",
+      kind: arguments_.flags.has("summary") ? "diagnosticSummary" : "diagnostics",
       ...(path === undefined ? {} : { path: rootPath(path) }),
       ...(severity === undefined ? {} : { severity: DiagnosticSchema.shape.severity.parse(severity) }),
       ...(category === undefined ? {} : { category: DiagnosticSchema.shape.category.parse(category) }),
@@ -277,12 +277,12 @@ export async function runProjectCommand(
   }
 
   if (subcommand === "assets") {
-    assertNoUnknownOptions(arguments_, ["project", "prefix", "query", "limit", "offset"], ["visual"]);
+    assertNoUnknownOptions(arguments_, ["project", "prefix", "query", "limit", "offset"], ["visual", "duplicates"]);
     const index = await scanProject(projectLocation(arguments_));
     const pathPrefix = option(arguments_, "prefix");
     const query = option(arguments_, "query");
     const read = () => queryProject(index, {
-      kind: "assets",
+      kind: arguments_.flags.has("duplicates") ? "duplicateAssets" : "assets",
       ...(pathPrefix === undefined ? {} : { pathPrefix: rootPath(pathPrefix) }),
       ...(query === undefined ? {} : { query }),
       includeVisual: arguments_.flags.has("visual"),

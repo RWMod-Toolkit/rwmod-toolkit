@@ -6,6 +6,7 @@ const BOOLEAN_OPTIONS = new Set([
   "include-external",
   "timing",
   "visual",
+  "duplicates",
   "details",
   "preview-only",
   "apply",
