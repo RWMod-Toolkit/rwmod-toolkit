@@ -2,11 +2,13 @@
 
 ```powershell
 rwmod project summary --project <config> --json
+rwmod project diagnose --project <config> --summary --json
 rwmod project diagnose --project <config> --severity error --limit 10 --json
 rwmod project diagnose --project <config> --engine-fatal true --json
 rwmod project refs --project <config> --symbol-id <id> --direction both --include-external --json
 rwmod project assets --project <config> --json
 rwmod project assets --project <config> --visual --json
+rwmod project assets --project <config> --duplicates --visual --json
 rwmod project asset-visual <image> --project <config> --json
 rwmod project effective --project <config> --path <relative> --json
 ```

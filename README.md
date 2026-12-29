@@ -138,11 +138,17 @@ MCP 的 `search_knowledge` 和批量请求 `knowledge` 支持 `personal: true`�
 ```powershell
 $project = ".\examples\tutorial-foundations"
 node .\rwmod.mjs project summary --project $project --json
+node .\rwmod.mjs project diagnose --project $project --summary --json
 node .\rwmod.mjs project diagnose --project $project --json
+node .\rwmod.mjs project assets --project $project --duplicates --visual --json
 node .\rwmod.mjs project unit-actions --project $project --path "units/agent_tutorial_host.ini" --json
 ```
 
 `--project` 指向配置文件或项目目录。示例配置的 `modRoot` 是 `mod`，所以 `--path` 从 `units/` 开始。未配置的模组目录可先用 `project summary` 查看。需要建立配置时再运行 `project init --project <目录>`。
+
+诊断较多时，`project diagnose --summary` 先应用过滤条件，再按严重度和诊断码分组，同一严重度下条数多的组排在前面。`count` 是组内诊断条数，`sourceCount` 按来源路径和字节范围去重，`engineFatalCount` 是确定拒载的条数。查看具体位置时，去掉 `--summary`，加上 `--code <诊断码> --severity <严重度>`。MCP 的 `get_diagnostics` 对应参数为 `summary: true`，Rust 原生 MCP 使用 `project_diagnose`。
+
+`project assets --duplicates` 按内容哈希查重。组内任一文件同时匹配 `--prefix` 和 `--query` 时，会列出整组相对路径及各自的有效本地素材引用数 `referenceCount`。每组的 `duplicateBytes` 按单份大小乘以多出的份数计算，按此值降序排列。地图配图、动态路径等可能没有静态引用，整理前需逐项核对。MCP 的 `list_assets` 对应参数为 `duplicates: true`。两种分组查询都按组分页，`total` 是匹配的组数。
 
 接入 Agent 时按需选择技能安装或 MCP。下例在工具包目录中安装到指定技能目录，再启动单项目 MCP 标准输入输出服务。实际使用时把 MCP 命令交给客户端，并将入口和配置路径换成绝对路径。
 
@@ -184,6 +190,8 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
   { "op": "read", "file": "units/scout.ini", "offset": 1, "limit": 12 },
   { "op": "effective", "path": "units/scout.ini", "section": "core", "key": "maxHp" },
   { "op": "references", "target": "scout", "limit": 5 },
+  { "op": "diagnostics", "summary": true },
+  { "op": "assets", "duplicates": true, "includeVisual": true },
   { "op": "knowledge", "query": "maxHp" },
   { "op": "recipes", "query": "action" }
 ]
@@ -193,7 +201,7 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 每批支持 1 到 32 项。只有 `query` 和 `read` 需要工程图，两者共享一次同步。新版扩展通过单个进程完成整批图操作。文件行号从 1 开始，列表分页从 0 开始。`query` 默认只列节点位置和标识，`references` 按源文件分组，两者可加 `"full": true` 查看完整条目。未安装配方库时，`recipes` 返回 `available: false`。
 
-`summary`、`effective` 和 `references` 共用一份项目快照。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
+`summary`、`effective`、`references`、`diagnostics` 和 `assets` 共用一份项目快照。`diagnostics` 和 `assets` 支持对应 MCP 单项查询的过滤、分组及分页参数。`references` 可指定 `kind` 和 `includeExternal`，同一快照内连续翻页复用最近一次筛选和排序结果。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
 
 使用 CodeGraph-RWMod v0.9.0 时，模组索引存放在 `.codegraph-rwmod/`，与通用 `.codegraph/` 分开。旧项目首次切换时运行 `rwmod project graph-status --project <项目> --json`，按返回的 `rebuildCommand` 创建专用索引。遇到 `writer_locked` 请等待写入进程完成，保留原索引和锁文件。
 
@@ -289,6 +297,16 @@ node .\rwmod.mjs --help
 ```
 
 源码检出的 `install` 通过 Corepack 或本机 pnpm 按锁文件准备依赖，在构建输入变化时更新 CLI。项目使用 pnpm 11.9.0。部署包自带 `runtime/`，使用者可直接从上面的示例开始。
+
+本地静态分析有两个独立入口。`node .\rwmod.mjs` 使用 `packages/core` 的 TypeScript 实现，`rwmod.exe` 使用 `crates/rwmod-core` 的 Rust 实现。编译原生程序不会改变现有命令的指向。用 `Get-Command rwmod -All` 检查当前命令路径。需要在 Windows 上直接运行 Rust 版时，可在仓库根目录执行以下命令。
+
+```powershell
+cargo build --release --locked -p rwmod-cli
+.\target\release\rwmod.exe project diagnose --project .\examples\tutorial-foundations --summary --json
+.\target\release\rwmod.exe project assets --project .\examples\tutorial-foundations --duplicates --json
+```
+
+两个入口都支持诊断汇总和素材查重。组合查询 `project batch`、`project_batch` 由 Node.js 入口提供。
 
 ## 维护者构建发行包
 

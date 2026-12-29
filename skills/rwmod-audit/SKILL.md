@@ -10,11 +10,13 @@ description: 只读审计 RWMod/Luke 语模组的语法、类型、继承、引�
 ## 审计顺序
 
 1. `project_summary`：确认项目 ID、目标版本、哈希与统计。
-2. `get_diagnostics`：先取 error，再取 warning；按类别和路径分页，`engineFatal` 区分确定原版拒载。核对入口本地加载状态和消费单位、有效属性来源。
+2. 诊断较多时用 `get_diagnostics(summary=true)` 按严重度和诊断码汇总，比较条数与去重后的来源位置数 `sourceCount`。按码和严重度下钻明细，先取 error，再取 warning。`engineFatal` 区分确定原版拒载。核对入口本地加载状态和消费单位、有效属性来源。
 3. 对引用问题调用 `inspect_symbol` 与 `find_references`，区分定义缺失、大小写不匹配、显式 external 和本地未解析。
 4. 对继承或重复键调用 `resolve_effective`，说明覆盖链而非只引用文本位置。
 5. 对属性类型和兼容性调用 `search_knowledge`、`get_fact`；只有 confirmed 规则可形成确定诊断结论。
-6. `list_assets(includeVisual=true)` 与 `assetUse` 边交叉核对缺失、孤立、大小写和移动影响；需要评估显示效果时再调用 `describe_asset_visual`，核对物理像素、图集帧和 20 像素地块换算。
+6. `list_assets(includeVisual=true)` 与 `assetUse` 边交叉核对缺失、孤立、大小写和移动影响。用 `duplicates=true` 按内容查重，核对每个路径的有效引用数、地图配图和动态加载。重复或零引用都不能证明可删除。需要评估显示效果时再调用 `describe_asset_visual`，核对物理像素、图集帧和 20 像素地块换算。
+
+多项独立检查可合并为一次 `project_batch`，例如 `[{"op":"summary"},{"op":"diagnostics","summary":true},{"op":"assets","duplicates":true}]`。两种汇总结果均按组分页。
 
 扫描不会执行项目配置中的 probe。只有用户明确要求 `probe run` 时才允许外部检查器按 JSON Lines 协议启动。
 
