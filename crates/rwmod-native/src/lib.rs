@@ -82,6 +82,15 @@ impl NativeProject {
     }
 
     #[napi]
+    pub fn commit(&self, id: String, changes: Vec<Overlay>) -> Result<()> {
+        let overlay = changes
+            .into_iter()
+            .map(|entry| (entry.path, entry.source.map(|b| b.to_vec())))
+            .collect();
+        core::commit_prepared(&self.index, &id, &overlay).map_err(error)
+    }
+
+    #[napi]
     pub fn info(&self) -> String {
         let i = &self.index;
         let files:Vec<_>=i.config_files.iter().map(|f| json!({"path":f.path,"absolutePath":f.absolute_path,"size":f.size,"contentHash":f.content_hash})).collect();
@@ -346,49 +355,85 @@ pub fn scan(
 }
 
 #[napi]
-pub fn pack_project(path:String, output:Option<String>)->Result<String>{
-    encode(&core::pack_project(std::path::Path::new(&path),output.as_deref()).map_err(error)?)
+pub fn pack_project(path: String, output: Option<String>) -> Result<String> {
+    encode(&core::pack_project(std::path::Path::new(&path), output.as_deref()).map_err(error)?)
 }
 
 #[napi]
-pub fn simulator_input(path:String, directory:bool)->bool{
-    core::is_simulator_runtime_input(&path,directory)
+pub fn simulator_input(path: String, directory: bool) -> bool {
+    core::is_simulator_runtime_input(&path, directory)
 }
 
 #[napi(object)]
-pub struct Replacement { pub start_byte:u32,pub end_byte:u32,pub content:Uint8Array }
+pub struct Replacement {
+    pub start_byte: u32,
+    pub end_byte: u32,
+    pub content: Uint8Array,
+}
 
 #[napi]
-pub fn apply_edits(source:Uint8Array, edits:Vec<Replacement>)->Result<Uint8Array>{
-    let edits:Vec<_>=edits.into_iter().map(|e|rwmod_parser::TextEdit::new(
-        rwmod_parser::ByteSpan::new(e.start_byte as usize,e.end_byte as usize),e.content.to_vec()
-    )).collect();
-    Ok(rwmod_parser::apply_text_edits(&source,&edits).map_err(error)?.into())
+pub fn apply_edits(source: Uint8Array, edits: Vec<Replacement>) -> Result<Uint8Array> {
+    let edits: Vec<_> = edits
+        .into_iter()
+        .map(|e| {
+            rwmod_parser::TextEdit::new(
+                rwmod_parser::ByteSpan::new(e.start_byte as usize, e.end_byte as usize),
+                e.content.to_vec(),
+            )
+        })
+        .collect();
+    Ok(rwmod_parser::apply_text_edits(&source, &edits)
+        .map_err(error)?
+        .into())
 }
 
 #[derive(serde::Deserialize)]
-#[serde(rename_all="camelCase")]
-struct Selector{
-    section:String,
+#[serde(rename_all = "camelCase")]
+struct Selector {
+    section: String,
     #[serde(default)]
-    key:String,
-    occurrence:Option<usize>,
-    section_occurrence:Option<usize>,
+    key: String,
+    occurrence: Option<usize>,
+    section_occurrence: Option<usize>,
     #[serde(default)]
-    case_sensitive:bool,
+    case_sensitive: bool,
 }
 
 #[napi]
-pub fn config_edits(source:Uint8Array, op:String, selector:String, value:Option<String>)->Result<String>{
-    let q:Selector=serde_json::from_str(&selector).map_err(error)?;
-    let document=parse_rwmod(&source);
-    let selector=rwmod_parser::PropertySelector{section:&q.section,key:&q.key,occurrence:q.occurrence,section_occurrence:q.section_occurrence,case_sensitive:q.case_sensitive};
-    let edits=match op.as_str() {
-        "set"=>vec![rwmod_parser::set_property_edit(&document,&selector,value.as_deref().ok_or_else(||error("缺少属性值"))?).map_err(error)?],
-        "remove"=>vec![rwmod_parser::remove_property_edit(&document,&selector).map_err(error)?],
-        "empty"=>vec![rwmod_parser::remove_empty_section_edit(&document,&q.section).map_err(error)?],
-        "section"=>rwmod_parser::remove_section_edits(&document,&q.section,q.section_occurrence,value.as_deref()==Some("keep")).map_err(error)?,
-        _=>return Err(error("未知文本操作")),
+pub fn config_edits(
+    source: Uint8Array,
+    op: String,
+    selector: String,
+    value: Option<String>,
+) -> Result<String> {
+    let q: Selector = serde_json::from_str(&selector).map_err(error)?;
+    let document = parse_rwmod(&source);
+    let selector = rwmod_parser::PropertySelector {
+        section: &q.section,
+        key: &q.key,
+        occurrence: q.occurrence,
+        section_occurrence: q.section_occurrence,
+        case_sensitive: q.case_sensitive,
+    };
+    let edits = match op.as_str() {
+        "set" => vec![rwmod_parser::set_property_edit(
+            &document,
+            &selector,
+            value.as_deref().ok_or_else(|| error("缺少属性值"))?,
+        )
+        .map_err(error)?],
+        "remove" => vec![rwmod_parser::remove_property_edit(&document, &selector).map_err(error)?],
+        "empty" => {
+            vec![rwmod_parser::remove_empty_section_edit(&document, &q.section).map_err(error)?]
+        }
+        "section" => rwmod_parser::remove_section_edits(
+            &document,
+            &q.section,
+            q.section_occurrence,
+            value.as_deref() == Some("keep"),
+        )
+        .map_err(error)?,
+        _ => return Err(error("未知文本操作")),
     };
     let result:Vec<_>=edits.into_iter().map(|e|json!({"range":e.range,"newText":String::from_utf8(e.new_bytes).expect("属性编辑生成 UTF-8")})).collect();
     encode(&result)

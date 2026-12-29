@@ -1985,6 +1985,95 @@ fn save_manifest(path: &Path, manifest: &HistoryManifest) -> Result<(), CoreErro
     )
 }
 
+// 两个入口都只提交已备份的清单，逐文件重验原值，保留已完成数供失败回滚。
+fn write_prepared(
+    index: &ProjectIndex,
+    manifest: &HistoryManifest,
+    overlay: &ChangeOverlay,
+    committed: &mut usize,
+) -> Result<(), CoreError> {
+    let mut paths = HashSet::new();
+    for entry in &manifest.entries {
+        let path = normalize_mutable_project_path(&entry.path, true)?;
+        let staged = overlay
+            .get(&path)
+            .ok_or_else(|| CoreError::Message(format!("缺少暂存文件：{path}")))?;
+        if path != entry.path
+            || !paths.insert(path_key(&path))
+            || entry.after_content_hash.as_ref() != Some(&staged.as_deref().map(sha256_bytes))
+        {
+            return Err(CoreError::Message(format!(
+                "暂存内容与事务记录不符：{path}"
+            )));
+        }
+    }
+    for entry in &manifest.entries {
+        let target = transaction_target(index, &entry.path)?;
+        let original = read_optional_file(&target)?;
+        if entry.existed != original.is_some()
+            || original.as_deref().map(sha256_bytes) != entry.content_hash
+        {
+            return Err(CoreError::Message(format!(
+                "事务文件在写入前发生外部改写：{}",
+                entry.path
+            )));
+        }
+        write_content(
+            &target,
+            overlay[&entry.path].as_deref(),
+            &manifest.transaction_id,
+        )?;
+        *committed += 1;
+    }
+    for entry in &manifest.entries {
+        let target = transaction_target(index, &entry.path)?;
+        if read_optional_file(&target)?.as_deref() != overlay[&entry.path].as_deref() {
+            return Err(CoreError::Message(format!(
+                "事务写入后的文件内容不一致：{}",
+                entry.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn commit_prepared(
+    index: &ProjectIndex,
+    id: &str,
+    overlay: &ChangeOverlay,
+) -> Result<(), CoreError> {
+    if !index.root.is_absolute()
+        || !index.config_path.is_absolute()
+        || Uuid::parse_str(id).ok().map(|v| v.to_string()).as_deref() != Some(id)
+    {
+        return Err(CoreError::Message("项目快照或事务 ID 无效".into()));
+    }
+    let lock = resolve_writable_inside_root(&index.root, ".rwmod/locks/write.lock")?;
+    let owner: Value = serde_json::from_slice(&std::fs::read(lock)?)?;
+    if owner["pid"] != std::process::id()
+        || !matches!(
+            owner["operation"].as_str(),
+            Some("applyChangePlan" | "restoreHistoryTransaction")
+        )
+    {
+        return Err(CoreError::Message("当前进程未持有项目写事务锁".into()));
+    }
+    let path =
+        resolve_writable_inside_root(&index.root, &format!("{HISTORY_DIR}/{id}/manifest.json"))?;
+    let manifest: HistoryManifest = serde_json::from_slice(&std::fs::read(path)?)?;
+    if manifest.phase.as_deref() != Some("prepared")
+        || manifest.transaction_id != id
+        || manifest.project_id != index.config.project_id
+        || manifest.project_hash != index.project_hash
+        || manifest.schema_version != SCHEMA_VERSION
+        || manifest.entries.len() != overlay.len()
+    {
+        return Err(CoreError::Message("待写事务与项目基线不一致".into()));
+    }
+    let mut committed = 0;
+    write_prepared(index, &manifest, overlay, &mut committed)
+}
+
 fn run_transaction(
     index: &ProjectIndex,
     overlay: &ChangeOverlay,
@@ -2058,24 +2147,7 @@ fn run_transaction(
 
     let mut committed = 0;
     let committed_result: Result<ProjectIndex, CoreError> = (|| {
-        for (target, before, after) in &backups {
-            if read_optional_file(target)? != *before {
-                return Err(CoreError::Message(format!(
-                    "事务目标写入前发生外部改写：{}",
-                    target.display()
-                )));
-            }
-            write_content(target, *after, &manifest.transaction_id)?;
-            committed += 1;
-        }
-        for (target, _, after) in &backups {
-            if read_optional_file(target)?.as_deref() != *after {
-                return Err(CoreError::Message(format!(
-                    "事务写入后的文件内容不一致：{}",
-                    target.display()
-                )));
-            }
-        }
+        write_prepared(index,manifest,overlay,&mut committed)?;
         let after = scan_project(&index.config_path, ScanOptions::default())?;
         if after.project_hash != expected_after {
             return Err(CoreError::Message("应用后的项目哈希与预检不一致".into()));

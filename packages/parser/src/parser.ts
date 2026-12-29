@@ -3,6 +3,7 @@ import type { RwmodDocument } from "./types.js";
 
 export interface NativeProject {
   info(): string;
+  commit(id: string, changes: { path: string; source?: Uint8Array }[]): void;
   records(field: string): string;
   document(index: number): { source: Uint8Array; metadata: string };
   symbols(): string;

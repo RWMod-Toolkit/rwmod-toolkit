@@ -2,8 +2,8 @@ import { loadHooks, recordHookRestore, type HookTrigger, type HookContext } from
 import { deriveHooks, publishHookResults, publishHooks, sealHooks, verifyHooks, type HookReport } from "./hook-engine.js";
 import { blocked } from "./hook-selectors.js";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, extname, join, posix } from "node:path";
+import { lstat, readFile } from "node:fs/promises";
+import { extname, join, posix } from "node:path";
 import {
   applyTextEdits,
   createSectionEdit,
@@ -47,7 +47,7 @@ import {
   type HistoryManifest,
 } from "./history.js";
 import { normalizeMutableProjectPath, normalizeRelativePath, pathKey, resolveWritableInsideRoot } from "./paths.js";
-import { fileInheritance } from "./analysis.js";
+import { fileInheritance, nativeProject } from "./analysis.js";
 import { isLoadableEntry, resolveEffective } from "./effective.js";
 import { scanProject } from "./scan.js";
 import { isConfigCandidatePath } from "./pack.js";
@@ -2046,7 +2046,7 @@ async function readOptionalTarget(index: ProjectIndex, path: string): Promise<Ui
       throw error;
     }
   }
-  const absolute = await stagedTarget(index, path);
+  const absolute = await resolveWritableInsideRoot(index.root, path);
   try { return await readFile(absolute); }
   catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
@@ -2150,29 +2150,9 @@ export function summarizeChangeDiagnostics(before: readonly Diagnostic[], after:
   };
 }
 
-async function stagedTarget(index: ProjectIndex, path: string): Promise<string> {
-  return path.toLocaleLowerCase("en") === PROJECT_CONFIG_PATH
-    ? realpath(index.configPath)
-    : resolveWritableInsideRoot(index.root, path);
-}
-
-async function commitStaged(index: ProjectIndex, staged: ReadonlyMap<string, Uint8Array | null>, snapshot: HistoryManifest): Promise<void> {
-  for (const entry of snapshot.entries) {
-    const target = await stagedTarget(index, entry.path);
-    const before = await readOptionalTarget(index, entry.path);
-    if ((before === null ? null : sha256(before)) !== (entry.contentHash ?? null)) {
-      throw new Error(`事务文件在写入前发生外部改写：${entry.path}`);
-    }
-    const content = staged.get(entry.path);
-    if (content === null) { await rm(target, { force: true }); continue; }
-    if (content === undefined) throw new Error(`缺少暂存文件：${entry.path}`);
-    const temporary = `${target}.rwmod-tmp-${snapshot.transactionId}`;
-    await mkdir(dirname(target), { recursive: true });
-    try {
-      await writeFile(temporary, content);
-      await rename(temporary, target);
-    } finally { await rm(temporary, { force: true }); }
-  }
+function commitStaged(index: ProjectIndex, staged: ReadonlyMap<string, Uint8Array | null>, snapshot: HistoryManifest): void {
+  nativeProject(index).commit(snapshot.transactionId,
+    Array.from(staged, ([path, source]) => source ? { path, source } : { path }));
 }
 
 async function rollbackAndVerify(
@@ -2344,7 +2324,7 @@ export async function applyChangePlan(
   try {
     if (options.actor === "agent") await assertVisualAgentActive(before.root);
     if (hooked) await verifyHooks(before,plan);
-    await commitStaged(before, context.staged, snapshot);
+    commitStaged(before, context.staged, snapshot);
     after = await scanProject(before.configPath, { baseline: before });
     validateInlineEquivalence(before, after, plan.operations);
     const preview = plan.metadata["preflight"];
@@ -2451,7 +2431,7 @@ export async function restoreHistoryTransaction(
     );
     try {
       if (options.actor === "agent") await assertVisualAgentActive(before.root);
-      await commitStaged(before, staged, safety);
+      commitStaged(before, staged, safety);
       const after = await scanProject(before.configPath);
       await recordHookRestore(after,safety.transactionId,new Set(staged.keys()),before);
       await finishHistoryTransaction(before.root, safety, "applied", after.projectHash);
