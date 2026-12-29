@@ -82,22 +82,33 @@ export function resolveOfficialKnowledgePaths(
   };
 }
 
+const officialSource = {
+  sourceId: "rustedwarfare-rwmod",
+  kind: "rwmodCodeTable",
+  title: "Rust Warfare RWMod 超级整合代码表",
+  location: "https://github.com/RWMod-Toolkit/rwmod-knowledge-base/tree/main/rustedwarfare-rwmod",
+  license: "Apache-2.0",
+  redistribution: "allowed",
+  trust: "semantic",
+} as const;
+
 const pendingBuilds = new Map<string, Promise<void>>();
 
-async function databaseNeedsRebuild(paths: OfficialKnowledgePaths): Promise<boolean> {
-  if (!existsSync(paths.databasePath)) return true;
-  // 保留时间戳的覆盖、删除和切换同名库都可能绕过最新修改时间检查。
-  const hash = await hashSourcePath(paths.rwmodCodeTableDirectory);
+function officialIndexHash(paths: OfficialKnowledgePaths) {
+  if (!existsSync(paths.databasePath)) return;
   const db = new DatabaseSync(paths.databasePath, { readOnly: true });
   try {
     db.exec("PRAGMA busy_timeout=5000");
     if (db.prepare("PRAGMA application_id").get()?.["application_id"] !== 1_381_453_135)
       throw new Error("拒绝自动覆盖其他应用的数据库：" + paths.databasePath);
-    if (db.prepare("PRAGMA user_version").get()?.["user_version"] !== 2) return true;
-    const sources = db.prepare("SELECT source_id, content_hash FROM sources").all();
-    if (sources.length !== 1 || sources[0]?.["source_id"] !== "rustedwarfare-rwmod")
+    if (db.prepare("PRAGMA user_version").get()?.["user_version"] !== 2) return;
+    const sources = db.prepare("SELECT source_id, kind, content_hash, record_json FROM sources").all();
+    const row = sources[0];
+    const source = row && JSON.parse(String(row["record_json"]));
+    if (sources.length !== 1 || !row || row["source_id"] !== officialSource.sourceId || row["kind"] !== officialSource.kind ||
+        Object.entries(officialSource).some(([key, value]) => source?.[key] !== value))
       throw new Error("该路径已有独立知识库，请通过 --database 查询或另选官方索引路径");
-    return sources[0]["content_hash"] !== hash;
+    return row["content_hash"] === source.contentHash ? row["content_hash"] : undefined;
   } finally { db.close(); }
 }
 
@@ -106,16 +117,19 @@ export async function readOfficialKnowledgeSnapshot(
 ): Promise<KnowledgeSnapshot> {
   const paths = resolveOfficialKnowledgePaths(options);
   return ingestSources([{
-    sourceId: "rustedwarfare-rwmod",
-    kind: "rwmodCodeTable",
-    title: "Rust Warfare RWMod 超级整合代码表",
+    ...officialSource,
     path: paths.rwmodCodeTableDirectory,
-    location: "https://github.com/RWMod-Toolkit/rwmod-knowledge-base/tree/main/rustedwarfare-rwmod",
-    license: "Apache-2.0",
-    redistribution: "allowed",
     gameVersions: [{ version: "1.15", channel: "stable" }],
-    trust: "semantic",
   }]);
+}
+
+export async function rebuildOfficialKnowledgeDatabase(paths: OfficialKnowledgePaths) {
+  const snapshot = await readOfficialKnowledgeSnapshot(paths);
+  officialIndexHash(paths);
+  if (snapshot.sources[0]?.contentHash !== await hashSourcePath(paths.rwmodCodeTableDirectory))
+    throw new Error("构建时知识来源发生变化，请重试");
+  await buildKnowledgeDatabase(snapshot, paths.databasePath);
+  return snapshot;
 }
 
 export async function ensureOfficialKnowledgeDatabase(
@@ -126,11 +140,10 @@ export async function ensureOfficialKnowledgeDatabase(
   let pending = pendingBuilds.get(key);
   if (!pending) {
     pending = (async () => {
-      if (!(await databaseNeedsRebuild(paths))) return;
-      const snapshot = await readOfficialKnowledgeSnapshot(paths);
-      if (snapshot.sources[0]?.contentHash !== await hashSourcePath(paths.rwmodCodeTableDirectory))
-        throw new Error("构建时知识来源发生变化，请重试");
-      await buildKnowledgeDatabase(snapshot, paths.databasePath);
+      // 保留时间戳的覆盖和删除都会绕过最新修改时间检查。
+      const hash = officialIndexHash(paths);
+      if (hash && hash === await hashSourcePath(paths.rwmodCodeTableDirectory)) return;
+      await rebuildOfficialKnowledgeDatabase(paths);
     })().finally(() => pendingBuilds.delete(key));
     pendingBuilds.set(key, pending);
   }

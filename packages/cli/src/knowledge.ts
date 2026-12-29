@@ -1,9 +1,10 @@
-import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
   KnowledgeStore, mergeLibrary, personalPath, searchPersonal, searchRecipes, readRecipe,
   SourceDefinitionSchema,
-  buildKnowledgeDatabase,
+  buildKnowledgeDatabase, rebuildOfficialKnowledgeDatabase,
   ensureOfficialKnowledgeDatabase,
   ingestSources,
   readOfficialKnowledgeSnapshot,
@@ -77,13 +78,16 @@ export async function runKbCommand(
     if (!arguments_.positionals.length) throw new CliUsageError("请提供个人知识或配方 JSON 清单");
     const path = personalPath();
     const dryRun = arguments_.flags.has("dry-run");
-    const lock = dryRun ? undefined : await (await import("@rwmod/core")).acquireLockFile(path + ".lock", "kb.install", true);
+    if (!dryRun) await mkdir(dirname(path), { recursive: true });
+    // 进程异常退出时系统直接释放锁，避免半写的 PID 文件阻塞下次安装。
+    const lock = dryRun ? undefined : new DatabaseSync(path + ".lock.db");
     try {
+      lock?.exec("PRAGMA busy_timeout=5000; BEGIN IMMEDIATE");
       const { data, report } = mergeLibrary(arguments_.positionals, arguments_.flags.has("force"));
       const changed = !!(report.added.length || report.updated.length);
       if (changed && !dryRun) await writeCanonicalJson(path, data);
       return { path, dryRun, written: changed && !dryRun, ...report };
-    } finally { await lock?.release(); }
+    } finally { lock?.close(); }
   }
   if (subcommand === "recipes") {
     assertNoUnknownOptions(arguments_, ["limit", "offset"]);
@@ -120,8 +124,7 @@ export async function runKbCommand(
         );
       }
       const defaults = resolveOfficialKnowledgePaths();
-      const snapshot = await readOfficialKnowledgeSnapshot();
-      await buildKnowledgeDatabase(snapshot, defaults.databasePath);
+      const snapshot = await rebuildOfficialKnowledgeDatabase(defaults);
       return {
         rwmodCodeTableDirectory: defaults.rwmodCodeTableDirectory,
         databasePath: defaults.databasePath,
@@ -177,18 +180,8 @@ export async function runKbCommand(
         ? undefined
         : resolve(database);
     if (databasePath !== undefined) {
-      const store = new KnowledgeStore(databasePath);
-      try {
-        const expected = new Map(snapshot.sources.map(s => [s.sourceId, s.contentHash]));
-        let offset = 0;
-        for (;;) {
-          const page = store.listSources({ limit: 50, offset });
-          if (page.total !== expected.size || page.items.some(row => expected.get(row.sourceId) !== row.contentHash))
-            throw new Error("知识库索引与来源清单不符，请按相同输入重新构建");
-          if (!page.hasMore) break;
-          offset = page.nextOffset!;
-        }
-      } finally { store.close(); }
+      using store = new KnowledgeStore(databasePath);
+      store.verifySnapshot(snapshot);
     }
     return {
       valid: true,

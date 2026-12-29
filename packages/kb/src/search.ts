@@ -1,3 +1,5 @@
+import type { KnowledgeSnapshot } from "./pipeline.js";
+import { canonicalJson, type JsonValue } from "@rwmod/schema";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -82,14 +84,14 @@ function pragmaValue(row: unknown, key: string): unknown {
 
 interface Reader {
   database: DatabaseSync;
-  version: ReturnType<DatabaseSync["prepare"]>;
+  [Symbol.dispose](): void;
   dataVersion: unknown;
   stamp: string;
   pages: Map<string, SearchResult>;
   users: number;
 }
 
-// 只在仍有调用方持有时共享只读连接。文件替换和 SQLite 原位提交都会使旧结果失效。
+// Windows 读句柄会阻止原子替换。只在一次同步查询中持有它，命中同一文件时仍复用已校验的分页。
 const readers = new Map<string, Reader>();
 function openReader(path: string): Reader {
   let database: DatabaseSync | undefined;
@@ -97,7 +99,13 @@ function openReader(path: string): Reader {
     const file = statSync(path, { bigint: true });
     const stamp = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join(":");
     const previous = readers.get(path);
-    if (previous?.stamp === stamp && previous.version.get()?.["data_version"] === previous.dataVersion) return previous;
+    if (previous?.stamp === stamp) {
+      if (process.platform === "win32") {
+        previous.database.open();
+        return previous;
+      }
+      if (previous.database.prepare("PRAGMA data_version").get()?.["data_version"] === previous.dataVersion) return previous;
+    }
     database = new DatabaseSync(path, { readOnly: true });
     database.exec("PRAGMA busy_timeout=5000");
     const quickCheck = database.prepare("PRAGMA quick_check").get();
@@ -114,12 +122,12 @@ function openReader(path: string): Reader {
     database.prepare("SELECT 1 FROM evidence LIMIT 0").get();
     database.prepare("SELECT 1 FROM sources LIMIT 0").get();
     database.prepare("SELECT 1 FROM conflicts LIMIT 0").get();
-    const version = database.prepare("PRAGMA data_version");
-    const reader = {
-      database, stamp, version, dataVersion: version.get()?.["data_version"],
+    const reader: Reader = {
+      database, stamp, dataVersion: database.prepare("PRAGMA data_version").get()?.["data_version"],
+      [Symbol.dispose]() { if (process.platform === "win32") this.database.close(); },
       pages: new Map<string, SearchResult>(), users: previous?.users ?? 0,
     };
-    previous?.database.close();
+    if (process.platform !== "win32") previous?.database.close();
     readers.set(path, reader);
     return reader;
   } catch (error) {
@@ -138,12 +146,27 @@ export class KnowledgeStore implements Disposable {
 
   constructor(path: string) {
     this.#path = resolve(path);
-    openReader(this.#path).users++;
+    using reader = openReader(this.#path);
+    reader.users++;
   }
 
   #reader(): Reader {
     if (this.#closed) throw new Error("知识索引已关闭");
     return openReader(this.#path);
+  }
+
+  verifySnapshot(snapshot: KnowledgeSnapshot): void {
+    using reader = this.#reader();
+    const db = reader.database;
+    for (const table of ["sources", "facts", "evidence", "conflicts"] as const) {
+      const rows = new Set(snapshot[table].map(row => canonicalJson(row as unknown as JsonValue)));
+      for (const row of db.prepare("SELECT record_json FROM " + table).iterate()) {
+        if (!rows.delete(String(row["record_json"]))) throw new Error("知识库索引与来源清单不符：" + table);
+      }
+      if (rows.size) throw new Error("知识库索引中缺少记录：" + table);
+    }
+    if (db.prepare("SELECT COUNT(*) AS n FROM fact_fts").get()?.["n"] !== snapshot.facts.length)
+      throw new Error("知识库全文索引条目数不符");
   }
 
   search(
@@ -153,7 +176,8 @@ export class KnowledgeStore implements Disposable {
     const limit = limitValue(options.limit);
     const offset = offsetValue(options.offset);
     const match = ftsQuery(query);
-    const { database, pages } = this.#reader();
+    using reader = this.#reader();
+    const { database, pages } = reader;
     const key = JSON.stringify([match, options.status, limit, offset]);
     const cached = pages.get(key);
     if (cached) return structuredClone(cached);
@@ -190,7 +214,8 @@ export class KnowledgeStore implements Disposable {
   }
 
   findFactsByIdentifiers(identifiers: readonly string[]): readonly FactRecord[] {
-    const { database } = this.#reader();
+    using reader = this.#reader();
+    const { database } = reader;
     const keys = [...new Set(identifiers.map((identifier) => identifier.toLocaleLowerCase("en")))];
     const facts: FactRecord[] = [];
     for (let offset = 0; offset < keys.length; offset += 500) {
@@ -203,7 +228,8 @@ export class KnowledgeStore implements Disposable {
   }
 
   getFact(specId: string): FactRecord | undefined {
-    const row = this.#reader().database.prepare("SELECT record_json FROM facts WHERE spec_id = ?").get(specId) as
+    using reader = this.#reader();
+    const row = reader.database.prepare("SELECT record_json FROM facts WHERE spec_id = ?").get(specId) as
       | JsonRow
       | undefined;
     return row === undefined ? undefined : FactRecordSchema.parse(JSON.parse(row.record_json));
@@ -230,7 +256,8 @@ export class KnowledgeStore implements Disposable {
       parameters.push(options.redistribution);
     }
     const where = clauses.length === 0 ? "" : ` WHERE ${clauses.join(" AND ")}`;
-    const { database } = this.#reader();
+    using reader = this.#reader();
+    const { database } = reader;
     const count = database
       .prepare(`SELECT COUNT(*) AS total FROM sources${where}`)
       .get(...parameters) as unknown as CountRow;
@@ -257,7 +284,8 @@ export class KnowledgeStore implements Disposable {
     const limit = limitValue(options.limit);
     const offset = offsetValue(options.offset);
     const fact = this.getFact(specId);
-    const { database } = this.#reader();
+    using reader = this.#reader();
+    const { database } = reader;
     const count = database
       .prepare("SELECT COUNT(DISTINCT source_id) AS total FROM evidence WHERE fact_id = ?")
       .get(specId) as unknown as CountRow;
@@ -317,7 +345,8 @@ export class KnowledgeStore implements Disposable {
     const column = input.evidenceId === undefined ? "fact_id" : "evidence_id";
     const value = input.evidenceId ?? input.factId;
     if (value === undefined) throw new Error("必须提供 evidenceId 或 factId");
-    const { database } = this.#reader();
+    using reader = this.#reader();
+    const { database } = reader;
     const count = database
       .prepare(`SELECT COUNT(*) AS total FROM evidence WHERE ${column} = ?`)
       .get(value) as unknown as CountRow;
@@ -343,7 +372,7 @@ export class KnowledgeStore implements Disposable {
     const reader = readers.get(this.#path)!;
     if (--reader.users === 0) {
       readers.delete(this.#path);
-      reader.database.close();
+      if (process.platform !== "win32") reader.database.close();
     }
   }
 
