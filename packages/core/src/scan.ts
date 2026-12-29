@@ -170,16 +170,24 @@ async function readInputs(pathOrDirectory: string, options: ProjectScanOptions, 
     const kind = configExtensions.has(extension) ? "config" : assetExtensions.has(extension) ? "asset" : undefined;
     if (kind !== undefined) files.set(path, { path, absolutePath: resolve(root, path), kind });
   }
+  const prior = mode === "all" ? recent?.deref() : undefined;
+  const baseline = options.baseline ?? (prior?.root === root ? prior : undefined);
+  const cachedAssets = new Map(baseline?.assets.map(asset => [asset.path, asset]));
+  const empty = Buffer.alloc(0);
   const indexed = await mapLimited([...files.values()].sort((left, right) => left.path.localeCompare(right.path, "en")), 16, async (file) => {
     options.signal?.throwIfAborted();
     const overlay = options.overlay?.get(file.path);
     const content = overlay ? Buffer.from(overlay) : await readFile(file.absolutePath);
-    const retain = mode !== "hash" && (file.kind === "config" || mode === "all");
-    return { file, content: retain ? content : Buffer.alloc(0), contentHash: sha256(content) };
+    const contentHash = sha256(content);
+    // 素材解析完头信息即可释放原字节，避免整批素材与解析后的配置同时驻留。
+    const cached = cachedAssets.get(file.path);
+    const visual = file.kind !== "asset" || mode !== "all" ? undefined
+      : cached?.contentHash === contentHash ? cached.visual : parseAssetVisualMetadata(content);
+    return { file, contentHash, size: content.byteLength, visual, content: file.kind === "config" && mode !== "hash" ? content : empty };
   });
 
   const projectHash = indexedProjectHash(loaded.config, indexed.map(item => ({ path: item.file.path, hash: item.contentHash })));
-  return { root, loaded, indexed, projectHash, discovered };
+  return { root, loaded, indexed, projectHash, discovered, baseline };
 }
 
 // 与完整扫描共用发现规则、读盘和摘要，仿真校验无需构造符号或诊断。
@@ -215,9 +223,7 @@ let recent: WeakRef<ProjectIndex> | undefined;
 const scans = new WeakMap<readonly IndexedConfigFile[], { hash: string; companions: string; analysis: ReturnType<typeof analyzeProject> }>();
 
 export async function scanProject(pathOrDirectory: string, options: ProjectScanOptions = {}): Promise<ProjectIndex> {
-  const { root, loaded, indexed, projectHash, discovered } = await readInputs(pathOrDirectory, options);
-  const priorIndex = recent?.deref();
-  const baseline = options.baseline ?? (priorIndex?.root === root ? priorIndex : undefined);
+  const { root, loaded, indexed, projectHash, discovered, baseline } = await readInputs(pathOrDirectory, options);
   const configFiles: IndexedConfigFile[] = [];
   const assets: IndexedAsset[] = [];
   const diagnostics: Diagnostic[] = [...discovered.diagnostics];
@@ -225,7 +231,6 @@ export async function scanProject(pathOrDirectory: string, options: ProjectScanO
   const casePaths = new Map<string, string>();
 
   const cachedConfigs = new Map(baseline?.configFiles.map((file) => [file.path, file]));
-  const cachedAssets = new Map(baseline?.assets.map((asset) => [asset.path, asset]));
   for (const item of indexed) {
     const prior = casePaths.get(pathKey(item.file.path));
     if (prior !== undefined && prior !== item.file.path) {
@@ -244,13 +249,12 @@ export async function scanProject(pathOrDirectory: string, options: ProjectScanO
     }
 
     if (item.file.kind === "asset") {
-      const cached = cachedAssets.get(item.file.path);
-      const visual = cached?.contentHash === item.contentHash ? cached.visual : parseAssetVisualMetadata(item.content);
+      const { visual } = item;
       assets.push({
         path: item.file.path,
         absolutePath: item.file.absolutePath,
         contentHash: item.contentHash,
-        size: item.content.byteLength,
+        size: item.size,
         ...(visual === undefined ? {} : { visual }),
       });
       continue;
