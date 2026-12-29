@@ -24,9 +24,9 @@
 | `-core.zip` | 轻量扫描、诊断、引用查询和打包 | 核心 CLI、MCP、技能和预编译产物。使用知识查询或需要知识预检的编辑时，另配基础知识库 |
 | `-pro.zip` | 复现运行问题、验证模组行为 | Core 加基础知识库、Windows x64 模拟器 |
 | `-ultimate.zip` | 同时需要编辑、画面预览、工程图和仿真 | Pro 加进阶配方、视觉扩展和 CodeGraph-RWMod |
-| `-windows-x64-rust.zip`（可选） | 运行独立原生 CLI/MCP | 仅在发布清单含 `rustCli` 时提供。原生知识命令仅支持 `kb check`。个人库、配方、条件同步、视觉和仿真请用 Node.js 入口 |
+| `-windows-x64-rust.zip` | 运行独立原生 CLI/MCP | 单独使用时可离线扫描、诊断、查询引用、打包和运行静态批量查询。知识库维护、个人库、配方、条件同步和扩展操作使用完整包 |
 
-三档 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。各档都内置八个 Agent 技能，可直接运行 `install` 安装。原 Agent 包用户如需同时使用基础知识和进阶配方，请选择 Ultimate。
+三档 ZIP 都以 `bin/rwmod.exe` 为默认入口。项目静态分析统一由 `rwmod-core` 执行。完整工具集需要本机 Node.js 22 或更高版本来加载扩展和 MCP SDK，扩展通过 N-API 使用同一个 Rust 内核。各档都内置八个 Agent 技能，可直接运行 `install` 安装。原 Agent 包用户如需同时使用基础知识和进阶配方，请选择 Ultimate。
 
 ## 机制索引与示例
 
@@ -261,12 +261,12 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 | 路径 | 职责 |
 | --- | --- |
 | `packages/schema` | 版本化公共数据契约 |
-| `packages/parser` | 无损 CST、字节范围和保真编辑 |
-| `packages/core` | 项目扫描、继承、引用、素材、诊断和变更事务 |
+| `packages/parser` | Rust 无损 CST 与字节编辑的 Node.js 绑定 |
+| `packages/core` | Rust 快照的类型化接口、变更编排与扩展会话 |
 | `packages/kb` | 来源适配、门禁、审核、规范生成与 SQLite FTS |
 | `packages/cli` | `rwmod` 命令行入口 |
 | `packages/mcp` | 本地权限感知 stdio MCP |
-| `crates` | 原生 Rust CLI/MCP、静态分析与视觉计算模块 |
+| `crates` | Rust CLI/MCP、项目扫描、解析、继承、引用、诊断、打包和 N-API 绑定 |
 | `skills` | 共八个 Skill，包括主路由、查询、创作、审计、证据、工程图、视觉和仿真 |
 | `knowledge` | `rustedwarfare-rwmod` 超级整合代码表，以及未默认初始化的 library 扩展指针 |
 
@@ -298,22 +298,23 @@ node .\rwmod.mjs --help
 
 源码检出的 `install` 通过 Corepack 或本机 pnpm 按锁文件准备依赖，在构建输入变化时更新 CLI。项目使用 pnpm 11.9.0。部署包自带 `runtime/`，使用者可直接从上面的示例开始。
 
-本地静态分析有两个独立入口。`node .\rwmod.mjs` 使用 `packages/core` 的 TypeScript 实现，`rwmod.exe` 使用 `crates/rwmod-core` 的 Rust 实现。编译原生程序不会改变现有命令的指向。用 `Get-Command rwmod -All` 检查当前命令路径。需要在 Windows 上直接运行 Rust 版时，可在仓库根目录执行以下命令。
+源码构建需要 Rust 稳定工具链和 Node.js 22 以上版本。运行 `node rwmod.mjs install` 时，Cargo 按锁文件编译 CLI 及 N-API 绑定。Rust CLI 安装到 `bin/`，绑定安装到 `packages/parser/dist/rwmod.node`。Windows 可用下列命令把启动脚本写入已有的命令目录。替换前会核对脚本归属。
 
 ```powershell
-cargo build --release --locked -p rwmod-cli
-.\target\release\rwmod.exe project diagnose --project .\examples\tutorial-foundations --summary --json
-.\target\release\rwmod.exe project assets --project .\examples\tutorial-foundations --duplicates --json
+node .\rwmod.mjs install --bin-dir <已加入PATH的命令目录>
+.\bin\rwmod.exe project diagnose --project .\examples\tutorial-foundations --summary --json
+.\bin\rwmod.exe project assets --project .\examples\tutorial-foundations --duplicates --json
+.\bin\rwmod.exe mcp stdio --config .\examples\tutorial-foundations\rwmod.config.json
 ```
 
-两个入口都支持诊断汇总和素材查重。组合查询 `project batch`、`project_batch` 由 Node.js 入口提供。
+`project batch` 和 `project_batch` 的静态请求由 Rust 共用一份快照处理。支持 `summary`、`effective`、`references`、`assets` 和 `diagnostics`。完整包的宿主还负责编排工程图、知识查询、配方、条件同步、变更审批、历史恢复、视觉与仿真接口。使用 `node rwmod.mjs` 也会加载同一个原生绑定。只复制独立可执行程序时，可用 `--help` 和 MCP `tools/list` 查看独立模式支持的操作。安装后重启已经运行的 MCP 会话以加载新版本。
 
 ## 维护者构建发行包
 
 1. 在干净的工作区核对本体、知识库和模式库的提交。先生成知识库与模式库发布产物。模拟器、视觉扩展与 CodeGraph-RWMod 的正式标签、提交及产物角色由 [extensions.lock.json](release/extensions.lock.json) 固定。
 2. 单独构建 Core 时可设置 `RWMOD_RELEASE_VARIANTS=core`，无需下载独立扩展。构建完整套件时，使用 `node scripts/download-extension-releases.mjs` 获取锁定的正式包，核对 Git 标签实际指向、发布状态和清单。标签或资产未就绪时构建会失败。扩展源码的最新提交不会自动替换聚合包里的旧版本。
 3. 运行 `corepack pnpm run release`。本地流程执行类型检查、测试、构建、技能校验和解包烟雾测试。CI 可复用同一次提交已经通过的验证。仅本地验收可用 `RWMOD_ALLOW_DIRTY_RELEASE=1`，禁止上传带 `dirty: true` 的正式包。
-4. 核对 `artifacts/` 下的归档、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。仅在构建时存在原生二进制（默认 `target/release` 或 `RWMOD_RUST_BIN` 指定）才会额外封装 Rust CLI。发布前核对实际平台和程序版本。
+4. 核对 `artifacts/` 下的归档、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。Windows x64 发布必须构建并核验 Rust CLI、原生绑定与独立 CLI 包。用 `corepack pnpm verify:core` 在临时目录做 Core 发布包安装和双入口烟雾测试，不覆盖已有发行产物。
 
 Windows x64 可在构建 Ultimate 时设置 `RWMOD_VERIFY_RECIPE=1`。也可将可信的 Ultimate ZIP 和同一构建的 `release.json` 放到同一目录，在对应版本的源码根目录执行 `node scripts/release.mjs --verify-recipe <Ultimate.zip>`。脚本校验归档与包内文件摘要，在临时项目安装个人模板，调用包内模拟器验证两个断言，再应用计划并回滚到原项目哈希。
 

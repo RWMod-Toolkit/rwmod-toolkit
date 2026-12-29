@@ -39,6 +39,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: cargo test --workspace --locked
+      - run: node packages/mcp/scripts/check-native.mjs
       - name: 验证解析、事务及工具接口
         run: |
           pnpm --filter @rwmod/parser exec vitest run src/parser.test.ts
@@ -78,7 +80,7 @@ jobs:
     name: 构建发行包
     if: needs.check.outputs.public_extensions == 'true'
     needs: check
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:

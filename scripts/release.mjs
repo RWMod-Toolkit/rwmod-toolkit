@@ -29,10 +29,7 @@ const simulatorRoot = resolve(root, "..", "rwmod-simulator");
 const codegraphRoot = resolve(root, "..", "codegraph-rwmod");
 const portableRuntime = join(temporaryRoot, "runtime");
 const skillsOutput = join(temporaryRoot, "skills");
-const rustCliCandidate = process.env.RWMOD_RUST_BIN
-  ? resolve(process.env.RWMOD_RUST_BIN)
-  : join(root, "target", "release", process.platform === "win32" ? "rwmod.exe" : "rwmod");
-const rustCliBinary = existsSync(rustCliCandidate) ? rustCliCandidate : undefined;
+const rustCliBinary = join(root, "bin", process.platform === "win32" ? "rwmod.exe" : "rwmod");
 const allVariants = ["core", "pro", "ultimate"];
 const variantInput = process.env.RWMOD_RELEASE_VARIANTS ?? "all";
 const selectedVariants = variantInput === "all"
@@ -172,13 +169,13 @@ function includeTracked(path) {
     return /^examples\/(?:catalog\.json|rwmod\.(?:config|mcp)\.json|[a-z0-9-]+\/(?:README\.md|rwmod\.config\.json|mod\/(?:units|components)\/[^/]+\.(?:ini|template)|mod\/mod-info\.txt|mod\/assets\/neutral\.png|(?:mod\/)?tests\/simulator\/[^/]+\.rwsim\.json))$/u.test(path);
   }
   if (path.startsWith("skills/")) return true;
-  if (!path.startsWith("packages/") || path.includes("/evaluation/")) return false;
+  if (!path.startsWith("packages/") || path.includes("/evaluation/") || path.includes("/scripts/")) return false;
   return !path.endsWith(".test.ts");
 }
 
 function includeGenerated(path) {
   const name = basename(path);
-  return name !== ".tsbuildinfo" && name !== ".rwmod-build-stamp" && !name.includes(".test.");
+  return !name.endsWith(".node") && name !== ".tsbuildinfo" && name !== ".rwmod-build-stamp" && !name.includes(".test.");
 }
 
 function sha256(bytes) {
@@ -216,8 +213,8 @@ function variantDescription(kind) {
   };
   const simulator = kind === "core" ? "" : "\n\n内置模拟器随包解析。用 sim status 查看来源，用 sim link managed 恢复随包解析。";
   const codegraph = kind !== "ultimate" ? "" : `\n\nultimate 已包含无需 npm install 的补丁版 CodeGraph；运行入口和来源信息以 \`extensions/codegraph-rwmod/release.json\` 为准。Agent 应优先使用该扩展，扩展不可用时工具包仍可完整运行。`;
-  const rustCli = rustCliBinary === undefined ? "" : `\n\n内置 Rust 原生 CLI/MCP：\`.\\bin\\rwmod.exe\`（无需 Node.js 即可运行静态分析、有效配置、引用与 MCP stdio，个人库、配方与条件同步请用 Node 入口，视觉渲染由 \`node .\\rwmod.mjs\` 与 \`rwmod-visual\` 提供）。`;
-  return `# rwmod-toolkit ${metadata.version} ${kind}\n\n${descriptions[kind]}\n\n要求：Windows x64 与 Node.js >=22。部署 ZIP 已携带 CLI/MCP 的生产依赖，首次启动不需要 Corepack、pnpm 或联网。\n\n解压后在 \`rwmod-toolkit/\` 目录运行：\n\n\`\`\`powershell\nnode .\\rwmod.mjs --help\nnode .\\rwmod.mjs install --skills-dir <.agents/skills>\n\`\`\`\n\n使用显式 install 安装 Agent Skill 到标准 .agents/skills 目录。单项目 MCP 直接运行 \`node .\\rwmod.mjs mcp stdio --config <项目\\rwmod.config.json>\`；只有多项目白名单才需要另建 \`rwmod.mcp.json\`。${rustCli}${simulator}${codegraph}\n\n成品不包含 .git、.rwmod、.codegraph、日志、数据库、本地知识覆盖、来源模组或本机绝对路径。`;
+  const rustCli = `\n\n默认入口为 Rust CLI/MCP \`.\\bin\\rwmod.exe\`（无需 Node.js 即可运行静态分析、有效配置、引用与 MCP stdio，个人库、配方与条件同步自动使用随包扩展宿主，视觉渲染由 \`node .\\rwmod.mjs\` 与 \`rwmod-visual\` 提供）。`;
+  return `# rwmod-toolkit ${metadata.version} ${kind}\n\n${descriptions[kind]}\n\n要求：Windows x64 与 Node.js >=22。部署 ZIP 已携带 CLI/MCP 的生产依赖，首次启动不需要 Corepack、pnpm 或联网。\n\n解压后在 \`rwmod-toolkit/\` 目录运行：\n\n\`\`\`powershell\n.\\bin\\rwmod.exe --help\n.\\bin\\rwmod.exe install --skills-dir <.agents/skills>\n\`\`\`\n\n使用显式 install 安装 Agent Skill 到标准 .agents/skills 目录。单项目 MCP 直接运行 \`.\\bin\\rwmod.exe mcp stdio --config <项目\\rwmod.config.json>\`；只有多项目白名单才需要另建 \`rwmod.mcp.json\`。${rustCli}${simulator}${codegraph}\n\n成品不包含 .git、.rwmod、.codegraph、日志、数据库、本地知识覆盖、来源模组或本机绝对路径。`;
 }
 
 async function copyDirectory(source, destination) {
@@ -485,9 +482,7 @@ async function stageVariant(kind) {
     }
   }
   await copyDirectory(portableRuntime, join(stageRoot, "runtime"));
-  if (rustCliBinary !== undefined) {
-    await copy(rustCliBinary, join(stageRoot, "bin", basename(rustCliBinary)));
-  }
+  await copy(rustCliBinary, join(stageRoot, "bin", basename(rustCliBinary)));
   if (kind !== "core") await copyKnowledgeData(stageRoot);
   if (kind === "pro" || kind === "ultimate") await copySimulator(stageRoot);
   if (kind === "ultimate") {
@@ -499,7 +494,7 @@ async function stageVariant(kind) {
   await writeFile(join(stageRoot, "PACKAGE-README.md"), `${variantDescription(kind)}\n`, "utf8");
   await writePackageManifest(stageRoot, kind);
   await rejectMachinePaths(stageRoot);
-  const artifact = join(artifacts, `rwmod-toolkit-${metadata.version}-${kind}.zip`);
+  const artifact = join(process.argv[2] === "--verify-core" ? temporaryRoot : artifacts, `rwmod-toolkit-${metadata.version}-${kind}.zip`);
   await rm(artifact, { force: true });
   createZip(artifact, join(temporaryRoot, `variant-${kind}`), "rwmod-toolkit");
   return artifact;
@@ -623,10 +618,20 @@ async function verifyVariant(artifact, kind) {
       cwd: extracted,
       env: { PATH: emptyPath, CODEX_HOME: codexHome },
     });
-    if (rustCliBinary !== undefined) {
+    {
       const extractedRust = join(extracted, "bin", basename(rustCliBinary));
       if (!existsSync(extractedRust)) throw new Error(`${kind} 缺少内置 Rust CLI：${basename(rustCliBinary)}`);
-      run(extractedRust, ["--help"], { cwd: extracted, env: { PATH: emptyPath } });
+      const options = { cwd: extracted, env: { PATH: emptyPath, RWMOD_NODE: "" } };
+      run(extractedRust, ["--help"], options);
+      const args = ["project", "diagnose", "--project", "examples/tutorial-foundations", "--summary", "--json"];
+      const native = JSON.parse(run(extractedRust, args, options));
+      const bridge = JSON.parse(run(process.execPath, [join(extracted, "rwmod.mjs"), ...args], options));
+      if (!native.ok || !bridge.ok || JSON.stringify(native.data) !== JSON.stringify(bridge.data)) {
+        throw new Error(kind + " 的原生查询与扩展宿主查询不一致");
+      }
+      const installed = JSON.parse(run(extractedRust, ["project", "summary", "--project", "examples/tutorial-foundations", "--json"],
+        { cwd: extracted, env: { PATH: emptyPath, RWMOD_NODE: process.execPath } }));
+      if (!installed.ok || !installed.data.codeGraph) throw new Error(kind + " 没有接通扩展宿主");
     }
     if (existsSync(codexHome)) throw new Error(`${kind} 的只读帮助意外写入 CODEX_HOME`);
     const agentsSkills = join(checkRoot, ".agents", "skills");
@@ -682,7 +687,12 @@ async function verifyVariant(artifact, kind) {
 }
 
 try {
-  if (process.argv[2] === "--verify-recipe") {
+  if (process.argv[2] === "--verify-core") {
+    runPnpm(["build"]);
+    await createPortableRuntime();
+    await verifyVariant(await stageVariant("core"), "core");
+    process.stdout.write('{"ok":true,"variant":"core"}\n');
+  } else if (process.argv[2] === "--verify-recipe") {
     if (process.argv.length !== 4) throw new Error("请提供 Ultimate ZIP 文件路径");
     await verifyRecipeArchive(process.argv[3]);
   } else {
@@ -693,6 +703,7 @@ try {
 }
 
 async function buildRelease() {
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("Windows x64 发行包必须在 Windows x64 主机构建");
   const sources = releaseSources();
   assertCleanReleaseSources(sources);
   if (process.env.GITHUB_ACTIONS !== "true" || process.env.RWMOD_VERIFIED_SHA !== sources[0].commit) {
@@ -701,6 +712,9 @@ async function buildRelease() {
     runPnpm(["check:examples"]);
   }
   runPnpm(["build"]);
+  if (!existsSync(rustCliBinary) || !existsSync(join(root, "packages/parser/dist/rwmod.node"))) {
+    throw new Error("发布必须同时提供 Rust 可执行程序和原生绑定");
+  }
   await createPortableRuntime();
   await mkdir(artifacts, { recursive: true });
   await mkdir(skillsOutput, { recursive: true });
@@ -748,7 +762,7 @@ async function buildRelease() {
   const preferred = variants.find((item) => item.kind === "ultimate") ?? variants[0];
   Object.assign(manifest, { artifact: preferred.artifact, bytes: preferred.bytes, sha256: preferred.sha256, variants });
   let rustCliEntry;
-  if (rustCliBinary !== undefined) {
+  {
     const rustStageParent = join(temporaryRoot, "rust-cli");
     const rustStage = join(rustStageParent, "rwmod-toolkit-rust");
     await mkdir(rustStage, { recursive: true });
@@ -780,7 +794,7 @@ async function buildRelease() {
   await writeFile(releasePath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   await writeFile(checksumsPath, [
     ...variants.map((item) => `${item.sha256}  ${item.artifact}`),
-    ...(rustCliEntry !== undefined ? [`${rustCliEntry.sha256}  ${rustCliEntry.artifact}`] : []),
+    `${rustCliEntry.sha256}  ${rustCliEntry.artifact}`,
     "",
   ].join("\n"), "ascii");
   process.stdout.write(`${JSON.stringify(manifest, null, 2)}\n`);
