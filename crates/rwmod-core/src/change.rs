@@ -111,6 +111,9 @@ fn check_forbidden_knowledge_writes(operations: &[ChangeOperation]) -> Result<()
     for op in operations {
         match op {
             ChangeOperation::SetProperty { key, .. } => touched_keys.push(key.clone()),
+            ChangeOperation::CreateSection { input, .. } => {
+                touched_keys.extend(input.properties.iter().flatten().map(|p| p.key.trim().to_owned()));
+            }
             ChangeOperation::CreateUnit { properties, .. } => {
                 for full in properties.keys() {
                     let k = full.rsplit_once('.').map(|(_, k)| k).unwrap_or(full);
@@ -359,6 +362,136 @@ fn section_entity(section: &str) -> Option<(&'static str, &str, &str)> {
         }
     }
     None
+}
+
+pub fn create_section_edit(
+    doc: &RwmodDocument,
+    input: &rwmod_schema::SectionInput,
+) -> Result<Option<TextEdit>, CoreError> {
+    let section = input.section.trim();
+    let before = input.before.as_deref().map(str::trim);
+    let invalid = |s: &str| s.is_empty() || s.contains(['\0', '\r', '\n', '[', ']']);
+    if invalid(section) || before.is_some_and(invalid) {
+        return Err(CoreError::Message("无效的节名或锚点".into()));
+    }
+    if before.is_none() && input.section_occurrence.is_some() {
+        return Err(CoreError::Message("节锚点序号需要 before".into()));
+    }
+    let props = input.properties.as_deref().unwrap_or_default();
+    if input.properties.is_some()
+        && (props.is_empty()
+            || props.iter().any(|p| {
+                let key = p.key.trim();
+                invalid(key)
+                    || key.starts_with(['#', ';', '"'])
+                    || key.contains([':', '='])
+                    || p.value.contains(['\0', '\r', '\n'])
+                    || p.value.contains("\"\"\"")
+            }))
+    {
+        return Err(CoreError::Message("新节的属性键或单行值无效".into()));
+    }
+    let choose =
+        |name: &str, occurrence: Option<usize>, label: &str| -> Result<Option<usize>, CoreError> {
+            let indices = rwmod_parser::matching_sections(doc, name);
+            if indices.is_empty() {
+                return Ok(None);
+            }
+            let n = occurrence.unwrap_or(1);
+            if n == 0 || n > indices.len() || (occurrence.is_none() && indices.len() > 1) {
+                let lines = indices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &idx)| format!("{}→行{}", i + 1, doc.nodes[idx].base().line))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let reason = if occurrence.is_none() {
+                    "出现多次，请指定序号".into()
+                } else {
+                    format!("未找到第 {n} 项")
+                };
+                return Err(CoreError::Message(format!(
+                    "{label} [{name}] {reason}，候选 {lines}"
+                )));
+            }
+            Ok(Some(indices[n - 1]))
+        };
+    let anchor = if let Some(name) = before {
+        Some(
+            choose(name, input.section_occurrence, "节锚点")?.ok_or_else(|| {
+                let candidates = doc
+                    .nodes
+                    .iter()
+                    .filter_map(|n| match n {
+                        CstNode::Section { name, base, .. } => {
+                            Some(format!("[{name}] 行{}", base.line))
+                        }
+                        _ => None,
+                    })
+                    .take(8)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                CoreError::Message(format!(
+                    "节锚点 [{name}] 未找到，候选 {}",
+                    if candidates.is_empty() {
+                        "无"
+                    } else {
+                        &candidates
+                    }
+                ))
+            })?,
+        )
+    } else {
+        None
+    };
+    if let Some(idx) = choose(section, None, "目标节")? {
+        let mut body = doc.nodes[idx + 1..]
+            .iter()
+            .take_while(|n| !matches!(n, CstNode::Section { .. }))
+            .filter(|n| !matches!(n, CstNode::Blank { .. } | CstNode::Comment { .. }));
+        if input.properties.is_some() && anchor.is_none_or(|end|idx<end) &&
+            matches!(&doc.nodes[idx],CstNode::Section{name,..} if name==section) &&
+            props.iter().all(|p|matches!(body.next(),Some(CstNode::Property{key,raw_value,..}) if key==p.key.trim() && raw_value.trim()==p.value.trim())) && body.next().is_none() {
+            return Ok(None);
+        }
+        return Err(CoreError::Message(format!(
+            "节已存在：[{section}] 行{}，内容或位置冲突",
+            doc.nodes[idx].base().line
+        )));
+    }
+    let mut pos = anchor.unwrap_or(doc.nodes.len());
+    // 锚点前连续的注释仍归原节所有。
+    while anchor.is_some() && pos > 0 && matches!(doc.nodes[pos - 1], CstNode::Comment { .. }) {
+        pos -= 1;
+    }
+    let offset = doc
+        .nodes
+        .get(pos)
+        .map_or(doc.source.len(), |n| n.base().range.start_byte);
+    let eol = doc.predominant_line_ending.as_str();
+    let mut text = String::new();
+    if pos > 0 {
+        let prev = &doc.nodes[pos - 1];
+        if prev.base().range.start_byte < prev.base().range.end_byte {
+            if prev.base().line_ending.as_str().is_empty() {
+                text.push_str(eol);
+            }
+            if !matches!(prev, CstNode::Blank { .. }) {
+                text.push_str(eol);
+            }
+        }
+    }
+    text.push_str(&format!("[{section}]{eol}"));
+    for p in props {
+        text.push_str(&format!("{}:{}{eol}", p.key.trim(), p.value));
+    }
+    if anchor.is_some() {
+        text.push_str(eol);
+    }
+    Ok(Some(TextEdit::new(
+        ByteSpan::new(offset, offset),
+        text.into_bytes(),
+    )))
 }
 
 fn node_content_text<'a>(doc: &'a RwmodDocument, node: &CstNode) -> &'a str {
@@ -622,23 +755,14 @@ pub fn simulate_operations_with_context(
                 let updated = render_document(&doc, &edits)?;
                 overlay.insert(norm, Some(updated));
             }
-            ChangeOperation::CreateSection { path, section } => {
+            ChangeOperation::CreateSection { path, input } => {
                 let norm = normalize_mutable_project_path(path, false)?;
                 let raw = read_current(&norm, &overlay)
                     .ok_or_else(|| CoreError::NotFound(format!("配置文件不存在：{norm}")))?;
                 let doc = parse_rwmod(&raw);
-                let eol = doc.predominant_line_ending.as_str();
-                let len = doc.source.len();
-                let needs_eol = len > 0
-                    && !doc.source[len.saturating_sub(2)..]
-                        .iter()
-                        .any(|&b| b == b'\n' || b == b'\r');
-                let text = format!("{}{}[{section}]{eol}", if needs_eol { eol } else { "" }, if len > 0 { eol } else { "" });
-                let updated = apply_text_edits(
-                    &doc.source,
-                    &[TextEdit::new(ByteSpan::new(len, len), text.into_bytes())],
-                )?;
-                overlay.insert(norm, Some(updated));
+                if let Some(edit) = create_section_edit(&doc, input)? {
+                    overlay.insert(norm, Some(render_document(&doc, &[edit])?));
+                }
             }
             ChangeOperation::RenameSection {
                 path,

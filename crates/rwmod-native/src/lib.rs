@@ -433,11 +433,11 @@ pub fn apply_edits(source: Uint8Array, edits: Vec<Replacement>) -> Result<Uint8A
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Selector {
-    section: String,
+    #[serde(flatten)]
+    input: rwmod_schema::SectionInput,
     #[serde(default)]
     key: String,
     occurrence: Option<usize>,
-    section_occurrence: Option<usize>,
     #[serde(default)]
     case_sensitive: bool,
 }
@@ -452,13 +452,17 @@ pub fn config_edits(
     let q: Selector = serde_json::from_str(&selector).map_err(error)?;
     let document = parse_rwmod(&source);
     let selector = rwmod_parser::PropertySelector {
-        section: &q.section,
+        section: &q.input.section,
         key: &q.key,
         occurrence: q.occurrence,
-        section_occurrence: q.section_occurrence,
+        section_occurrence: q.input.section_occurrence,
         case_sensitive: q.case_sensitive,
     };
     let edits = match op.as_str() {
+        "create" => core::create_section_edit(&document, &q.input)
+            .map_err(error)?
+            .into_iter()
+            .collect(),
         "set" => vec![rwmod_parser::set_property_edit(
             &document,
             &selector,
@@ -467,12 +471,15 @@ pub fn config_edits(
         .map_err(error)?],
         "remove" => vec![rwmod_parser::remove_property_edit(&document, &selector).map_err(error)?],
         "empty" => {
-            vec![rwmod_parser::remove_empty_section_edit(&document, &q.section).map_err(error)?]
+            vec![
+                rwmod_parser::remove_empty_section_edit(&document, &q.input.section)
+                    .map_err(error)?,
+            ]
         }
         "section" => rwmod_parser::remove_section_edits(
             &document,
-            &q.section,
-            q.section_occurrence,
+            &q.input.section,
+            q.input.section_occurrence,
             value.as_deref() == Some("keep"),
         )
         .map_err(error)?,

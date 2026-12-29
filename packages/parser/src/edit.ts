@@ -44,14 +44,6 @@ export function findProperties(
   });
 }
 
-function sectionInsertionByte(document: RwmodDocument, sectionNode: SectionNode): number {
-  const sectionIndex = document.nodes.indexOf(sectionNode);
-  const nextSection = document.nodes
-    .slice(sectionIndex + 1)
-    .find((node): node is SectionNode => node.kind === "section");
-  return nextSection?.range.startByte ?? document.source.length;
-}
-
 export function selectOccurrence<T extends SectionNode | PropertyNode>(
   nodes: readonly T[],
   label: string,
@@ -75,40 +67,7 @@ export function createSectionEdit(
     properties?: readonly { key: string; value: string }[] | undefined;
   },
 ): TextEdit | undefined {
-  const { section, before, sectionOccurrence, properties } = input;
-  if (!before && sectionOccurrence) throw new Error("节锚点序号需要 before");
-  const sections = document.nodes.filter((node): node is SectionNode => node.kind === "section");
-  const named = (name: string) => sections.filter(node => equal(node.name, name, false));
-  const anchors = before ? named(before) : [];
-  if (before && !anchors.length) {
-    const candidates = sections.slice(0, 8).map(node => "[" + node.name + "] 行" + node.line);
-    throw new Error("节锚点 [" + before + "] 未找到，候选 " + (candidates.join("、") || "无"));
-  }
-  const anchor = before ? selectOccurrence(anchors, "节锚点 [" + before + "]", sectionOccurrence) : undefined;
-  const existing = named(section);
-  if (existing.length) {
-    const header = selectOccurrence(existing, "目标节 [" + section + "]");
-    const end = sectionInsertionByte(document, header);
-    const body = document.nodes.filter(node => node.range.startByte > header.range.startByte &&
-      node.range.startByte < end && node.kind !== "blank" && node.kind !== "comment");
-    if (properties && header.name === section && (!anchor || header.line < anchor.line) &&
-      body.length === properties.length && body.every((node, i) => node.kind === "property" &&
-        node.key === properties[i]!.key && node.rawValue.trim() === properties[i]!.value.trim())) return undefined;
-    throw new Error("节已存在：[" + section + "] 行" + header.line + "，内容或位置冲突");
-  }
-  let position = anchor ? document.nodes.indexOf(anchor) : document.nodes.length;
-  // 与锚点相邻的说明留在原节标题前。
-  if (anchor) while (document.nodes[position - 1]?.kind === "comment") position--;
-  const offset = document.nodes[position]?.range.startByte ?? document.source.length;
-  const previous = document.nodes[position - 1];
-  const eol = document.predominantLineEnding;
-  const prefix = previous && previous.range.startByte < previous.range.endByte ?
-    (previous.lineEnding ? "" : eol) + (previous.kind === "blank" ? "" : eol) : "";
-  const lines = ["[" + section + "]", ...(properties ?? []).map(({ key, value }) => key + ":" + value)];
-  return {
-    range: { startByte: offset, endByte: offset },
-    newText: prefix + lines.join(eol) + eol + (anchor ? eol : ""),
-  };
+  return JSON.parse(kernel.configEdits(document.source, "create", JSON.stringify(input)))[0];
 }
 
 export function setPropertyEdit(document: RwmodDocument, selector: PropertySelector, value: string): TextEdit {

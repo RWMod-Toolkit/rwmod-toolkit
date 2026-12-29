@@ -238,13 +238,8 @@ pub fn remove_empty_section_edit(
     ))
 }
 
-pub fn remove_section_edits(
-    document: &RwmodDocument,
-    section_name: &str,
-    section_occurrence: Option<usize>,
-    keep_comments: bool,
-) -> Result<Vec<TextEdit>, ParseEditError> {
-    let sections: Vec<usize> = document
+pub fn matching_sections(document: &RwmodDocument, section_name: &str) -> Vec<usize> {
+    document
         .nodes
         .iter()
         .enumerate()
@@ -252,7 +247,16 @@ pub fn remove_section_edits(
             CstNode::Section { name, .. } if eq_str(name, section_name, false) => Some(idx),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+pub fn remove_section_edits(
+    document: &RwmodDocument,
+    section_name: &str,
+    section_occurrence: Option<usize>,
+    keep_comments: bool,
+) -> Result<Vec<TextEdit>, ParseEditError> {
+    let sections = matching_sections(document, section_name);
     if section_occurrence.is_none() && sections.len() > 1 {
         return Err(ParseEditError::Message(format!(
             "节 [{section_name}] 出现多次，请指定节序号"

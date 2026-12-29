@@ -97,6 +97,22 @@ mod tests {
     }
 
     #[test]
+    fn create_section_preserves_anchor_and_is_repeatable() {
+        let json = serde_json::json!({
+            "kind":"createSection","path":"unit.ini","section":"action_甲","before":"action_乙",
+            "properties":[{"key":"addEnergy","value":"3"}]
+        });
+        let op:ChangeOperation=serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&op).unwrap(),json);
+        let ChangeOperation::CreateSection {input,..} = op else {panic!()};
+        let doc=rwmod_parser::parse_rwmod("\u{feff}[core]\r\nname:A\r\n# 说明\r\n[action_乙]".as_bytes());
+        let edit=create_section_edit(&doc,&input).unwrap().unwrap();
+        let after=rwmod_parser::render_document(&doc,&[edit]).unwrap();
+        assert_eq!(after,"\u{feff}[core]\r\nname:A\r\n\r\n[action_甲]\r\naddEnergy:3\r\n\r\n# 说明\r\n[action_乙]".as_bytes());
+        assert!(create_section_edit(&rwmod_parser::parse_rwmod(&after),&input).unwrap().is_none());
+    }
+
+    #[test]
     fn scan_effective_and_change_plan_roundtrip() {
         let dir = std::env::temp_dir().join(format!("rwmod-core-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(dir.join("units")).unwrap();

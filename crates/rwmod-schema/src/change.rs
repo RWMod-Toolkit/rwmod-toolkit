@@ -14,6 +14,25 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SectionProperty {
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionInput {
+    pub section: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_occurrence: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<Vec<SectionProperty>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ChangeOperation {
     #[serde(rename_all = "camelCase")]
@@ -68,7 +87,11 @@ pub enum ChangeOperation {
         comments: String,
     },
     #[serde(rename_all = "camelCase")]
-    CreateSection { path: String, section: String },
+    CreateSection {
+        path: String,
+        #[serde(flatten)]
+        input: SectionInput,
+    },
     #[serde(rename_all = "camelCase")]
     RenameSection {
         path: String,
