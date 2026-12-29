@@ -41,6 +41,8 @@ impl ParsedArgs {
             "help",
             "h",
             "visual",
+            "duplicates",
+            "summary",
             "include-external",
             "preview-only",
             "full-plan",
@@ -118,10 +120,10 @@ fn help_catalog() -> Value {
         "project init": { "usage": "rwmod project init [--project <path>] [--id <projectId>]", "summary": "创建项目配置，已有配置直接返回。" },
         "project summary": { "usage": "rwmod project summary [--project <path>]", "summary": "并行扫描项目并返回哈希与统计摘要。" },
         "project scan": { "usage": "rwmod project scan [--project <path>]", "summary": "扫描项目并返回完整静态索引。" },
-        "project diagnose": { "usage": "rwmod project diagnose [--project <path>] [--severity <level>] [--code <code>] [--path <file>] [--limit <1..50>] [--offset <n>]", "summary": "分页读取静态诊断。" },
+        "project diagnose": { "usage": "rwmod project diagnose [--project <path>] [--severity <level>] [--category <category>] [--code <code>] [--path <file>] [--engine-fatal <true|false>] [--summary] [--limit <1..50>] [--offset <n>]", "summary": "分页读取静态诊断，--summary 按严重度和诊断码汇总。" },
         "project effective": { "usage": "rwmod project effective --path <ini> [--section <name>] [--project <path>]", "summary": "解析 copyFrom、all-units.template 与静态宏后的有效值。" },
         "project refs": { "usage": "rwmod project refs [--project <path>] [--path <file>] [--target <text>] [--kind <kind>] [--include-external] [--limit <1..50>] [--offset <n>]", "summary": "查询符号和文件引用。" },
-        "project assets": { "usage": "rwmod project assets [--project <path>] [--prefix <path>] [--query <text>] [--visual] [--limit <1..50>] [--offset <n>]", "summary": "分页列出项目素材；--visual 附加图像尺寸和帧数。" },
+        "project assets": { "usage": "rwmod project assets [--project <path>] [--prefix <path>] [--query <text>] [--visual] [--duplicates] [--limit <1..50>] [--offset <n>]", "summary": "分页列出素材，--duplicates 按内容查重，--visual 附加图像尺寸和帧数。" },
         "project asset-visual": { "usage": "rwmod project asset-visual --path <asset> [--project <path>] [--tile-size <n>] [--global-scale <n>] [--max-references <1..1000>]", "summary": "检查指定素材的像素尺寸、图集帧数与各引用处显示尺寸。" },
         "project unit-actions": { "usage": "rwmod project unit-actions [--project <path>] [--path <ini> | --name <unit> | --symbol-id <id>] [--action <sel>] [--timing] [--limit <n>] [--offset <n>]", "summary": "查询单位的静态行动目录、可建造列表或自动触发定时分析。" },
         "project diff": { "usage": "rwmod project diff --before <path> --after <path>", "summary": "对比两个项目快照的文件、素材、符号、引用、诊断与有效继承属性差异。" },
@@ -146,29 +148,6 @@ fn open_kb(args: &ParsedArgs) -> Result<(KnowledgeStore, PathBuf), CliError> {
     let store = KnowledgeStore::open(&paths.database_path)
         .map_err(|e| CliError::Runtime("RWMOD_KB_ERROR".to_string(), e.to_string()))?;
     Ok((store, paths.database_path))
-}
-
-fn severity_rank(sev: rwmod_schema::DiagnosticSeverity) -> u8 {
-    match sev {
-        rwmod_schema::DiagnosticSeverity::Error => 0,
-        rwmod_schema::DiagnosticSeverity::Warning => 1,
-        rwmod_schema::DiagnosticSeverity::Info => 2,
-    }
-}
-
-fn byte_offset_to_line_col(source: &[u8], byte_offset: usize) -> (usize, usize) {
-    let clamped = byte_offset.min(source.len());
-    let prefix = &source[..clamped];
-    let mut line = 1usize;
-    let mut line_start = 0usize;
-    for (i, &b) in prefix.iter().enumerate() {
-        if b == b'\n' {
-            line += 1;
-            line_start = i + 1;
-        }
-    }
-    let col = String::from_utf8_lossy(&prefix[line_start..]).chars().count() + 1;
-    (line, col)
 }
 
 fn summarize_project_json(idx: &rwmod_core::ProjectIndex) -> Value {
@@ -650,79 +629,24 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                 Some("diagnose") => {
                     let idx = scan_project(&proj, ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
-                    let sev = args.opt("severity");
-                    let cat = args.opt("category");
-                    let code = args.opt("code");
-                    let path_f = args.opt("path");
-                    let limit = args.opt_usize("limit", 10)?;
-                    let offset = args.opt_usize("offset", 0)?;
-
-                    let sources_by_path: HashMap<&str, &[u8]> = idx
-                        .config_files
-                        .iter()
-                        .map(|f| (f.path.as_str(), f.document.source.as_slice()))
-                        .collect();
-
-                    let mut filtered: Vec<_> = idx
-                        .diagnostics
-                        .iter()
-                        .filter(|d| {
-                            sev.is_none_or(|s| format!("{:?}", d.severity).eq_ignore_ascii_case(s))
-                                && cat.is_none_or(|c| {
-                                    format!("{:?}", d.category).eq_ignore_ascii_case(c)
-                                })
-                                && code.is_none_or(|c| d.code == c)
-                                && path_f.is_none_or(|p| d.path.as_deref() == Some(p))
-                        })
-                        .collect();
-                    filtered.sort_by(|a, b| {
-                        severity_rank(a.severity)
-                            .cmp(&severity_rank(b.severity))
-                            .then_with(|| {
-                                rwmod_schema::cmp_en(
-                                    a.path.as_deref().unwrap_or(""),
-                                    b.path.as_deref().unwrap_or(""),
-                                )
-                            })
-                            .then_with(|| {
-                                a.range
-                                    .map(|r| r.start_byte)
-                                    .unwrap_or(0)
-                                    .cmp(&b.range.map(|r| r.start_byte).unwrap_or(0))
-                            })
-                            .then_with(|| rwmod_schema::cmp_en(&a.code, &b.code))
-                            .then_with(|| rwmod_schema::cmp_en(&a.diagnostic_id, &b.diagnostic_id))
-                    });
-                    let total = filtered.len();
-                    let items: Vec<Value> = filtered
-                        .into_iter()
-                        .skip(offset)
-                        .take(limit)
-                        .map(|d| {
-                            let mut val = serde_json::to_value(d).unwrap();
-                            if let (Some(p), Some(r), Some(obj)) =
-                                (d.path.as_deref(), d.range, val.as_object_mut())
-                            {
-                                if let Some(src) = sources_by_path.get(p) {
-                                    let (line, column) = byte_offset_to_line_col(src, r.start_byte);
-                                    obj.insert("line".to_string(), json!(line));
-                                    obj.insert("column".to_string(), json!(column));
-                                }
-                            }
-                            val
-                        })
-                        .collect();
-                    let count = items.len();
-                    let has_more = offset + count < total;
-                    Ok(json!({
-                        "projectId": idx.config.project_id,
-                        "projectHash": idx.project_hash,
-                        "total": total,
-                        "count": count,
-                        "offset": offset,
-                        "hasMore": has_more,
-                        "items": items,
-                    }))
+                    let engine_fatal = match args.opt("engine-fatal") {
+                        None if !args.flags.contains("engine-fatal") => None,
+                        Some("true") => Some(true),
+                        Some("false") => Some(false),
+                        _ => return Err(CliError::Usage("--engine-fatal 必须为 true 或 false".into())),
+                    };
+                    let query = rwmod_core::DiagnosticQuery {
+                        severity: args.opt("severity").map(str::to_owned),
+                        category: args.opt("category").map(str::to_owned),
+                        code: args.opt("code").map(str::to_owned),
+                        path: args.opt("path").map(str::to_owned),
+                        engine_fatal,
+                        summary: args.flags.contains("summary"),
+                        limit: Some(args.opt_usize("limit", 10)?),
+                        offset: args.opt_usize("offset", 0)?,
+                    };
+                    rwmod_core::query_diagnostics(&idx, query)
+                        .map_err(|e| CliError::Usage(e.to_string()))
                 }
                 Some("effective") => {
                     let path = args
@@ -786,37 +710,16 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                 Some("assets") => {
                     let idx = scan_project(&proj, ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
-                    let prefix = args.opt("prefix");
-                    let query = args.opt("query");
-                    let with_visual = args.flags.contains("visual");
-                    let limit = args.opt_usize("limit", 20)?;
-                    let offset = args.opt_usize("offset", 0)?;
-
-                    let filtered: Vec<Value> = idx
-                        .assets
-                        .into_iter()
-                        .filter(|a| {
-                            prefix.is_none_or(|p| a.path.starts_with(p))
-                                && query.is_none_or(|q| {
-                                    a.path.to_lowercase().contains(&q.to_lowercase())
-                                })
-                        })
-                        .map(|mut a| {
-                            if !with_visual {
-                                a.visual = None;
-                            }
-                            serde_json::to_value(a).unwrap()
-                        })
-                        .collect();
-                    let total = filtered.len();
-                    let items: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
-                    Ok(json!({
-                        "total": total,
-                        "count": items.len(),
-                        "offset": offset,
-                        "hasMore": offset + items.len() < total,
-                        "items": items,
-                    }))
+                    let query = rwmod_core::AssetQuery {
+                        prefix: args.opt("prefix").map(str::to_owned),
+                        query: args.opt("query").map(str::to_owned),
+                        visual: args.flags.contains("visual"),
+                        duplicates: args.flags.contains("duplicates"),
+                        limit: Some(args.opt_usize("limit", 20)?),
+                        offset: args.opt_usize("offset", 0)?,
+                    };
+                    rwmod_core::query_assets(&idx, query)
+                        .map_err(|e| CliError::Usage(e.to_string()))
                 }
                 Some("asset-visual") => {
                     let asset_path = args

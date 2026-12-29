@@ -11,6 +11,7 @@ pub mod error;
 pub mod pack;
 pub mod paths;
 pub mod project_diff;
+pub mod project_query;
 mod project_write;
 pub mod scan;
 pub mod simulator;
@@ -29,6 +30,7 @@ pub use error::*;
 pub use pack::*;
 pub use paths::*;
 pub use project_diff::*;
+pub use project_query::*;
 pub use scan::*;
 pub use simulator::*;
 pub use static_advice::*;
@@ -40,6 +42,59 @@ mod tests {
     use super::*;
     use rwmod_schema::ChangeOperation;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn audit_project_queries() {
+        let dir = std::env::temp_dir().join(format!("rwmod-query-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        initialize_project_config(&dir, Some("audit")).unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            std::fs::write(dir.join(name), b"png").unwrap();
+        }
+        std::fs::write(
+            dir.join("a.ini"),
+            "[core]\nname: u\n[graphics]\nimage: a.png\n",
+        )
+        .unwrap();
+        let idx = scan_project(&dir, ScanOptions::default()).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let assets = query_assets(
+            &idx,
+            AssetQuery {
+                duplicates: true,
+                query: Some("b.png".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(assets["total"], 1);
+        let group = &assets["items"][0];
+        assert_eq!(group["duplicateBytes"], 6);
+        assert_eq!(
+            group["files"][0],
+            serde_json::json!({"path": "a.png", "referenceCount": 1})
+        );
+        assert_eq!(group["files"][1]["referenceCount"], 0);
+        let summary = query_diagnostics(
+            &idx,
+            DiagnosticQuery {
+                summary: true,
+                code: Some("RWMOD_ASSET_ORPHAN".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(summary["items"][0]["sourceCount"], 2);
+        assert_eq!(summary["items"][0]["count"], 2);
+        assert!(query_assets(
+            &idx,
+            AssetQuery {
+                prefix: Some("../".into()),
+                ..Default::default()
+            }
+        )
+        .is_err());
+    }
 
     #[test]
     fn scan_effective_and_change_plan_roundtrip() {

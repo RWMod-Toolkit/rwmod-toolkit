@@ -149,12 +149,15 @@ impl McpServer {
             },
             {
                 "name": "project_diagnose",
-                "description": "分页查询白名单项目的静态诊断结果。",
+                "description": "分页查询白名单项目的静态诊断，summary=true 时按严重度和诊断码汇总。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "projectId": { "type": "string" },
                         "severity": { "type": "string" },
+                        "category": { "type": "string" },
+                        "engineFatal": { "type": "boolean" },
+                        "summary": { "type": "boolean" },
                         "code": { "type": "string" },
                         "path": { "type": "string" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
@@ -286,7 +289,7 @@ impl McpServer {
             },
             {
                 "name": "list_assets",
-                "description": "分页列出白名单项目的素材文件及可选容器视觉元数据。",
+                "description": "分页列出白名单项目的素材及视觉元数据。duplicates=true 时按内容查重，返回整组路径和有效引用数。",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -294,6 +297,7 @@ impl McpServer {
                         "prefix": { "type": "string" },
                         "query": { "type": "string" },
                         "visual": { "type": "boolean" },
+                        "duplicates": { "type": "boolean" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
                         "offset": { "type": "integer", "minimum": 0 }
                     },
@@ -374,79 +378,9 @@ impl McpServer {
                     .get("projectId")
                     .and_then(Value::as_str)
                     .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
+                let query = serde_json::from_value(args.clone())?;
                 let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                let sev = args.get("severity").and_then(Value::as_str);
-                let code = args.get("code").and_then(Value::as_str);
-                let path = args.get("path").and_then(Value::as_str);
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(10) as usize;
-                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-
-                let sources_by_path: HashMap<&str, &[u8]> = idx
-                    .config_files
-                    .iter()
-                    .map(|f| (f.path.as_str(), f.document.source.as_slice()))
-                    .collect();
-                let mut filtered: Vec<_> = idx
-                    .diagnostics
-                    .iter()
-                    .filter(|d| {
-                        sev.is_none_or(|s| format!("{:?}", d.severity).eq_ignore_ascii_case(s))
-                            && code.is_none_or(|c| d.code == c)
-                            && path.is_none_or(|p| d.path.as_deref() == Some(p))
-                    })
-                    .collect();
-                filtered.sort_by(|a, b| {
-                    let rank = |s: rwmod_schema::DiagnosticSeverity| match s {
-                        rwmod_schema::DiagnosticSeverity::Error => 0u8,
-                        rwmod_schema::DiagnosticSeverity::Warning => 1,
-                        rwmod_schema::DiagnosticSeverity::Info => 2,
-                    };
-                    rank(a.severity)
-                        .cmp(&rank(b.severity))
-                        .then_with(|| {
-                            rwmod_schema::cmp_en(
-                                a.path.as_deref().unwrap_or(""),
-                                b.path.as_deref().unwrap_or(""),
-                            )
-                        })
-                        .then_with(|| {
-                            a.range
-                                .map(|r| r.start_byte)
-                                .unwrap_or(0)
-                                .cmp(&b.range.map(|r| r.start_byte).unwrap_or(0))
-                        })
-                        .then_with(|| rwmod_schema::cmp_en(&a.code, &b.code))
-                        .then_with(|| rwmod_schema::cmp_en(&a.diagnostic_id, &b.diagnostic_id))
-                });
-                let total = filtered.len();
-                let items: Vec<Value> = filtered
-                    .into_iter()
-                    .skip(offset)
-                    .take(limit)
-                    .map(|d| {
-                        let mut val = serde_json::to_value(d).unwrap();
-                        if let (Some(p), Some(r), Some(obj)) =
-                            (d.path.as_deref(), d.range, val.as_object_mut())
-                        {
-                            if let Some(src) = sources_by_path.get(p) {
-                                let (line, col) = byte_offset_to_line_col(src, r.start_byte);
-                                obj.insert("line".to_string(), json!(line));
-                                obj.insert("column".to_string(), json!(col));
-                            }
-                        }
-                        val
-                    })
-                    .collect();
-                let has_more = offset + items.len() < total;
-                Ok(json!({
-                    "projectId": idx.config.project_id,
-                    "projectHash": idx.project_hash,
-                    "total": total,
-                    "count": items.len(),
-                    "offset": offset,
-                    "hasMore": has_more,
-                    "items": items,
-                }))
+                Ok(rwmod_core::query_diagnostics(&idx, query)?)
             }
             "resolve_effective" => {
                 let pid = args
@@ -825,36 +759,9 @@ impl McpServer {
                     .get("projectId")
                     .and_then(Value::as_str)
                     .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
+                let query = serde_json::from_value(args.clone())?;
                 let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                let prefix = args.get("prefix").and_then(Value::as_str);
-                let query = args.get("query").and_then(Value::as_str);
-                let visual = args.get("visual").and_then(Value::as_bool).unwrap_or(false);
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let filtered: Vec<Value> = idx
-                    .assets
-                    .into_iter()
-                    .filter(|a| {
-                        prefix.is_none_or(|p| a.path.starts_with(p))
-                            && query
-                                .is_none_or(|q| a.path.to_lowercase().contains(&q.to_lowercase()))
-                    })
-                    .map(|mut a| {
-                        if !visual {
-                            a.visual = None;
-                        }
-                        serde_json::to_value(a).unwrap()
-                    })
-                    .collect();
-                let total = filtered.len();
-                let items: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
-                Ok(json!({
-                    "total": total,
-                    "count": items.len(),
-                    "offset": offset,
-                    "hasMore": offset + items.len() < total,
-                    "items": items,
-                }))
+                Ok(rwmod_core::query_assets(&idx, query)?)
             }
             other => Err(McpError::Message(format!("未知 MCP 工具：{other}"))),
         }
@@ -961,21 +868,6 @@ impl McpServer {
         }
         Ok(())
     }
-}
-
-fn byte_offset_to_line_col(source: &[u8], byte_offset: usize) -> (usize, usize) {
-    let clamped = byte_offset.min(source.len());
-    let prefix = &source[..clamped];
-    let mut line = 1usize;
-    let mut line_start = 0usize;
-    for (i, &b) in prefix.iter().enumerate() {
-        if b == b'\n' {
-            line += 1;
-            line_start = i + 1;
-        }
-    }
-    let col = String::from_utf8_lossy(&prefix[line_start..]).chars().count() + 1;
-    (line, col)
 }
 
 fn summarize_mcp_result(tool_name: &str, structured: &Value) -> String {
