@@ -96,6 +96,29 @@ export async function buildKnowledgeDatabase(snapshot: KnowledgeSnapshot, output
   }
 }
 
+// 构建和校验共用实际写入的列，避免正文正确时漏掉失效的检索键。
+export function* knowledgeTables(snapshot: KnowledgeSnapshot) {
+  yield ["facts", snapshot.facts.map(fact => [
+    fact.specId, fact.originalIdentifier, fact.aliases.zh.join(" "), fact.aliases.en.join(" "),
+    fact.sectionPatterns.join(" "), fact.appliesTo.map(item => item.version + ":" + item.channel).join(" "),
+    fact.valueType, fact.status, fact.semantics.description, recordJson(fact.constraints),
+    recordJson(fact.sourceIds), recordJson(fact.evidenceIds), recordJson(fact),
+  ])] as const;
+  yield ["fact_fts", snapshot.facts.map((fact, index) => [
+    index + 1, fact.specId, fact.originalIdentifier, [...fact.aliases.zh, ...fact.aliases.en].join(" "),
+    fact.sectionPatterns.join(" "), fact.semantics.description, fact.constraints.join(" "),
+  ])] as const;
+  yield ["evidence", snapshot.evidence.map(row => [
+    row.evidenceId, row.factId, row.sourceId, row.kind, row.claim, row.supports ? 1 : 0, recordJson(row),
+  ])] as const;
+  yield ["sources", snapshot.sources.map(row => [
+    row.sourceId, row.kind, row.title, row.contentHash, recordJson(row),
+  ])] as const;
+  yield ["conflicts", snapshot.conflicts.map(row => [
+    row.conflictId, row.factId, row.severity, row.status, recordJson(row),
+  ])] as const;
+}
+
 function writeDatabase(snapshot: KnowledgeSnapshot, path: string): void {
   const database = new DatabaseSync(path);
   try {
@@ -158,64 +181,11 @@ function writeDatabase(snapshot: KnowledgeSnapshot, path: string): void {
       );
     `);
     database.exec("BEGIN IMMEDIATE");
-    const insertFact = database.prepare(`
-      INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const insertFts = database.prepare(`
-      INSERT INTO fact_fts(rowid, spec_id, original_identifier, aliases, section_patterns, description, constraints)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    snapshot.facts.forEach((fact, index) => {
-      insertFact.run(
-        fact.specId,
-        fact.originalIdentifier,
-        fact.aliases.zh.join(" "),
-        fact.aliases.en.join(" "),
-        fact.sectionPatterns.join(" "),
-        fact.appliesTo.map((item) => `${item.version}:${item.channel}`).join(" "),
-        fact.valueType,
-        fact.status,
-        fact.semantics.description,
-        recordJson(fact.constraints),
-        recordJson(fact.sourceIds),
-        recordJson(fact.evidenceIds),
-        recordJson(fact),
-      );
-      insertFts.run(
-        index + 1,
-        fact.specId,
-        fact.originalIdentifier,
-        [...fact.aliases.zh, ...fact.aliases.en].join(" "),
-        fact.sectionPatterns.join(" "),
-        fact.semantics.description,
-        fact.constraints.join(" "),
-      );
-    });
-    const insertEvidence = database.prepare("INSERT INTO evidence VALUES (?, ?, ?, ?, ?, ?, ?)");
-    for (const evidence of snapshot.evidence) {
-      insertEvidence.run(
-        evidence.evidenceId,
-        evidence.factId,
-        evidence.sourceId,
-        evidence.kind,
-        evidence.claim,
-        evidence.supports ? 1 : 0,
-        recordJson(evidence),
-      );
-    }
-    const insertSource = database.prepare("INSERT INTO sources VALUES (?, ?, ?, ?, ?)");
-    for (const source of snapshot.sources) {
-      insertSource.run(source.sourceId, source.kind, source.title, source.contentHash, recordJson(source));
-    }
-    const insertConflict = database.prepare("INSERT INTO conflicts VALUES (?, ?, ?, ?, ?)");
-    for (const conflict of snapshot.conflicts) {
-      insertConflict.run(
-        conflict.conflictId,
-        conflict.factId,
-        conflict.severity,
-        conflict.status,
-        recordJson(conflict),
-      );
+    for (const [table, rows] of knowledgeTables(snapshot)) {
+      if (!rows.length) continue;
+      const columns = table === "fact_fts" ? "(rowid, spec_id, original_identifier, aliases, section_patterns, description, constraints)" : "";
+      const insert = database.prepare("INSERT INTO " + table + columns + " VALUES (" + rows[0]!.map(() => "?").join(",") + ")");
+      for (const row of rows) insert.run(...row);
     }
     database.exec("COMMIT");
     database.exec("INSERT INTO fact_fts(fact_fts) VALUES('optimize'); ANALYZE; VACUUM;");

@@ -15,5 +15,5 @@ export { mergeLibrary, personalPath, searchPersonal, recipePath } from "./person
 export * from "./search.js";
 export * from "./security.js";
 export * from "./source.js";
-export * from "./sqlite.js";
+export { buildKnowledgeDatabase } from "./sqlite.js";
 export * from "./types.js";

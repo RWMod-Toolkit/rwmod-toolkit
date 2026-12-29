@@ -101,13 +101,13 @@ function officialIndexHash(paths: OfficialKnowledgePaths) {
     db.exec("PRAGMA busy_timeout=5000");
     if (db.prepare("PRAGMA application_id").get()?.["application_id"] !== 1_381_453_135)
       throw new Error("拒绝自动覆盖其他应用的数据库：" + paths.databasePath);
-    if (db.prepare("PRAGMA user_version").get()?.["user_version"] !== 2) return;
     const sources = db.prepare("SELECT source_id, kind, content_hash, record_json FROM sources").all();
     const row = sources[0];
     const source = row && JSON.parse(String(row["record_json"]));
     if (sources.length !== 1 || !row || row["source_id"] !== officialSource.sourceId || row["kind"] !== officialSource.kind ||
         Object.entries(officialSource).some(([key, value]) => source?.[key] !== value))
       throw new Error("该路径已有独立知识库，请通过 --database 查询或另选官方索引路径");
+    if (db.prepare("PRAGMA user_version").get()?.["user_version"] !== 2) return;
     return row["content_hash"] === source.contentHash ? row["content_hash"] : undefined;
   } finally { db.close(); }
 }

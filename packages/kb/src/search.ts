@@ -1,5 +1,5 @@
 import type { KnowledgeSnapshot } from "./pipeline.js";
-import { canonicalJson, type JsonValue } from "@rwmod/schema";
+import { knowledgeTables } from "./sqlite.js";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -101,7 +101,9 @@ function openReader(path: string): Reader {
     const previous = readers.get(path);
     if (previous?.stamp === stamp) {
       if (process.platform === "win32") {
-        previous.database.open();
+        database = previous.database;
+        database.open();
+        database.exec("PRAGMA busy_timeout=5000");
         return previous;
       }
       if (previous.database.prepare("PRAGMA data_version").get()?.["data_version"] === previous.dataVersion) return previous;
@@ -158,15 +160,14 @@ export class KnowledgeStore implements Disposable {
   verifySnapshot(snapshot: KnowledgeSnapshot): void {
     using reader = this.#reader();
     const db = reader.database;
-    for (const table of ["sources", "facts", "evidence", "conflicts"] as const) {
-      const rows = new Set(snapshot[table].map(row => canonicalJson(row as unknown as JsonValue)));
-      for (const row of db.prepare("SELECT record_json FROM " + table).iterate()) {
-        if (!rows.delete(String(row["record_json"]))) throw new Error("知识库索引与来源清单不符：" + table);
+    for (const [table, expected] of knowledgeTables(snapshot)) {
+      const rows = new Set(expected.map(row => JSON.stringify(row)));
+      const columns = table === "fact_fts" ? "rowid, *" : "*";
+      for (const row of db.prepare("SELECT " + columns + " FROM " + table).iterate()) {
+        if (!rows.delete(JSON.stringify(Object.values(row)))) throw new Error("知识库索引与来源清单不符：" + table);
       }
       if (rows.size) throw new Error("知识库索引中缺少记录：" + table);
     }
-    if (db.prepare("SELECT COUNT(*) AS n FROM fact_fts").get()?.["n"] !== snapshot.facts.length)
-      throw new Error("知识库全文索引条目数不符");
   }
 
   search(
