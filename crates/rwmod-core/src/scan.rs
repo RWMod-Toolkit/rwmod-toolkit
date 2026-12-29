@@ -15,7 +15,7 @@ use rwmod_schema::{
     canonical_json, cmp_en, sha256_bytes, sha256_str, Diagnostic, DiagnosticCategory,
     DiagnosticSeverity,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -204,6 +204,8 @@ struct LoadedItem {
 fn load_and_parse_parallel(
     files: &[DiscoveredFile],
     overlay: Option<&HashMap<String, Option<Vec<u8>>>>,
+    mode: ScanMode,
+    baseline: Option<&ProjectIndex>,
 ) -> Result<Vec<LoadedItem>, CoreError> {
     if files.is_empty() {
         return Ok(Vec::new());
@@ -214,6 +216,8 @@ fn load_and_parse_parallel(
         .min(files.len())
         .min(16);
 
+    let configs: HashMap<_,_> = baseline.into_iter().flat_map(|b|b.config_files.iter().map(|f|(&f.path,f))).collect();
+    let assets: HashMap<_,_> = baseline.into_iter().flat_map(|b|b.assets.iter().map(|f|(&f.path,f))).collect();
     let next_idx = AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<Result<LoadedItem, CoreError>>>> = (0..files.len())
         .map(|_| std::sync::Mutex::new(None))
@@ -234,9 +238,13 @@ fn load_and_parse_parallel(
                         std::fs::read(&f.absolute_path)?
                     };
                     let content_hash = sha256_bytes(&bytes);
+                    if mode==ScanMode::Hash {
+                        return Ok(LoadedItem{file:f.clone(),content_hash,document:None,visual:None});
+                    }
                     match f.kind {
                         FileKind::Config => {
-                            let document = parse_rwmod(&bytes);
+                            let document = configs.get(&f.path).filter(|p|p.content_hash==content_hash)
+                                .map_or_else(||parse_rwmod(&bytes),|p|p.document.clone());
                             Ok(LoadedItem {
                                 file: f.clone(),
                                 content_hash,
@@ -245,7 +253,10 @@ fn load_and_parse_parallel(
                             })
                         }
                         FileKind::Asset => {
-                            let visual = parse_asset_visual_metadata(&bytes);
+                            let visual = if mode==ScanMode::Full {
+                                assets.get(&f.path).filter(|p|p.content_hash==content_hash)
+                                    .map_or_else(||parse_asset_visual_metadata(&bytes),|p|p.visual.clone())
+                            } else {None};
                             Ok(LoadedItem {
                                 file: f.clone(),
                                 content_hash,
@@ -294,6 +305,14 @@ pub fn scan_project_with_overlay(
         loaded.config.validate()?;
     }
 
+    scan_loaded(loaded,options,overlay,ScanMode::Full,None).map(|(index,_)|index)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScanMode { Full, Hash, Inheritance, Config }
+
+pub fn scan_loaded(loaded:crate::config::LoadedProjectConfig, options:ScanOptions,
+    overlay:Option<&HashMap<String,Option<Vec<u8>>>>,mode:ScanMode,baseline:Option<&ProjectIndex>) -> Result<(ProjectIndex,usize),CoreError>{
     let root = canonicalize_clean(&loaded.root)?;
     let config_exts: HashSet<String> = loaded
         .config
@@ -305,7 +324,7 @@ pub fn scan_project_with_overlay(
     let asset_exts: HashSet<String> = loaded
         .config
         .asset_extensions
-        .iter()
+        .iter().filter(|_|mode!=ScanMode::Config)
         .map(|s| s.to_ascii_lowercase())
         .collect();
     let rules = PathRules::compile(&loaded.config.packing.include, &loaded.config.packing.exclude)?;
@@ -361,13 +380,24 @@ pub fn scan_project_with_overlay(
     let mut all_files: Vec<DiscoveredFile> = file_map.into_values().collect();
     all_files.sort_by(|a, b| cmp_en(&a.path, &b.path));
 
-    let loaded_items = load_and_parse_parallel(&all_files, overlay)?;
+    let loaded_items = load_and_parse_parallel(&all_files, overlay, mode,baseline)?;
+    let bytes_read=loaded_items.iter().filter(|item| !overlay.is_some_and(|o|o.contains_key(&item.file.path))).map(|item|item.file.size).sum();
+    let hash_entries:Vec<_>=loaded_items.iter().map(|item|json!({"path":item.file.path,"hash":item.content_hash})).collect();
+    let project_hash=sha256_str(&canonical_json(&json!({"config":loaded.config,"files":hash_entries})));
+    if mode!=ScanMode::Full {
+        let config_files:Vec<_>=loaded_items.into_iter().filter_map(|item|item.document.map(|document|IndexedConfigFile{
+            path:item.file.path, absolute_path:item.file.absolute_path,content_hash:item.content_hash,size:document.source.len(),document
+        })).collect();
+        let references=if mode==ScanMode::Hash {vec![]} else {crate::file_inheritance(&loaded.config,&config_files)};
+        return Ok((ProjectIndex {config:loaded.config,config_path:loaded.config_path,root,project_hash,config_files,
+            assets:vec![],symbols:vec![],references,diagnostics:vec![]},bytes_read));
+    }
 
     let mut config_files: Vec<IndexedConfigFile> = Vec::new();
     let mut assets: Vec<IndexedAsset> = Vec::new();
     let mut case_paths: HashMap<String, String> = HashMap::with_capacity(loaded_items.len());
     let mut empty_sections: Vec<(String, String, rwmod_parser::ByteSpan, usize, bool)> = Vec::new();
-    let mut hash_entries: Vec<Value> = Vec::with_capacity(loaded_items.len());
+
 
     for item in loaded_items {
         let pkey = path_key(&item.file.path);
@@ -386,11 +416,6 @@ pub fn scan_project_with_overlay(
         } else {
             case_paths.insert(pkey, item.file.path.clone());
         }
-
-        hash_entries.push(json!({
-            "path": item.file.path,
-            "hash": item.content_hash,
-        }));
 
         if item.file.kind == FileKind::Asset {
             assets.push(IndexedAsset {
@@ -568,15 +593,9 @@ pub fn scan_project_with_overlay(
         }
     }
 
-    let config_val = serde_json::to_value(&loaded.config)?;
-    let project_hash = sha256_str(&canonical_json(&json!({
-        "config": config_val,
-        "files": hash_entries,
-    })));
-
     diagnostics.sort_by(|a, b| cmp_en(&a.diagnostic_id, &b.diagnostic_id));
 
-    Ok(ProjectIndex {
+    Ok((ProjectIndex {
         config: loaded.config,
         config_path: loaded.config_path,
         root,
@@ -586,5 +605,5 @@ pub fn scan_project_with_overlay(
         symbols: analysis.symbols,
         references: analysis.references,
         diagnostics,
-    })
+    },bytes_read))
 }

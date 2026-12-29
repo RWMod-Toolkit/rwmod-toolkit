@@ -9,6 +9,7 @@ use crate::types::{
     ProjectReference,
 };
 use regex::Regex;
+use indexmap::IndexMap;
 use rwmod_parser::CstNode;
 use rwmod_schema::{cmp_en, Diagnostic, DiagnosticCategory, DiagnosticSeverity, ProjectConfig};
 use serde_json::{json, Value};
@@ -297,7 +298,7 @@ fn resolve_unfiltered(
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut definitions: Vec<EffectiveSectionDef> = Vec::new();
     let mut seen_defs: HashSet<String> = HashSet::new();
-    let mut sections: HashMap<String, HashMap<String, EffectiveProperty>> = HashMap::new();
+    let mut sections: IndexMap<String, IndexMap<String, EffectiveProperty>> = IndexMap::new();
     let mut section_order: Vec<String> = Vec::new();
     let mut order: Vec<String> = Vec::new();
     let mut active: Vec<String> = Vec::new();
@@ -314,7 +315,7 @@ fn resolve_unfiltered(
         diagnostics: &mut Vec<Diagnostic>,
         definitions: &mut Vec<EffectiveSectionDef>,
         seen_defs: &mut HashSet<String>,
-        sections: &mut HashMap<String, HashMap<String, EffectiveProperty>>,
+        sections: &mut IndexMap<String, IndexMap<String, EffectiveProperty>>,
         section_order: &mut Vec<String>,
         order: &mut Vec<String>,
         active: &mut Vec<String>,
@@ -364,7 +365,7 @@ fn resolve_unfiltered(
             })
             .collect();
 
-        let mut local: HashMap<String, HashMap<String, EffectiveProperty>> = HashMap::new();
+        let mut local: IndexMap<String, IndexMap<String, EffectiveProperty>> = IndexMap::new();
         for node in &file.document.nodes {
             match node {
                 CstNode::Section {
@@ -507,7 +508,7 @@ fn resolve_unfiltered(
 
     // 解析节继承 `@copyFromSection`
     let mut reported: HashSet<String> = HashSet::new();
-    let mut memo: HashMap<(String, usize), HashMap<String, EffectiveProperty>> = HashMap::new();
+    let mut memo: HashMap<(String, usize), IndexMap<String, EffectiveProperty>> = HashMap::new();
 
     #[allow(clippy::too_many_arguments)]
     fn report_diag(
@@ -533,7 +534,7 @@ fn resolve_unfiltered(
             project_id,
             code,
             DiagnosticCategory::Reference,
-            DiagnosticSeverity::Error,
+            if code == "RWMOD_MACRO_DYNAMIC_EXPONENT" { DiagnosticSeverity::Warning } else { DiagnosticSeverity::Error },
             message,
         );
         inp.path = Some(prop.source_path.clone());
@@ -553,14 +554,14 @@ fn resolve_unfiltered(
         sec: &str,
         depth: usize,
         active: &[String],
-        sections: &HashMap<String, HashMap<String, EffectiveProperty>>,
-        memo: &mut HashMap<(String, usize), HashMap<String, EffectiveProperty>>,
+        sections: &IndexMap<String, IndexMap<String, EffectiveProperty>>,
+        memo: &mut HashMap<(String, usize), IndexMap<String, EffectiveProperty>>,
         project_id: &str,
         consumer_path: &str,
         entry_loadable: bool,
         reported: &mut HashSet<String>,
         diagnostics: &mut Vec<Diagnostic>,
-    ) -> HashMap<String, EffectiveProperty> {
+    ) -> IndexMap<String, EffectiveProperty> {
         let local = sections.get(sec);
         let directive = local.and_then(|m| m.get("@copyFromSection"));
         if let Some(cycle_at) = active.iter().position(|s| s == sec) {
@@ -581,14 +582,14 @@ fn resolve_unfiltered(
                     diagnostics,
                 );
             }
-            return HashMap::new();
+            return IndexMap::new();
         }
         let cache_key = (sec.to_string(), depth);
         if let Some(cached) = memo.get(&cache_key) {
             return cached.clone();
         }
 
-        let mut resolved: HashMap<String, EffectiveProperty> = HashMap::new();
+        let mut resolved: IndexMap<String, EffectiveProperty> = IndexMap::new();
         let display_section = directive
             .map(|d| d.section.as_str())
             .or_else(|| local.and_then(|m| m.values().next().map(|p| p.section.as_str())))
@@ -671,7 +672,7 @@ fn resolve_unfiltered(
 
         if let Some(local_map) = local {
             for (k, prop) in local_map {
-                if let Some(prior) = resolved.remove(k) {
+                if let Some(prior) = resolved.shift_remove(k) {
                     let mut ov = prior.overridden;
                     ov.push(OverriddenValue {
                         source_path: prior.source_path,
@@ -709,8 +710,8 @@ fn resolve_unfiltered(
     }
 
     // 静态宏定义收集与展开
-    let mut globals: HashMap<String, EffectiveProperty> = HashMap::new();
-    let mut locals: HashMap<String, HashMap<String, EffectiveProperty>> = HashMap::new();
+    let mut globals: IndexMap<String, EffectiveProperty> = IndexMap::new();
+    let mut locals: IndexMap<String, IndexMap<String, EffectiveProperty>> = IndexMap::new();
     let mut values: HashMap<(String, String), String> = HashMap::with_capacity(effective.len());
     for prop in &effective {
         values.insert((prop.section.clone(), prop.key.clone()), prop.value.clone());
@@ -804,6 +805,22 @@ fn resolve_unfiltered(
             let full = cap.get(0).unwrap();
             let expr = cap.get(1).unwrap().as_str();
             new_val.push_str(&prop.value[last..full.start()]);
+            static WORDS: OnceLock<Regex> = OnceLock::new();
+            let words = WORDS.get_or_init(|| Regex::new(r"[\p{L}\p{M}_][\p{L}\p{M}\p{N}_]*").unwrap());
+            let definition = |name:&str| locals.get(&prop.section).and_then(|m|m.get(name)).or_else(||globals.get(name));
+            let text = expr.trim();
+            let mut names: Vec<_> = words.find_iter(text).map(|m| m.as_str()).filter(|s|!s.is_ascii()).collect();
+            if definition(text).is_some() && (!text.is_ascii() || !text.bytes().all(|ch| ch.is_ascii_alphanumeric() || ch==b'_')) {
+                names.push(text);
+            }
+            for name in names {
+                let mut extra = BTreeMap::from([("name".into(),json!(name)), ("expression".into(),json!(expr))]);
+                if let Some(source)=definition(name) {
+                    extra.insert("definition".into(),json!({"path":source.source_path,"section":source.source_section,"key":source.source_key,"range":source.range}));
+                }
+                report_diag(&index.config.project_id,&consumer_path,"RWMOD_MACRO_UNSUPPORTED_NAME",
+                    format!("原版静态宏插值无法引用名称「{name}」"), &prop,extra,false,&mut reported,&mut diagnostics);
+            }
             let res = expand_macro(expr, |name| {
                 if let Some((sec_part, key_part)) = name.split_once('.') {
                     if !key_part.contains('.') {
@@ -825,7 +842,16 @@ fn resolve_unfiltered(
                     .map(|p| p.value.clone())
             });
             match res {
-                Ok(v) => new_val.push_str(&v),
+                Ok(v) => {
+                    if matches!(prop.key.to_ascii_lowercase().as_str(),"addresourceswithlogic"|"setresourceswithlogic")
+                        && expr.contains(['*','/','+','(',')','^','%','-'])
+                        && v.parse::<f64>().is_ok_and(|n|n.abs()>0. && n.abs()<0.001) {
+                        let extra=BTreeMap::from([("expression".into(),json!(expr)),("expanded".into(),json!(v))]);
+                        report_diag(&index.config.project_id,&consumer_path,"RWMOD_MACRO_DYNAMIC_EXPONENT",
+                            format!("动态资源宏 {} 的结果 {v} 可能被原版写成负指数，建议拆开运算或直接写小数",full.as_str()),&prop,extra,false,&mut reported,&mut diagnostics);
+                    }
+                    new_val.push_str(&v);
+                },
                 Err(()) => {
                     let mut extra = BTreeMap::new();
                     extra.insert("expression".to_string(), json!(expr));

@@ -1,7 +1,7 @@
 import * as z from "zod/v4";
 import { DiagnosticSchema } from "@rwmod/schema";
 import {
-  batchRwmodCodeGraph, paginateProjectItems, previewRecipe, queryProject, resolveEffective, scanInheritance, scanProject, scanProjectHash,
+  batchRwmodCodeGraph, nativeProject, previewRecipe, queryProject, scanInheritance, scanProject, scanProjectHash,
   type ProjectIndex, type RwmodCodeGraphRequest, type ScanReadOptions,
 } from "@rwmod/core";
 import { ensureOfficialKnowledgeDatabase, KnowledgeStore, searchPersonal, searchRecipes, type SearchResult } from "@rwmod/kb";
@@ -111,6 +111,10 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
   try {
     if (!context && requests.some(r => r.op === "knowledge" && !r.personal)) store = new KnowledgeStore(await ensureOfficialKnowledgeDatabase());
     let cursor = 0;
+    const staticRequests = requests.filter(r => ["summary","effective","diagnostics","assets","references"].includes(r.op));
+    const pages: Record<string, unknown>[] = snapshot && staticRequests.length
+      ? JSON.parse(nativeProject(snapshot).batch(JSON.stringify(staticRequests))).results : [];
+    let pageCursor = 0;
     const results = requests.map(r => {
       signal?.throwIfAborted();
       switch (r.op) {
@@ -138,33 +142,11 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
           return { op: r.op, ...found, items: found.items.map(({ specId, originalIdentifier, kind, status, valueType }) =>
             ({ specId, originalIdentifier, kind, status, valueType })) };
         }
-        case "summary": return { op: r.op, ...queryProject(index!, { kind: "summary" }) };
-        case "diagnostics": return { op: r.op, ...readDiagnostics(index!, r) };
-        case "assets": return { op: r.op, ...readAssets(index!, r) };
-        case "effective": {
-          const resolved = resolveEffective(snapshot!, r.path, r.section);
-          const values = resolved.properties.filter(p => r.key === undefined || p.key === r.key);
-          const selected = paginateProjectItems(values, r);
-          return { op: r.op, ...selected, items: selected.items.map(({ key, value, sourcePath, sourceSection, range }) =>
-            ({ key, value, sourcePath, sourceSection, range })) };
-        }
-        case "references": {
-          const found = queryProject(index!, { kind: "references", direction: r.direction, limit: r.limit, offset: r.offset,
-            includeExternal: r.includeExternal, ...(r.kind && { referenceKind: r.kind }),
-            ...(r.symbolId && { symbolId: r.symbolId }), ...(r.target && { target: r.target }), ...(r.path && { path: r.path }) });
-          if (r.full) return { op: r.op, ...found };
-          const { items, ...pageInfo } = found;
-          const files = new Map<string, typeof items[number][]>();
-          for (const ref of items) {
-            const group = files.get(ref.path) ?? [];
-            group.push(ref);
-            files.set(ref.path, group);
-          }
-          return { op: r.op, ...pageInfo, files: [...files].map(([path, refs]) => ({ path,
-            items: refs.map(({ kind, section, propertyKey, target, consumerPath, valueRange, indirect }) =>
-              ({ kind, section, propertyKey, target, consumerPath, valueRange, indirect })),
-          })) };
-        }
+        case "summary":
+        case "diagnostics":
+        case "assets":
+        case "effective":
+        case "references": return pages[pageCursor++]!;
       }
     });
     const finished = performance.now();

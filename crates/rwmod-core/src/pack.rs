@@ -37,7 +37,7 @@ impl PathRules {
         let mut inc = GlobSetBuilder::new();
         for pat in include {
             let g = GlobBuilder::new(pat)
-                .literal_separator(false)
+                .literal_separator(true)
                 .build()
                 .map_err(|e| CoreError::Message(format!("无效 include glob `{pat}`：{e}")))?;
             inc.add(g);
@@ -45,7 +45,7 @@ impl PathRules {
         let mut exc = GlobSetBuilder::new();
         for pat in exclude {
             let g = GlobBuilder::new(pat)
-                .literal_separator(false)
+                .literal_separator(true)
                 .build()
                 .map_err(|e| CoreError::Message(format!("无效 exclude glob `{pat}`：{e}")))?;
             exc.add(g);
@@ -74,6 +74,7 @@ pub fn included_by_rules(path: &str, include: &[String], exclude: &[String]) -> 
 pub fn is_simulator_runtime_input(path: &str, is_dir: bool) -> bool {
     let lower = path.to_ascii_lowercase();
     let filename = lower.rsplit('/').next().unwrap_or(&lower);
+    if filename.ends_with(".rwmod") {return false;}
     if lower == "knowledge/local" || lower.starts_with("knowledge/local/") {
         return false;
     }
@@ -208,8 +209,11 @@ fn read_mod_title(root: &Path) -> Result<String, CoreError> {
         ));
     }
     let title = titles.remove(0);
+    let lower = title.to_ascii_lowercase();
     let bad = title.is_empty()
-        || title.len() > 249
+        || title.encode_utf16().count() > 249
+        || matches!(title.to_ascii_lowercase().as_str(),"con"|"prn"|"aux"|"nul")
+        || lower.strip_prefix("com").or_else(|| lower.strip_prefix("lpt")).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
         || title == "."
         || title == ".."
         || title.chars().any(|c| {
@@ -241,7 +245,11 @@ pub fn pack_project(path_or_dir: &Path, output_path: Option<&str>) -> Result<Pac
     std::fs::create_dir_all(&test_root)?;
 
     let req_out = output_path.unwrap_or(&loaded.config.packing.output_name);
-    let norm_out = normalize_relative_path(req_out)?;
+    let path = Path::new(req_out);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(&test_root).map_err(|_|CoreError::Message("打包输出越过模组根目录的 .release/test".into()))?
+    } else {path};
+    let norm_out = normalize_relative_path(&relative.to_string_lossy())?;
     if norm_out == "." {
         return Err(CoreError::Message("打包输出不能是测试产物目录".to_string()));
     }

@@ -67,7 +67,6 @@ pub fn detect_property_risk_diagnostics(
         );
         inp.path = Some(prop.source_path.clone());
         inp.range = Some(prop.range);
-        inp.existing = false;
         inp.details = details;
         diagnostics.push(create_diagnostic(inp));
     };

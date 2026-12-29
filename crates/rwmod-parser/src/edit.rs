@@ -40,7 +40,8 @@ fn eq_str(left: &str, right: &str, case_sensitive: bool) -> bool {
     if case_sensitive {
         left == right
     } else {
-        left.eq_ignore_ascii_case(right) || left.to_lowercase() == right.to_lowercase()
+        let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
+        left.eq_ignore_ascii_case(right) || nfc.normalize(left).to_lowercase() == nfc.normalize(right).to_lowercase()
     }
 }
 

@@ -4,7 +4,7 @@ use crate::{normalize_relative_path, path_key, CoreError, IndexedAsset, ProjectI
 use rwmod_schema::{cmp_en, Diagnostic};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -30,10 +30,10 @@ pub struct AssetQuery {
     pub offset: usize,
 }
 
-fn validate_page(limit: usize, offset: usize) -> Result<(), CoreError> {
+pub fn validate_page(limit: usize, offset: usize) -> Result<(), CoreError> {
     if !(1..=50).contains(&limit) || offset > i32::MAX as usize {
         return Err(CoreError::Message(
-            "limit 必须为 1..50，offset 必须为 0..2147483647".into(),
+            "查询 limit 必须是 1..50 的整数，offset 必须是非负整数且不超过 2147483647".into(),
         ));
     }
     Ok(())
@@ -43,7 +43,7 @@ fn query_path(path: &str) -> Result<String, CoreError> {
     if path.split(['/', '\\']).any(|part| part == "..") {
         return Err(CoreError::Message("项目内路径不能包含 .. 片段".into()));
     }
-    Ok(normalize_relative_path(path)?.to_lowercase())
+    Ok(text_key(&normalize_relative_path(path)?))
 }
 
 fn severity_rank(sev: rwmod_schema::DiagnosticSeverity) -> u8 {
@@ -165,11 +165,7 @@ pub fn query_diagnostics(idx: &ProjectIndex, q: DiagnosticQuery) -> Result<Value
         }
         (total, items)
     };
-    Ok(json!({
-        "projectId": idx.config.project_id, "projectHash": idx.project_hash,
-        "total": total, "count": items.len(), "offset": offset,
-        "hasMore": offset + items.len() < total, "items": items,
-    }))
+    Ok(page(total, offset, items))
 }
 
 fn duplicate_assets(
@@ -211,7 +207,8 @@ fn duplicate_assets(
         }
     }
     let mut items = Vec::new();
-    for (bytes, files) in groups.into_iter().skip(offset).take(limit) {
+    for (bytes, mut files) in groups.into_iter().skip(offset).take(limit) {
+        files.sort_by(|a, b| cmp_en(&a.path, &b.path));
         let first = files[0];
         let mut paths = Vec::with_capacity(files.len());
         for f in files {
@@ -239,14 +236,14 @@ pub fn query_assets(idx: &ProjectIndex, q: AssetQuery) -> Result<Value, CoreErro
     let offset = q.offset;
     validate_page(limit, offset)?;
     let prefix = q.prefix.as_deref().map(query_path).transpose()?;
-    let search = q.query.map(|s| s.to_lowercase());
+    let search = q.query.as_deref().map(text_key);
     let matches = |a: &IndexedAsset| {
         prefix
             .as_ref()
             .is_none_or(|p| path_key(&a.path).starts_with(p))
             && search
                 .as_ref()
-                .is_none_or(|s| a.path.to_lowercase().contains(s))
+                .is_none_or(|s| text_key(&a.path).contains(s))
     };
     let (total, items) = if q.duplicates {
         duplicate_assets(idx, matches, q.visual, limit, offset)
@@ -256,15 +253,361 @@ pub fn query_assets(idx: &ProjectIndex, q: AssetQuery) -> Result<Value, CoreErro
         let mut items = Vec::new();
         for asset in rows.into_iter().skip(offset).take(limit) {
             let mut value = serde_json::to_value(asset)?;
-            if let (false, Value::Object(fields)) = (q.visual, &mut value) {
-                fields.remove("visual");
+            if let Value::Object(fields) = &mut value {
+                fields.remove("absolutePath");
+                if !q.visual {
+                    fields.remove("visual");
+                } else if asset.visual.is_none() {
+                    fields.insert("visual".into(), Value::Null);
+                }
             }
             items.push(value);
         }
         (total, items)
     };
-    Ok(json!({
-        "total": total, "count": items.len(), "offset": offset,
-        "hasMore": offset + items.len() < total, "items": items,
-    }))
+    Ok(page(total, offset, items))
+}
+
+fn text_key(s: &str) -> String {
+    icu_normalizer::ComposingNormalizer::new_nfc()
+        .normalize(s)
+        .to_lowercase()
+}
+
+pub fn project_summary(i: &ProjectIndex) -> Value {
+    fn counts<'a>(keys: impl Iterator<Item = &'a str>) -> BTreeMap<&'a str, usize> {
+        let mut counts = BTreeMap::new();
+        for key in keys {
+            *counts.entry(key).or_default() += 1;
+        }
+        counts
+    }
+    let severity = i.diagnostics.iter().map(|d| match d.severity {
+        rwmod_schema::DiagnosticSeverity::Error => "error",
+        rwmod_schema::DiagnosticSeverity::Warning => "warning",
+        rwmod_schema::DiagnosticSeverity::Info => "info",
+    });
+    json!({
+        "projectId":i.config.project_id,"projectType":i.config.project_type,"projectHash":i.project_hash,"target":i.config.target,
+        "configFileCount":i.config_files.len(),"assetCount":i.assets.len(),"symbolCount":i.symbols.len(),
+        "referenceCount":i.references.len(),"diagnosticCount":i.diagnostics.len(),
+        "engineFatalCount":i.diagnostics.iter().filter(|d|d.engine_fatal==Some(true)).count(),
+        "symbolsByKind":counts(i.symbols.iter().map(|s|s.kind.as_str())),
+        "referencesByKind":counts(i.references.iter().map(|r|r.kind.as_str())),
+        "diagnosticsBySeverity":counts(severity),
+    })
+}
+
+#[derive(Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ReferenceQuery {
+    pub symbol_id: Option<String>,
+    pub direction: Option<String>,
+    pub path: Option<String>,
+    pub kind: Option<String>,
+    pub target: Option<String>,
+    pub include_external: bool,
+    pub limit: Option<usize>,
+    pub offset: usize,
+}
+
+#[derive(Default)]
+pub struct ReferencePages {
+    last: Option<(ReferenceQuery, Vec<usize>)>,
+}
+
+fn page(total: usize, offset: usize, items: Vec<Value>) -> Value {
+    let count = items.len();
+    let mut result = json!({"total":total,"count":count,"offset":offset,"hasMore":offset+count<total,"items":items});
+    if offset + count < total {
+        result["nextOffset"] = json!(offset + count);
+    }
+    result
+}
+
+impl ReferencePages {
+    // 每个不可变快照只保留最近一次筛选的下标，翻页时不重复排序。
+    pub fn query(&mut self, i: &ProjectIndex, mut q: ReferenceQuery) -> Result<Value, CoreError> {
+        let limit = q.limit.take().unwrap_or(10);
+        let offset = std::mem::take(&mut q.offset);
+        validate_page(limit, offset)?;
+        let direction = q.direction.as_deref().unwrap_or("both");
+        if !matches!(direction, "both" | "incoming" | "outgoing") {
+            return Err(CoreError::Message(
+                "direction 必须是 incoming、outgoing 或 both".into(),
+            ));
+        }
+        if !self.last.as_ref().is_some_and(|(key, _)| key == &q) {
+            let target = q.target.as_deref().map(text_key);
+            let path = q.path.as_deref().map(query_path).transpose()?;
+            let mut rows: Vec<_> = i
+                .references
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| {
+                    (q.include_external || !r.external)
+                        && q.kind.as_ref().is_none_or(|k| *k == r.kind)
+                        && q.symbol_id.as_ref().is_none_or(|id| {
+                            (direction != "incoming" && *id == r.source_symbol_id)
+                                || (direction != "outgoing" && r.resolved_symbol_ids.contains(id))
+                        })
+                        && path.as_ref().is_none_or(|p| {
+                            path_key(&r.path) == *p
+                                || r.consumer_path
+                                    .as_deref()
+                                    .is_some_and(|s| path_key(s) == *p)
+                        })
+                        && target
+                            .as_ref()
+                            .is_none_or(|t| text_key(&r.target).contains(t))
+                })
+                .map(|(n, _)| n)
+                .collect();
+            rows.sort_by(|a, b| {
+                i.references[*a]
+                    .reference_id
+                    .cmp(&i.references[*b].reference_id)
+            });
+            self.last = Some((q, rows));
+        }
+        let rows = &self.last.as_ref().unwrap().1;
+        Ok(page(
+            rows.len(),
+            offset,
+            rows.iter()
+                .skip(offset)
+                .take(limit)
+                .map(|n| json!(i.references[*n]))
+                .collect(),
+        ))
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SymbolQuery {
+    pub name: Option<String>,
+    pub path: Option<String>,
+    pub symbol_id: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: usize,
+}
+
+pub fn query_symbols(i: &ProjectIndex, q: SymbolQuery) -> Result<Value, CoreError> {
+    let limit = q.limit.unwrap_or(10);
+    validate_page(limit, q.offset)?;
+    let name = q.name.as_deref().map(text_key);
+    let path = q.path.as_deref().map(query_path).transpose()?;
+    let mut rows: Vec<_> = i
+        .symbols
+        .iter()
+        .filter(|s| {
+            q.symbol_id.as_ref().is_none_or(|id| *id == s.symbol_id)
+                && q.kind.as_ref().is_none_or(|k| *k == s.kind)
+                && path.as_ref().is_none_or(|p| path_key(&s.path) == *p)
+                && name.as_ref().is_none_or(|n| text_key(&s.name) == *n)
+        })
+        .collect();
+    rows.sort_by(|a, b| a.symbol_id.cmp(&b.symbol_id));
+    let selected: Vec<_> = rows.iter().skip(q.offset).take(limit).collect();
+    let mut counts: HashMap<_, _> = selected
+        .iter()
+        .map(|s| (&s.symbol_id, (0usize, 0usize)))
+        .collect();
+    for r in &i.references {
+        if let Some(pair) = counts.get_mut(&r.source_symbol_id) {
+            pair.0 += 1;
+        }
+        for (n, id) in r.resolved_symbol_ids.iter().enumerate() {
+            if let Some(pair) = counts.get_mut(id) {
+                if !r.resolved_symbol_ids[..n].contains(id) {
+                    pair.1 += 1;
+                }
+            }
+        }
+    }
+    let items = selected
+        .into_iter()
+        .map(|s| {
+            let mut v = json!(s);
+            let (out, incoming) = counts[&s.symbol_id];
+            v["outgoingReferenceCount"] = json!(out);
+            v["incomingReferenceCount"] = json!(incoming);
+            v
+        })
+        .collect();
+    Ok(page(rows.len(), q.offset, items))
+}
+
+pub fn query_batch(index: &ProjectIndex, requests: &Value) -> Result<Value, CoreError> {
+    let list = requests
+        .as_array()
+        .filter(|v| (1..=32).contains(&v.len()))
+        .ok_or_else(|| CoreError::Message("批量请求必须包含 1..32 项".into()))?;
+    let view = crate::EffectiveIndex {
+        config: &index.config,
+        config_files: &index.config_files,
+        references: &index.references,
+    };
+    let lookups = crate::EffectiveLookups::build(&view);
+    let mut refs = ReferencePages::default();
+    let mut results = Vec::with_capacity(list.len());
+    for r in list {
+        let op = r["op"].as_str().unwrap_or_default();
+        let allowed: &[&str] = match op {
+            "summary" => &[],
+            "effective" => &["path", "section", "key", "limit", "offset"],
+            "diagnostics" => &[
+                "path",
+                "severity",
+                "category",
+                "engineFatal",
+                "code",
+                "summary",
+                "limit",
+                "offset",
+            ],
+            "assets" => &[
+                "pathPrefix",
+                "query",
+                "includeVisual",
+                "duplicates",
+                "limit",
+                "offset",
+            ],
+            "references" => &[
+                "symbolId",
+                "target",
+                "path",
+                "kind",
+                "direction",
+                "includeExternal",
+                "full",
+                "limit",
+                "offset",
+            ],
+            _ => return Err(CoreError::Message(format!("不支持的原生批量操作：{op}"))),
+        };
+        for (k, v) in r.as_object().unwrap() {
+            if k == "op" {
+                continue;
+            }
+            let valid = match k.as_str() {
+                "limit" | "offset" => v.is_u64(),
+                "summary" | "engineFatal" | "includeVisual" | "duplicates" | "includeExternal"
+                | "full" => v.is_boolean(),
+                "severity" => matches!(v.as_str(), Some("error" | "warning" | "info")),
+                "category" => matches!(
+                    v.as_str(),
+                    Some(
+                        "syntax"
+                            | "type"
+                            | "reference"
+                            | "asset"
+                            | "compatibility"
+                            | "security"
+                            | "probe"
+                    )
+                ),
+                "kind" => matches!(
+                    v.as_str(),
+                    Some(
+                        "fileInherits"
+                            | "sectionInherits"
+                            | "contains"
+                            | "assetUse"
+                            | "unitRef"
+                            | "entityRef"
+                            | "tagUse"
+                            | "resourceUse"
+                            | "memoryRead"
+                            | "memoryWrite"
+                    )
+                ),
+                _ => v.as_str().is_some_and(|s| {
+                    !s.trim().is_empty()
+                        && s.chars().count()
+                            <= match k.as_str() {
+                                "path" | "pathPrefix" => 4096,
+                                "code" => 128,
+                                _ => 512,
+                            }
+                }),
+            };
+            if !valid || !allowed.contains(&k.as_str()) {
+                return Err(CoreError::Message(format!("{op} 参数无效：{k}")));
+            }
+        }
+        let mut value = match op {
+            "summary" => project_summary(index),
+            "diagnostics" => query_diagnostics(index, serde_json::from_value(r.clone())?)?,
+            "assets" => query_assets(
+                index,
+                AssetQuery {
+                    prefix: r["pathPrefix"].as_str().map(str::to_owned),
+                    visual: r["includeVisual"] == true,
+                    limit: Some(r["limit"].as_u64().unwrap_or(10) as usize),
+                    ..serde_json::from_value(r.clone())?
+                },
+            )?,
+            "references" => {
+                let mut result = refs.query(index, serde_json::from_value(r.clone())?)?;
+                if r["full"] != true {
+                    let mut files = indexmap::IndexMap::<String, Vec<Value>>::new();
+                    let rows = result.as_object_mut().unwrap().remove("items").unwrap();
+                    for row in rows.as_array().unwrap() {
+                        let mut item = row.as_object().unwrap().clone();
+                        item.retain(|k, _| {
+                            matches!(
+                                k.as_str(),
+                                "kind"
+                                    | "section"
+                                    | "propertyKey"
+                                    | "target"
+                                    | "consumerPath"
+                                    | "valueRange"
+                                    | "indirect"
+                            )
+                        });
+                        files
+                            .entry(row["path"].as_str().unwrap().into())
+                            .or_default()
+                            .push(Value::Object(item));
+                    }
+                    result["files"] = Value::Array(
+                        files
+                            .into_iter()
+                            .map(|(path, items)| json!({"path":path,"items":items}))
+                            .collect(),
+                    );
+                }
+                result
+            }
+            "effective" => {
+                let (Some(path), Some(section)) = (r["path"].as_str(), r["section"].as_str())
+                else {
+                    return Err(CoreError::Message("effective 缺少 path 或 section".into()));
+                };
+                query_path(path)?;
+                let limit = r["limit"].as_u64().unwrap_or(10) as usize;
+                let offset = r["offset"].as_u64().unwrap_or_default() as usize;
+                validate_page(limit, offset)?;
+                let key = r["key"].as_str();
+                let eff = crate::resolve_effective(&view, &lookups, path, Some(section))?;
+                let rows: Vec<_> = eff
+                    .properties
+                    .iter()
+                    .filter(|p| key.is_none_or(|k| k == p.key))
+                    .collect();
+                page(rows.len(),offset,rows.into_iter().skip(offset).take(limit).map(|p|json!({
+                    "key":p.key,"value":p.value,"sourcePath":p.source_path,"sourceSection":p.source_section,"range":p.range
+                })).collect())
+            }
+            _ => unreachable!(),
+        };
+        value["op"] = json!(op);
+        results.push(value);
+    }
+    Ok(json!({"projectHash":index.project_hash,"results":results}))
 }

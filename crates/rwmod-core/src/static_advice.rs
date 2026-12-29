@@ -203,7 +203,6 @@ pub fn collect_static_advice(
         inp.path = Some(prop.source_path.clone());
         inp.range = Some(prop.range);
         inp.engine_fatal = false;
-        inp.existing = false;
         inp.details = details;
         diagnostics.push(create_diagnostic(inp));
     };
@@ -803,7 +802,7 @@ pub fn collect_static_advice(
             continue;
         }
         let mut consumers: Vec<&str> = g.consumers.iter().copied().collect();
-        consumers.sort_by(|a, b| cmp_en(a, b));
+        consumers.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         let total_consumers = consumers.len();
         let truncated = total_consumers > MAX_CONSUMER_SAMPLE;
         let sample: Vec<&str> = if truncated {
@@ -850,7 +849,7 @@ pub fn collect_static_advice(
         intervals.sort_unstable();
         let min_cad = intervals.first().copied().unwrap_or(1);
         let mut consumers: Vec<&str> = g.consumers.iter().copied().collect();
-        consumers.sort_by(|a, b| cmp_en(a, b));
+        consumers.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
         let total_consumers = consumers.len();
         let truncated = total_consumers > MAX_CONSUMER_SAMPLE;
         let sample: Vec<&str> = if truncated {
@@ -919,7 +918,7 @@ pub fn collect_static_advice(
             .take(MAX_WRITER_SITES)
             .map(|(_, p, consumers)| {
                 let mut sorted: Vec<&str> = consumers.iter().copied().collect();
-                sorted.sort_by(|a, b| cmp_en(a, b));
+                sorted.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
                 let mut m = location_json(p);
                 if let Some(obj) = m.as_object_mut() {
                     obj.insert("consumerCount".to_string(), json!(sorted.len()));

@@ -11,13 +11,14 @@
   },
   "scripts": {
     "rwmod": "node ./rwmod.mjs",
-    "build": "corepack pnpm -r --if-present build",
+    "build": "node scripts/build-native.mjs && corepack pnpm -r --if-present build",
     "clean": "corepack pnpm -r --if-present clean",
     "typecheck": "corepack pnpm -r --if-present typecheck",
-    "test": "corepack pnpm -r --if-present test",
+    "test": "node scripts/build-native.mjs && cargo test --locked --workspace && corepack pnpm -r --if-present test",
     "test:coverage": "corepack pnpm -r --if-present test:coverage",
     "check:examples": "node ./scripts/check-example-catalog.mjs",
     "check": "corepack pnpm typecheck && corepack pnpm test && corepack pnpm build && corepack pnpm check:examples && node ./rwmod.mjs --help",
+    "verify:core": "node ./scripts/release.mjs --verify-core",
     "release": "node ./scripts/release.mjs"
   },
   "devDependencies": {

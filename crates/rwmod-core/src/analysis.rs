@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
+mod validation;
+
 const ENTITY_PREFIXES: &[(&str, &str)] = &[
     ("hiddenaction_", "action"),
     ("global_resource_", "resource"),
@@ -195,8 +197,8 @@ fn symbol_id(kind: &str, path: &str, name: &str) -> String {
         "symbol",
         &json!({
             "kind": kind,
-            "path": path_key(path),
-            "name": name.to_lowercase(),
+            "path": path,
+            "name": name,
         }),
     )
 }
@@ -207,14 +209,8 @@ fn next_reference_id(
     kind: &str,
     path: &str,
     target: &str,
-    consumer_path: Option<&str>,
 ) -> String {
-    let base = format!(
-        "{source_symbol_id}\0{kind}\0{}\0{}\0{}",
-        path_key(path),
-        target.to_lowercase(),
-        consumer_path.map(path_key).unwrap_or_default()
-    );
+    let base = format!("{source_symbol_id}\0{kind}\0{path}\0{target}");
     let occ = counts.entry(base).or_insert(0);
     *occ += 1;
     make_stable_id(
@@ -222,9 +218,8 @@ fn next_reference_id(
         &json!({
             "sourceSymbolId": source_symbol_id,
             "kind": kind,
-            "path": path_key(path),
-            "target": target.to_lowercase(),
-            "consumerPath": consumer_path.map(path_key),
+            "path": path,
+            "target": target,
             "occurrence": *occ,
         }),
     )
@@ -361,7 +356,7 @@ fn tag_targets(key: &str, value: &str) -> Vec<String> {
     out
 }
 
-fn resource_targets(key: &str, value: &str) -> Vec<String> {
+fn resource_targets(key: &str, value: &str) -> Vec<(usize, String)> {
     static SELF_RES_RE: OnceLock<Regex> = OnceLock::new();
     static RES_KEY_RE: OnceLock<Regex> = OnceLock::new();
     static RES_ASSIGN_RE: OnceLock<Regex> = OnceLock::new();
@@ -376,16 +371,16 @@ fn resource_targets(key: &str, value: &str) -> Vec<String> {
     if value.to_ascii_lowercase().contains("self.resource") {
         for cap in self_re.captures_iter(value) {
             if let Some(m) = cap.get(1).or_else(|| cap.get(2)) {
-                out.push(m.as_str().to_string());
+                out.push((m.start(), m.as_str().to_string()));
             }
         }
     }
     if !key_re.is_match(key) {
         return out;
     }
-    for (_, assignment) in split_top_level(value, ",|") {
+    for (offset, assignment) in split_top_level(value, ",|") {
         if let Some(cap) = assign_re.captures(&assignment) {
-            out.push(cap[1].to_string());
+            out.push((offset + cap.get(1).unwrap().start(), cap[1].to_string()));
         }
     }
     out
@@ -478,7 +473,7 @@ pub struct AnalysisResult {
     pub effective_by_entry: HashMap<String, EffectiveResult>,
 }
 
-fn build_symbols(
+pub fn build_symbols(
     config_files: &[IndexedConfigFile],
     assets: &[IndexedAsset],
 ) -> Vec<ProjectSymbol> {
@@ -491,6 +486,7 @@ fn build_symbols(
         let id = symbol_id("asset", &asset.path, &asset.path);
         if seen_ids.insert(id.clone()) {
             let mut metadata = BTreeMap::new();
+            metadata.insert("contentHash".to_string(), json!(asset.content_hash));
             metadata.insert("size".to_string(), json!(asset.size));
             if let Some(vis) = &asset.visual {
                 metadata.insert("visual".to_string(), serde_json::to_value(vis).unwrap_or(Value::Null));
@@ -517,16 +513,29 @@ fn build_symbols(
                 path: file.path.clone(),
                 section: None,
                 range: None,
-                metadata: BTreeMap::new(),
+                metadata: BTreeMap::from([
+                    ("contentHash".into(), json!(file.content_hash)), ("size".into(), json!(file.size)),
+                ]),
             });
         }
 
+        let mut values = HashMap::<&str, BTreeMap<String, Value>>::new();
+        for node in &file.document.nodes {
+            if let CstNode::Property { section: Some(sec), key, value, .. } = node {
+                values.entry(sec).or_default().insert(key.clone(), json!(value));
+            }
+        }
+        let mut occurrences = HashMap::new();
         for node in &file.document.nodes {
             match node {
                 CstNode::Section {
                     name, name_range, ..
                 } => {
-                    let sec_id = symbol_id("section", &file.path, name);
+                    let count = occurrences.entry(name).or_insert(0);
+                    *count += 1;
+                    let identity = if *count == 1 { name.clone() } else { format!("{name}#{count}") };
+                    let sec_id = symbol_id("section", &file.path, &identity);
+                    let metadata = values.get(name.as_str()).cloned().unwrap_or_default();
                     if seen_ids.insert(sec_id.clone()) {
                         symbols.push(ProjectSymbol {
                             symbol_id: sec_id,
@@ -535,11 +544,14 @@ fn build_symbols(
                             path: file.path.clone(),
                             section: Some(name.clone()),
                             range: Some(*name_range),
-                            metadata: BTreeMap::new(),
+                            metadata: metadata.clone(),
                         });
                     }
                     if let Some((kind, entity_name)) = section_entity(name) {
-                        let eid = symbol_id(kind, &file.path, entity_name);
+                        let mut eid = symbol_id(kind, &file.path, entity_name);
+                        if seen_ids.contains(&eid) {
+                            eid = symbol_id(kind, &file.path, &identity);
+                        }
                         if seen_ids.insert(eid.clone()) {
                             symbols.push(ProjectSymbol {
                                 symbol_id: eid,
@@ -548,7 +560,7 @@ fn build_symbols(
                                 path: file.path.clone(),
                                 section: Some(name.clone()),
                                 range: Some(*name_range),
-                                metadata: BTreeMap::new(),
+                                metadata,
                             });
                         }
                     }
@@ -566,7 +578,7 @@ fn build_symbols(
                     if sec_l == "core" && key_l == "name" && !value.is_empty() {
                         let uid = symbol_id("unit", &file.path, value);
                         if seen_ids.insert(uid.clone()) {
-                            let mut metadata = BTreeMap::new();
+                            let mut metadata = values.get(sec.as_str()).cloned().unwrap_or_default();
                             metadata.insert("loadable".to_string(), json!(false));
                             symbols.push(ProjectSymbol {
                                 symbol_id: uid,
@@ -648,6 +660,7 @@ fn build_symbols(
         }
     }
 
+    symbols.sort_by(|a, b| a.symbol_id.cmp(&b.symbol_id));
     symbols
 }
 
@@ -691,7 +704,7 @@ fn extract_property_references(
     source_section: &str,
     key: &str,
     value: &str,
-    range: ByteSpan,
+    raw_value: &str,
     value_range: ByteSpan,
     source_symbol_id: &str,
     asset_extensions: &HashSet<String>,
@@ -715,6 +728,17 @@ fn extract_property_references(
     }
     let base_path = resource_load_path.or(consumer_path).unwrap_or(file_path);
 
+    let raw = raw_value.trim();
+    let body = raw.strip_prefix("\"\"\"").and_then(|s| s.strip_suffix("\"\"\"")).map(str::trim).unwrap_or(raw);
+    let precise = body == value;
+    let start = value_range.start_byte + (body.as_ptr() as usize - raw.as_ptr() as usize);
+    let token_range = |name: &str, offset: usize| {
+        if precise && value.get(offset..offset + name.len()) == Some(name) {
+            ByteSpan::new(start + offset, start + offset + name.len())
+        } else {
+            value_range
+        }
+    };
     let push_ref = |out: &mut Vec<ProjectReference>,
                     counts: &mut HashMap<String, usize>,
                     kind: &str,
@@ -722,7 +746,7 @@ fn extract_property_references(
                     target_kind: &str,
                     external: bool,
                     ns: Option<&'static str>| {
-        let ref_id = next_reference_id(counts, source_symbol_id, kind, file_path, &target, consumer_path);
+        let ref_id = next_reference_id(counts, source_symbol_id, kind, file_path, &target);
         out.push(ProjectReference {
             reference_id: ref_id,
             kind: kind.to_string(),
@@ -733,11 +757,11 @@ fn extract_property_references(
             section: Some(section.to_string()),
             source_section: Some(source_section.to_string()),
             value_range: Some(value_range),
-            indirect: None,
+            indirect: (!precise).then_some(true),
             effective: None,
             target,
             target_kind: Some(target_kind.to_string()),
-            range: Some(range),
+            range: Some(value_range),
             external,
             external_namespace: ns.map(str::to_string),
             resolved_symbol_ids: Vec::new(),
@@ -804,10 +828,11 @@ fn extract_property_references(
         key_l.as_str(),
         "alsotriggeraction" | "alsoqueueaction" | "takeresources_triggeractionforeach"
     ) {
-        for (_, raw_target) in split_top_level(value, ",") {
+        for (offset, raw_target) in split_top_level(value, ",") {
             let name = raw_target.trim().split('(').next().unwrap_or("").trim();
             if !name.is_empty() && !name.eq_ignore_ascii_case("NONE") {
                 push_ref(out, counts, "entityRef", name.to_string(), "action", false, None);
+                out.last_mut().unwrap().range = Some(token_range(name, offset + raw_target.find(name).unwrap()));
             }
         }
     }
@@ -879,19 +904,21 @@ fn extract_property_references(
     let unit_key_re = UNIT_KEY_RE.get_or_init(|| {
         Regex::new(r"(?i)(?:convertto|spawnunits?|produceunits?|builtfrom_\d+_name|oncreatespawnunitof|attachments_addnewunits)$").unwrap()
     });
-    if unit_key_re.is_match(key) || (key_l == "name" && sec_l.starts_with("canbuild_")) {
+    if key_l == "unitsspawnedondeath" || unit_key_re.is_match(key) || (key_l == "name" && sec_l.starts_with("canbuild_")) {
         static UNIT_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
         let prefix_re = UNIT_PREFIX_RE
             .get_or_init(|| Regex::new(r"(?i)^(?:unitref\s+)?(?:(?:CUSTOM|CORE|SHARED):)?").unwrap());
-        for (_, raw_target) in split_top_level(value, ",") {
+        for (offset, raw_target) in split_top_level(value, ",") {
             let trimmed = raw_target.trim_start();
             let body = prefix_re.replace(trimmed, "");
             let target = body.split(['*', '(']).next().unwrap_or("").trim();
-            if target.is_empty() || target.eq_ignore_ascii_case("NONE") || target.contains("${") {
+            if target.is_empty() || target.eq_ignore_ascii_case("NONE") {
                 continue;
             }
             let ns = external_namespace(&raw_target);
             push_ref(out, counts, "unitRef", target.to_string(), "unit", ns.is_some(), ns);
+            let skip = raw_target.len() - body.len() + body.find(target).unwrap();
+            out.last_mut().unwrap().range = Some(token_range(target, offset + skip));
         }
     }
 
@@ -960,9 +987,11 @@ fn extract_property_references(
     }
 
     // 7. 资源引用（resourceUse）
-    for target in resource_targets(&key_l, value) {
+    for (offset, target) in resource_targets(&key_l, value) {
         let external = is_builtin_price_type(&target);
+        let range = token_range(&target, offset);
         push_ref(out, counts, "resourceUse", target, "resource", external, None);
+        out.last_mut().unwrap().range = Some(range);
     }
 }
 
@@ -1258,92 +1287,8 @@ fn validate_properties_and_constraints(
             let key_l = prop.key.to_ascii_lowercase();
             by_sec_key.insert((sec_l.clone(), key_l.clone()), prop);
 
-            if prop.value.contains("${") || prop.value.eq_ignore_ascii_case("IGNORE") {
-                continue;
-            }
-
-            // 布尔值校验
-            if STRICT_BOOLEAN_KEYS.contains(&key_l.as_str()) {
-                let vl = prop.value.to_ascii_lowercase();
-                if !matches!(vl.as_str(), "true" | "false" | "0" | "1") {
-                    let mut inp = DiagnosticInput::new(
-                        &config.project_id,
-                        "RWMOD_TYPE_BOOLEAN",
-                        DiagnosticCategory::Type,
-                        DiagnosticSeverity::Error,
-                        format!("属性 [{}] {} 需要布尔值，当前为：{}", prop.section, prop.key, prop.value),
-                    );
-                    inp.path = Some(prop.source_path.clone());
-                    inp.range = Some(prop.range);
-                    inp.details.insert("consumerPath".to_string(), json!(eff.path));
-                    inp.details.insert("section".to_string(), json!(prop.section));
-                    inp.details.insert("key".to_string(), json!(prop.key));
-                    diagnostics.push(create_diagnostic(inp));
-                }
-            }
-
-            // 整数校验
-            if INTEGER_KEYS.contains(&key_l.as_str()) && prop.value.parse::<i64>().is_err() {
-                let mut inp = DiagnosticInput::new(
-                    &config.project_id,
-                    "RWMOD_TYPE_INTEGER",
-                    DiagnosticCategory::Type,
-                    DiagnosticSeverity::Error,
-                    format!("属性 [{}] {} 需要整数，当前为：{}", prop.section, prop.key, prop.value),
-                );
-                inp.path = Some(prop.source_path.clone());
-                inp.range = Some(prop.range);
-                inp.details.insert("consumerPath".to_string(), json!(eff.path));
-                inp.details.insert("section".to_string(), json!(prop.section));
-                inp.details.insert("key".to_string(), json!(prop.key));
-                diagnostics.push(create_diagnostic(inp));
-            }
-
-            // 数值校验
-            if NUMBER_KEYS.contains(&key_l.as_str()) {
-                let cleaned = prop
-                    .value
-                    .strip_suffix("ms")
-                    .or_else(|| prop.value.strip_suffix('s'))
-                    .unwrap_or(&prop.value);
-                if cleaned.parse::<f64>().is_err() {
-                    let mut inp = DiagnosticInput::new(
-                        &config.project_id,
-                        "RWMOD_TYPE_NUMBER",
-                        DiagnosticCategory::Type,
-                        DiagnosticSeverity::Error,
-                        format!("属性 [{}] {} 需要数值，当前为：{}", prop.section, prop.key, prop.value),
-                    );
-                    inp.path = Some(prop.source_path.clone());
-                    inp.range = Some(prop.range);
-                    inp.details.insert("consumerPath".to_string(), json!(eff.path));
-                    inp.details.insert("section".to_string(), json!(prop.section));
-                    inp.details.insert("key".to_string(), json!(prop.key));
-                    diagnostics.push(create_diagnostic(inp));
-                }
-            }
-
-            // 枚举校验
-            if sec_l == "movement" && key_l == "movementtype" {
-                let valid = ["NONE", "LAND", "BUILDING", "AIR", "WATER", "HOVER", "OVER_CLIFF", "OVER_CLIFF_WATER"];
-                if !valid.iter().any(|v| v.eq_ignore_ascii_case(&prop.value)) {
-                    let mut inp = DiagnosticInput::new(
-                        &config.project_id,
-                        "RWMOD_ENUM_INVALID",
-                        DiagnosticCategory::Type,
-                        DiagnosticSeverity::Error,
-                        format!("无效的 movementType：{}", prop.value),
-                    );
-                    inp.path = Some(prop.source_path.clone());
-                    inp.range = Some(prop.range);
-                    inp.engine_fatal = true;
-                    inp.details.insert("consumerPath".to_string(), json!(eff.path));
-                    inp.details.insert("section".to_string(), json!(prop.section));
-                    inp.details.insert("key".to_string(), json!(prop.key));
-                    diagnostics.push(create_diagnostic(inp));
-                }
-            }
         }
+        validation::validate(config,eff,&by_sec_key,is_115,diagnostics);
 
         // 1.15 单位必填属性与建筑占地偏移校验
         if is_115 {
@@ -1439,22 +1384,8 @@ fn validate_properties_and_constraints(
     }
 }
 
-pub fn analyze_project(
-    config: &ProjectConfig,
-    config_files: &[IndexedConfigFile],
-    assets: &[IndexedAsset],
-    include_orphan_asset_diagnostics: bool,
-) -> AnalysisResult {
-    let mut symbols = build_symbols(config_files, assets);
-    let mut symbol_index_by_id: HashMap<String, usize> = HashMap::with_capacity(symbols.len() * 2);
-    let mut tag_names_lower: HashSet<String> = HashSet::new();
-    for (i, s) in symbols.iter().enumerate() {
-        symbol_index_by_id.insert(s.symbol_id.clone(), i);
-        if s.kind == "tag" {
-            tag_names_lower.insert(s.name.to_lowercase());
-        }
-    }
-
+fn declarations(config: &ProjectConfig, config_files: &[IndexedConfigFile], symbols: &[ProjectSymbol], inheritance_only: bool)
+    -> (Vec<ProjectReference>, Vec<ProjectReference>, HashMap<String, usize>, HashSet<String>) {
     let config_by_key: HashMap<String, &IndexedConfigFile> = config_files
         .iter()
         .map(|f| (path_key(&f.path), f))
@@ -1477,7 +1408,6 @@ pub fn analyze_project(
                 "fileInherits",
                 &file.path,
                 &tpl,
-                None,
             );
             raw_refs.push(ProjectReference {
                 reference_id: rid,
@@ -1501,7 +1431,7 @@ pub fn analyze_project(
         }
         for node in &file.document.nodes {
             if let CstNode::Property {
-                base,
+                raw_value,
                 section: Some(sec),
                 key,
                 value,
@@ -1509,6 +1439,7 @@ pub fn analyze_project(
                 ..
             } = node
             {
+                if inheritance_only && (sec != "core" || key != "copyFrom") { continue; }
                 let src_sym = source_symbol_id_for(&file.path, sec);
                 extract_property_references(
                     &mut raw_refs,
@@ -1518,7 +1449,7 @@ pub fn analyze_project(
                     sec,
                     key,
                     value,
-                    base.range,
+                    raw_value,
                     *value_range,
                     &src_sym,
                     &asset_extensions,
@@ -1537,7 +1468,32 @@ pub fn analyze_project(
         .cloned()
         .collect();
     let empty_eff = HashMap::new();
-    let _ = resolve_references(&mut file_refs, &symbols, &empty_eff);
+    let _ = resolve_references(&mut file_refs, symbols, &empty_eff);
+
+    (raw_refs, file_refs, counts, asset_extensions)
+}
+
+pub fn file_inheritance(config: &ProjectConfig, files: &[IndexedConfigFile]) -> Vec<ProjectReference> {
+    declarations(config, files, &build_symbols(files, &[]), true).1
+}
+
+pub fn analyze_project(
+    config: &ProjectConfig,
+    config_files: &[IndexedConfigFile],
+    assets: &[IndexedAsset],
+    include_orphan_asset_diagnostics: bool,
+) -> AnalysisResult {
+    let mut symbols = build_symbols(config_files, assets);
+    let mut symbol_index_by_id: HashMap<String, usize> = HashMap::with_capacity(symbols.len() * 2);
+    let mut tag_names_lower: HashSet<String> = HashSet::new();
+    for (i, s) in symbols.iter().enumerate() {
+        symbol_index_by_id.insert(s.symbol_id.clone(), i);
+        if s.kind == "tag" {
+            tag_names_lower.insert(s.name.to_lowercase());
+        }
+    }
+
+    let (raw_refs, file_refs, mut counts, asset_extensions) = declarations(config, config_files, &symbols, false);
 
     let eff_index = EffectiveIndex {
         config,
@@ -1615,7 +1571,8 @@ pub fn analyze_project(
                             .collect()
                     })
                     .unwrap_or_default();
-                let mut metadata = BTreeMap::new();
+                let mut metadata = symbol_index_by_id.get(&uid)
+                    .map(|&idx| symbols[idx].metadata.clone()).unwrap_or_default();
                 metadata.insert("loadable".to_string(), json!(true));
                 metadata.insert("altNames".to_string(), json!(alt_names));
                 metadata.insert("sourcePath".to_string(), json!(name_prop.source_path));
@@ -1700,7 +1657,27 @@ pub fn analyze_project(
     let mut eff_entries: Vec<&EffectiveResult> = effective_by_entry.values().collect();
     eff_entries.sort_by(|a, b| cmp_en(&a.path, &b.path));
 
-    let mut references = file_refs;
+    let mut references = Vec::new();
+    for mut r in file_refs {
+        if r.external || !r.resolved_symbol_ids.is_empty() {
+            references.push(r);
+            continue;
+        }
+        let mut used = false;
+        for eff in &eff_entries {
+            if eff.inheritance_order.contains(&r.path) {
+                used = true;
+                let mut scoped = r.clone();
+                scoped.consumer_path = Some(eff.path.clone());
+                scoped.reference_id = make_stable_id("reference", &json!({"original": r.reference_id, "consumerPath": eff.path}));
+                references.push(scoped);
+            }
+        }
+        if !used {
+            r.effective = Some(false);
+            references.push(r);
+        }
+    }
     for eff in &eff_entries {
         let mut resource_load_path = eff.path.clone();
         let mut resource_namespace: Option<&'static str> = None;
@@ -1737,7 +1714,7 @@ pub fn analyze_project(
                 &prop.source_section,
                 &prop.key,
                 &prop.value,
-                prop.range,
+                &prop.raw_value,
                 prop.range,
                 &src_sym,
                 &asset_extensions,
@@ -1795,6 +1772,7 @@ pub fn analyze_project(
             &eff.properties,
         ));
     }
+    if config.target.primary.version == "1.15" && config.target.primary.channel.as_str() == "stable" {
     diagnostics.extend(crate::static_advice::collect_static_advice(
         &config.project_id,
         &eff_entries,
@@ -1802,6 +1780,7 @@ pub fn analyze_project(
         &symbols,
         &references,
     ));
+    }
 
     // 未解析引用与大小写不一致诊断
     for r in &references {
@@ -1882,6 +1861,7 @@ pub fn analyze_project(
     }
 
     // 孤立素材诊断（自动排除与同目录 .tmx 配对的地图缩略图 *_map.png）
+    validation::cycles(&config.project_id, &references, &mut diagnostics);
     if include_orphan_asset_diagnostics {
         let mut used_assets: HashSet<&str> = HashSet::new();
         for r in &references {

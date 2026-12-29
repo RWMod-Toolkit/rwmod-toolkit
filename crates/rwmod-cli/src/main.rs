@@ -118,6 +118,7 @@ fn help_catalog() -> Value {
         "get": { "usage": "rwmod get [specId] [--spec-id <id>] [--database <file>]", "summary": "按稳定 ID 读取事实或证据。" },
         "kb check": { "usage": "rwmod kb check [--database <file>]", "summary": "检查只读知识库完整性、版本和记录统计。个人库与配方使用 node rwmod.mjs kb。" },
         "project init": { "usage": "rwmod project init [--project <path>] [--id <projectId>]", "summary": "创建项目配置，已有配置直接返回。" },
+        "project batch": { "usage": "rwmod project batch --requests <file.json|-> [--project <path>]", "summary": "一次读取 1..32 个项目摘要、诊断、素材、有效值和引用请求。" },
         "project summary": { "usage": "rwmod project summary [--project <path>]", "summary": "并行扫描项目并返回哈希与统计摘要。" },
         "project scan": { "usage": "rwmod project scan [--project <path>]", "summary": "扫描项目并返回完整静态索引。" },
         "project diagnose": { "usage": "rwmod project diagnose [--project <path>] [--severity <level>] [--category <category>] [--code <code>] [--path <file>] [--engine-fatal <true|false>] [--summary] [--limit <1..50>] [--offset <n>]", "summary": "分页读取静态诊断，--summary 按严重度和诊断码汇总。" },
@@ -126,7 +127,7 @@ fn help_catalog() -> Value {
         "project assets": { "usage": "rwmod project assets [--project <path>] [--prefix <path>] [--query <text>] [--visual] [--duplicates] [--limit <1..50>] [--offset <n>]", "summary": "分页列出素材，--duplicates 按内容查重，--visual 附加图像尺寸和帧数。" },
         "project asset-visual": { "usage": "rwmod project asset-visual --path <asset> [--project <path>] [--tile-size <n>] [--global-scale <n>] [--max-references <1..1000>]", "summary": "检查指定素材的像素尺寸、图集帧数与各引用处显示尺寸。" },
         "project unit-actions": { "usage": "rwmod project unit-actions [--project <path>] [--path <ini> | --name <unit> | --symbol-id <id>] [--action <sel>] [--timing] [--limit <n>] [--offset <n>]", "summary": "查询单位的静态行动目录、可建造列表或自动触发定时分析。" },
-        "project diff": { "usage": "rwmod project diff --before <path> --after <path>", "summary": "对比两个项目快照的文件、素材、符号、引用、诊断与有效继承属性差异。" },
+        "project diff": { "usage": "rwmod project diff --before <path> [--project <path>]", "summary": "对比两个项目快照的文件、素材、符号、引用、诊断与有效继承属性差异。" },
         "change plan": { "usage": "rwmod change plan --operations <json> --intent <text> [--project <path>] [--explicit-actions <a,b>] [--output <json>] [--preview-only]", "summary": "预演候选文件并校验知识约束与新增诊断，返回计划路径与哈希。" },
         "change inspect": { "usage": "rwmod change inspect --plan <json> [--project <path>] [--path <file>] [--section <name>]", "summary": "查看变更计划的文件哈希、有效继承属性变化与诊断增减。" },
         "change apply": { "usage": "rwmod change apply --plan <json> [--project <path>] [--authorize-write <planHash>]", "summary": "校验计划、知识门禁和项目基线后事务式应用变更并创建历史快照。" },
@@ -151,45 +152,11 @@ fn open_kb(args: &ParsedArgs) -> Result<(KnowledgeStore, PathBuf), CliError> {
 }
 
 fn summarize_project_json(idx: &rwmod_core::ProjectIndex) -> Value {
-    let mut diag_err = 0usize;
-    let mut diag_warn = 0usize;
-    let mut diag_info = 0usize;
-    let mut engine_fatal = 0usize;
-    for d in &idx.diagnostics {
-        match d.severity {
-            rwmod_schema::DiagnosticSeverity::Error => diag_err += 1,
-            rwmod_schema::DiagnosticSeverity::Warning => diag_warn += 1,
-            rwmod_schema::DiagnosticSeverity::Info => diag_info += 1,
-        }
-        if d.engine_fatal == Some(true) {
-            engine_fatal += 1;
-        }
-    }
-    let mut symbols_by_kind: BTreeMap<String, usize> = BTreeMap::new();
-    for s in &idx.symbols {
-        *symbols_by_kind.entry(s.kind.clone()).or_insert(0) += 1;
-    }
-    let mut references_by_kind: BTreeMap<String, usize> = BTreeMap::new();
-    for r in &idx.references {
-        *references_by_kind.entry(r.kind.clone()).or_insert(0) += 1;
-    }
-    json!({
-        "projectId": idx.config.project_id,
-        "projectHash": idx.project_hash,
-        "target": idx.config.target,
-        "configPath": idx.config_path.to_string_lossy(),
-        "root": idx.root.to_string_lossy(),
-        "modRoot": idx.root.to_string_lossy(),
-        "configFileCount": idx.config_files.len(),
-        "assetCount": idx.assets.len(),
-        "symbolCount": idx.symbols.len(),
-        "referenceCount": idx.references.len(),
-        "diagnosticCount": idx.diagnostics.len(),
-        "engineFatalCount": engine_fatal,
-        "diagnosticsBySeverity": { "error": diag_err, "warning": diag_warn, "info": diag_info },
-        "symbolsByKind": symbols_by_kind,
-        "referencesByKind": references_by_kind,
-    })
+    let mut summary=rwmod_core::project_summary(idx);
+    summary["configPath"]=json!(idx.config_path);
+    summary["projectRoot"]=json!(idx.config_path.parent());
+    summary["modRoot"]=json!(idx.root);
+    summary
 }
 
 fn compact_effective_json(res: &rwmod_core::EffectiveResult, sections_only: bool, full: bool) -> Value {
@@ -512,6 +479,38 @@ fn project_path(args: &ParsedArgs) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn check_project_args(sub: Option<&str>, args: &ParsedArgs) -> Result<(), CliError> {
+    let (values, flags): (&[&str], &[&str]) = match sub {
+        Some("diagnose") => (&["path", "severity", "category", "engine-fatal", "code", "limit", "offset"], &["summary"]),
+        Some("assets") => (&["prefix", "query", "limit", "offset"], &["visual", "duplicates"]),
+        Some("refs") => (&["symbol-id", "direction", "target", "path", "kind", "limit", "offset"], &["include-external"]),
+        Some("effective") => (&["path", "section"], &["full", "sections-only"]),
+        Some("diff") => (&["before", "after"], &[]),
+        Some("batch") => (&["requests"], &[]),
+        _ => return Ok(()),
+    };
+    for name in args.options.keys() {
+        if name != "project" && !values.contains(&name.as_str()) {
+            return Err(CliError::Usage(format!("未知选项：--{name}")));
+        }
+    }
+    for name in &args.flags {
+        if !flags.contains(&name.as_str()) {
+            return Err(CliError::Usage(format!("缺少参数或未知标志：--{name}")));
+        }
+    }
+    if args.positionals.len() > usize::from(sub==Some("effective")) {
+        return Err(CliError::Usage("项目查询有多余的位置参数".into()));
+    }
+    if args.opt("severity").is_some_and(|s| !matches!(s,"info"|"warning"|"error")) {
+        return Err(CliError::Usage("--severity 必须为 info、warning、error".into()));
+    }
+    if args.opt("category").is_some_and(|s| !matches!(s,"syntax"|"type"|"reference"|"asset"|"security"|"compatibility"|"probe")) {
+        return Err(CliError::Usage("诊断类别无效".into()));
+    }
+    Ok(())
+}
+
 fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value, CliError> {
     match command {
         "help" => {
@@ -581,6 +580,7 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
             _ => Err(CliError::Usage("原生 kb 支持 check。个人库和配方请使用 node rwmod.mjs kb".to_string())),
         },
         "project" => {
+            check_project_args(sub, args)?;
             let proj = project_path(args);
             match sub {
                 Some("init") => {
@@ -592,6 +592,20 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                         "root": loaded.root.to_string_lossy(),
                         "initialized": loaded.initialized.unwrap_or(false),
                     }))
+                }
+                Some("batch") => {
+                    use std::io::Read;
+                    let file=args.opt("requests").ok_or_else(||CliError::Usage("project batch 需要 --requests <JSON 数组文件>".into()))?;
+                    let input:Box<dyn Read>=if file=="-" {Box::new(std::io::stdin())}else{
+                        Box::new(std::fs::File::open(file).map_err(|e|CliError::Runtime("RWMOD_IO_ERROR".into(),e.to_string()))?)
+                    };
+                    let mut data=Vec::new();
+                    input.take(1_048_577).read_to_end(&mut data).map_err(|e|CliError::Runtime("RWMOD_IO_ERROR".into(),e.to_string()))?;
+                    if data.len()>1_048_576 {return Err(CliError::Usage("批量输入超过 1 MiB".into()));}
+                    let requests=serde_json::from_slice(data.strip_prefix(&[239,187,191]).unwrap_or(&data))
+                        .map_err(|e|CliError::Usage(format!("批量请求 JSON 无效：{e}")))?;
+                    let idx=scan_project(&proj,ScanOptions::default()).map_err(|e|CliError::Runtime(e.code().into(),e.to_string()))?;
+                    rwmod_core::query_batch(&idx,&requests).map_err(|e|CliError::Usage(e.to_string()))
                 }
                 Some("summary") => {
                     let idx = scan_project(&proj, ScanOptions::default())
@@ -678,34 +692,17 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                 Some("refs") => {
                     let idx = scan_project(&proj, ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
-                    let include_ext = args.flags.contains("include-external");
-                    let path_f = args.opt("path");
-                    let target_f = args.opt("target");
-                    let kind_f = args.opt("kind");
-                    let limit = args.opt_usize("limit", 20)?;
-                    let offset = args.opt_usize("offset", 0)?;
-
-                    let filtered: Vec<_> = idx
-                        .references
-                        .into_iter()
-                        .filter(|r| {
-                            (include_ext || !r.external)
-                                && path_f.is_none_or(|p| r.path == p)
-                                && target_f.is_none_or(|t| {
-                                    r.target.to_lowercase().contains(&t.to_lowercase())
-                                })
-                                && kind_f.is_none_or(|k| r.kind == k)
-                        })
-                        .collect();
-                    let total = filtered.len();
-                    let items: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
-                    Ok(json!({
-                        "total": total,
-                        "count": items.len(),
-                        "offset": offset,
-                        "hasMore": offset + items.len() < total,
-                        "items": items,
-                    }))
+                    let query=rwmod_core::ReferenceQuery{
+                        symbol_id:args.opt("symbol-id").map(str::to_owned),
+                        direction:args.opt("direction").map(str::to_owned),
+                        path:args.opt("path").map(str::to_owned),
+                        kind:args.opt("kind").map(str::to_owned),
+                        target:args.opt("target").map(str::to_owned),
+                        include_external:args.flags.contains("include-external"),
+                        limit:Some(args.opt_usize("limit",10)?),
+                        offset:args.opt_usize("offset",0)?,
+                    };
+                    rwmod_core::ReferencePages::default().query(&idx,query).map_err(|e|CliError::Usage(e.to_string()))
                 }
                 Some("assets") => {
                     let idx = scan_project(&proj, ScanOptions::default())
@@ -715,7 +712,7 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                         query: args.opt("query").map(str::to_owned),
                         visual: args.flags.contains("visual"),
                         duplicates: args.flags.contains("duplicates"),
-                        limit: Some(args.opt_usize("limit", 20)?),
+                        limit: Some(args.opt_usize("limit", 10)?),
                         offset: args.opt_usize("offset", 0)?,
                     };
                     rwmod_core::query_assets(&idx, query)
@@ -808,12 +805,10 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                     let before_p = args
                         .opt("before")
                         .ok_or_else(|| CliError::Usage("project diff 必须提供 --before".to_string()))?;
-                    let after_p = args
-                        .opt("after")
-                        .ok_or_else(|| CliError::Usage("project diff 必须提供 --after".to_string()))?;
+                    let after_p = args.opt("after").map(PathBuf::from).unwrap_or(proj);
                     let before_idx = scan_project(Path::new(before_p), ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
-                    let after_idx = scan_project(Path::new(after_p), ScanOptions::default())
+                    let after_idx = scan_project(&after_p, ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
                     let res = diff_project_indexes(&before_idx, &after_idx)
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
@@ -1009,8 +1004,11 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
     }
 }
 
+mod host;
+
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(status)=host::dispatch(&raw) {return status;}
     let json_mode = raw.iter().any(|a| a == "--json");
     let help_mode = raw.iter().any(|a| a == "--help" || a == "-h");
     let groups = ["kb", "project", "change", "history", "sim", "mcp"];
@@ -1119,7 +1117,7 @@ fn main() -> ExitCode {
             if json_mode {
                 println!("{}", canonical_json(&env));
             } else {
-                println!("{}", serde_json::to_string_pretty(&env).unwrap());
+                println!("{}", serde_json::to_string_pretty(&env["data"]).unwrap());
             }
             ExitCode::SUCCESS
         }

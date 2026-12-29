@@ -1,6 +1,5 @@
 //! 零解码图片容器头解析（PNG/APNG、JPEG、GIF、WebP、BMP 像素宽高与动画帧数）。
 
-use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
@@ -199,11 +198,20 @@ fn parse_webp(bytes: &[u8]) -> Option<AssetVisualMetadata> {
     if width == 0 || height == 0 {
         return None;
     }
+    let mut frames = 0;
+    let mut offset = 12;
+    while offset + 8 <= bytes.len() {
+        let len = u32_le(bytes, offset + 4)? as usize;
+        let next = offset.checked_add(8)?.checked_add(len)?.checked_add(len % 2)?;
+        if next > bytes.len() { break; }
+        if &bytes[offset..offset + 4] == b"ANMF" { frames += 1; }
+        offset = next;
+    }
     Some(AssetVisualMetadata {
         format: "webp".to_string(),
         width,
         height,
-        frame_count: 1,
+        frame_count: frames.max(1),
         animated,
     })
 }
@@ -567,12 +575,20 @@ pub fn describe_asset_visual(
             ref_obj.insert("symbolName".to_string(), json!(sym_name));
             ref_obj.insert("propertyKey".to_string(), json!(prop_key));
             ref_obj.insert("usage".to_string(), json!(usage));
+            ref_obj.insert("container".into(),json!(container));
+            ref_obj.insert("tileSizePx".into(),json!(tile_size_px));
+            ref_obj.insert("globalScale".into(),json!(global_scale));
+            ref_obj.insert("effectiveGlobalScale".into(),json!(eff_global_scale));
+            ref_obj.insert("frameWidth".into(),pair_to_json(&exp_fw));
+            ref_obj.insert("frameHeight".into(),pair_to_json(&exp_fh));
+            ref_obj.insert("displayEnd".into(),Value::Null);
+            ref_obj.insert("runtimeRadiusPx".into(),Value::Null);
+            ref_obj.insert("radiusTiles".into(),Value::Null);
+            ref_obj.insert("notes".into(),json!(notes));
 
             let insert_pair =
                 |obj: &mut serde_json::Map<String, Value>, name: &str, pair: &(Option<String>, Option<f64>)| {
-                    if pair.0.is_some() || pair.1.is_some() {
-                        obj.insert(name.to_string(), pair_to_json(pair));
-                    }
+                    obj.insert(name.to_string(), pair_to_json(pair));
                 };
             insert_pair(&mut ref_obj, "totalFrames", &total_frames);
             if exp_fw.0.is_some() {
@@ -602,18 +618,18 @@ pub fn describe_asset_visual(
             insert_pair(&mut anim_obj, "frameEnd", &vis_num_val(&primary, &["animateFrameEnd", "animate_frame_end"]));
             insert_pair(&mut anim_obj, "frameSpeed", &vis_num_val(&primary, &["animateFrameSpeed", "animate_frame_speed"]));
             let looping_v = vis_str_val(&primary, &["animateFrameLooping", "animate_frame_looping"]);
-            if !looping_v["raw"].is_null() {
+            {
                 anim_obj.insert("looping".to_string(), looping_v);
             }
             let ping_pong_v = vis_str_val(&primary, &["animateFramePingPong", "animate_frame_ping_pong", "pingPong"]);
-            if !ping_pong_v["raw"].is_null() {
+            {
                 anim_obj.insert("pingPong".to_string(), ping_pong_v);
             }
             if !anim_obj.is_empty() {
                 ref_obj.insert("animation".to_string(), Value::Object(anim_obj));
             }
 
-            if usage == "effect" {
+            {
                 let mut eff_obj = serde_json::Map::new();
                 insert_pair(&mut eff_obj, "scaleFrom", &eff_scale_from);
                 insert_pair(&mut eff_obj, "scaleTo", &eff_scale_to);
@@ -628,7 +644,7 @@ pub fn describe_asset_visual(
                     ("createWhenOverLiquid", &["createWhenOverLiquid", "create_when_over_liquid"][..]),
                 ] {
                     let v = vis_str_val(&primary, keys);
-                    if !v["raw"].is_null() {
+                    {
                         eff_obj.insert(field.to_string(), v);
                     }
                 }
@@ -660,9 +676,6 @@ pub fn describe_asset_visual(
                 ref_obj.insert("runtimeRadiusPx".to_string(), json!(rr));
                 ref_obj.insert("radiusTiles".to_string(), json!(round_display(rr / tile_size_px)));
             }
-            if !notes.is_empty() {
-                ref_obj.insert("notes".to_string(), json!(notes));
-            }
             references_out.push(Value::Object(ref_obj));
         }
     }
@@ -678,49 +691,6 @@ pub fn describe_asset_visual(
     let truncated = ref_count > max_references;
     references_out.truncate(max_references);
 
-    // 将在多条引用中重复出现的 notes 去重上提到顶层 sharedNotes
-    let mut note_freq: HashMap<String, usize> = HashMap::new();
-    for item in &references_out {
-        if let Some(arr) = item.get("notes").and_then(Value::as_array) {
-            let mut uniq: HashSet<&str> = HashSet::new();
-            for n in arr {
-                if let Some(s) = n.as_str() {
-                    if uniq.insert(s) {
-                        *note_freq.entry(s.to_string()).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-    }
-    let mut shared_notes: Vec<String> = note_freq
-        .into_iter()
-        .filter(|(_, c)| *c >= 2)
-        .map(|(n, _)| n)
-        .collect();
-    shared_notes.sort_by(|a, b| cmp_en(a, b));
-    if !shared_notes.is_empty() {
-        let shared_set: HashSet<&str> = shared_notes.iter().map(String::as_str).collect();
-        for item in &mut references_out {
-            if let Some(obj) = item.as_object_mut() {
-                let remaining: Vec<Value> = obj
-                    .get("notes")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter(|v| v.as_str().is_none_or(|s| !shared_set.contains(s)))
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if remaining.is_empty() {
-                    obj.remove("notes");
-                } else {
-                    obj.insert("notes".to_string(), Value::Array(remaining));
-                }
-            }
-        }
-    }
-
     let mut out = serde_json::Map::new();
     out.insert("path".to_string(), json!(asset.path));
     out.insert("contentHash".to_string(), json!(asset.content_hash));
@@ -730,9 +700,6 @@ pub fn describe_asset_visual(
     out.insert("globalScale".to_string(), json!(global_scale));
     out.insert("referenceCount".to_string(), json!(ref_count));
     out.insert("truncated".to_string(), json!(truncated));
-    if !shared_notes.is_empty() {
-        out.insert("sharedNotes".to_string(), json!(shared_notes));
-    }
     out.insert("references".to_string(), Value::Array(references_out));
     out.insert("warnings".to_string(), json!(warnings));
     Ok(Value::Object(out))

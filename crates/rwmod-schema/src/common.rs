@@ -44,35 +44,10 @@ impl ByteRange {
 
 /// 匹配 JS `left.localeCompare(right, "en")` 在对象键与 ASCII/路径名上的确定性排序。
 pub fn cmp_en(left: &str, right: &str) -> Ordering {
-    // 第一轮：不区分大小写按基础字符顺序比较
-    let mut l_chars = left.chars();
-    let mut r_chars = right.chars();
-    loop {
-        match (l_chars.next(), r_chars.next()) {
-            (None, None) => break,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(lc), Some(rc)) => {
-                let ll = lc.to_ascii_lowercase();
-                let rl = rc.to_ascii_lowercase();
-                if ll != rl {
-                    return ll.cmp(&rl);
-                }
-            }
-        }
-    }
-    // 第二轮：忽略大小写相同时，小写排在大写之前（符合 ICU "en" 默认 caseFirst=lower）
-    for (lc, rc) in left.chars().zip(right.chars()) {
-        if lc != rc {
-            let l_upper = lc.is_uppercase();
-            let r_upper = rc.is_uppercase();
-            if l_upper != r_upper {
-                return if l_upper { Ordering::Greater } else { Ordering::Less };
-            }
-            return lc.cmp(&rc);
-        }
-    }
-    Ordering::Equal
+    // 文件和属性顺序参与项目哈希及稳定标识，必须与英文 ICU 的默认排序一致。
+    static COLLATOR: std::sync::OnceLock<icu_collator::CollatorBorrowed<'static>> = std::sync::OnceLock::new();
+    COLLATOR.get_or_init(|| icu_collator::Collator::try_new(Default::default(), Default::default())
+        .expect("内置 ICU 排序数据不可用")).compare(left, right)
 }
 
 /// 规范化 JSON 序列化：与 `@rwmod/schema` 的 `canonicalJson` 逐字节一致。

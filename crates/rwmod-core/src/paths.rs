@@ -41,9 +41,8 @@ pub fn normalize_relative_path(input: &str) -> Result<String, CoreError> {
 
 /// 路径规范化小写键（用于跨平台大小写冲突与查找）。
 pub fn path_key(path: &str) -> String {
-    normalize_relative_path(path)
-        .unwrap_or_else(|_| path.replace('\\', "/"))
-        .to_lowercase()
+    let relative = normalize_relative_path(path).unwrap_or_else(|_| path.replace('\\', "/"));
+    icu_normalizer::ComposingNormalizer::new_nfc().normalize(&relative).to_lowercase()
 }
 
 pub fn normalize_mutable_project_path(

@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 hex.workspace = true
+# 对齐 Node 22.17 的 CLDR 47 排序，升级由内核维护者核对历史项目哈希和引用次序。
+icu_collator = "~2.0"
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

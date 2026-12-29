@@ -148,6 +148,14 @@ impl McpServer {
                 }
             },
             {
+                "name": "project_batch",
+                "description": "在同一份 Rust 快照上按顺序读取 summary、effective、assets、references 和 diagnostics。",
+                "inputSchema": {
+                    "type":"object","properties":{"projectId":{"type":"string"},"requests":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["op"],"properties":{"op":{"enum":["summary","effective","assets","references","diagnostics"]}}}}},
+                    "required":["projectId","requests"]
+                }
+            },
+            {
                 "name": "project_diagnose",
                 "description": "分页查询白名单项目的静态诊断，summary=true 时按严重度和诊断码汇总。",
                 "inputSchema": {
@@ -189,6 +197,10 @@ impl McpServer {
                     "properties": {
                         "projectId": { "type": "string" },
                         "name": { "type": "string" },
+                        "symbolId": { "type": "string" },
+                        "path": { "type": "string" },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+                        "offset": { "type": "integer", "minimum": 0 },
                         "kind": { "type": "string" }
                     },
                     "required": ["projectId"]
@@ -278,6 +290,8 @@ impl McpServer {
                     "properties": {
                         "projectId": { "type": "string" },
                         "path": { "type": "string" },
+                        "symbolId": { "type": "string" },
+                        "direction": { "enum": ["incoming", "outgoing", "both"] },
                         "target": { "type": "string" },
                         "kind": { "type": "string" },
                         "includeExternal": { "type": "boolean" },
@@ -328,59 +342,23 @@ impl McpServer {
                 let fact = self.open_kb()?.get_fact(spec_id)?;
                 Ok(json!({ "found": fact.is_some(), "fact": fact }))
             }
-            "project_summary" => {
-                let pid = args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
+            "project_summary" | "project_batch" | "project_diagnose" | "list_assets" | "find_references" | "inspect_symbol" => {
+                let pid = args["projectId"].as_str().ok_or_else(||McpError::Message("缺少 projectId 参数".into()))?;
                 let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                let mut err = 0usize;
-                let mut warn = 0usize;
-                let mut info = 0usize;
-                let mut engine_fatal = 0usize;
-                for d in &idx.diagnostics {
-                    match d.severity {
-                        rwmod_schema::DiagnosticSeverity::Error => err += 1,
-                        rwmod_schema::DiagnosticSeverity::Warning => warn += 1,
-                        rwmod_schema::DiagnosticSeverity::Info => info += 1,
+                if idx.config.project_id!=pid {return Err(McpError::Message("项目标识与白名单不一致".into()));}
+                Ok(match name {
+                    "project_summary" => {
+                        let mut result=rwmod_core::project_summary(&idx);
+                        result["configPath"]=json!(idx.config_path);
+                        result["modRoot"]=json!(idx.root);
+                        result
                     }
-                    if d.engine_fatal == Some(true) {
-                        engine_fatal += 1;
-                    }
-                }
-                let mut symbols_by_kind: BTreeMap<String, usize> = BTreeMap::new();
-                for s in &idx.symbols {
-                    *symbols_by_kind.entry(s.kind.clone()).or_insert(0) += 1;
-                }
-                let mut references_by_kind: BTreeMap<String, usize> = BTreeMap::new();
-                for r in &idx.references {
-                    *references_by_kind.entry(r.kind.clone()).or_insert(0) += 1;
-                }
-                Ok(json!({
-                    "projectId": idx.config.project_id,
-                    "projectHash": idx.project_hash,
-                    "target": idx.config.target,
-                    "configPath": idx.config_path.to_string_lossy(),
-                    "modRoot": idx.root.to_string_lossy(),
-                    "configFileCount": idx.config_files.len(),
-                    "assetCount": idx.assets.len(),
-                    "symbolCount": idx.symbols.len(),
-                    "referenceCount": idx.references.len(),
-                    "diagnosticCount": idx.diagnostics.len(),
-                    "engineFatalCount": engine_fatal,
-                    "diagnosticsBySeverity": { "error": err, "warning": warn, "info": info },
-                    "symbolsByKind": symbols_by_kind,
-                    "referencesByKind": references_by_kind,
-                }))
-            }
-            "project_diagnose" => {
-                let pid = args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
-                let query = serde_json::from_value(args.clone())?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                Ok(rwmod_core::query_diagnostics(&idx, query)?)
+                    "project_batch"=>rwmod_core::query_batch(&idx,&args["requests"])?,
+                    "project_diagnose"=>rwmod_core::query_diagnostics(&idx,serde_json::from_value(args.clone())?)?,
+                    "list_assets"=>rwmod_core::query_assets(&idx,serde_json::from_value(args.clone())?)?,
+                    "find_references"=>rwmod_core::ReferencePages::default().query(&idx,serde_json::from_value(args.clone())?)?,
+                    _=>rwmod_core::query_symbols(&idx,serde_json::from_value(args.clone())?)?,
+                })
             }
             "resolve_effective" => {
                 let pid = args
@@ -485,25 +463,6 @@ impl McpServer {
                     "properties": props,
                     "diagnostics": eff.diagnostics,
                 }))
-            }
-            "inspect_symbol" => {
-                let pid = args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
-                let name = args.get("name").and_then(Value::as_str);
-                let kind = args.get("kind").and_then(Value::as_str);
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                let items: Vec<_> = idx
-                    .symbols
-                    .into_iter()
-                    .filter(|s| {
-                        name.is_none_or(|n| s.name.eq_ignore_ascii_case(n))
-                            && kind.is_none_or(|k| s.kind == k)
-                    })
-                    .take(50)
-                    .collect();
-                Ok(json!({ "count": items.len(), "items": items }))
             }
             "prepare_change_plan" => {
                 let pid = args
@@ -717,51 +676,6 @@ impl McpServer {
                     global_scale,
                     max_refs,
                 )?)
-            }
-            "find_references" => {
-                let pid = args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                let include_ext = args
-                    .get("includeExternal")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let path_f = args.get("path").and_then(Value::as_str);
-                let target_f = args.get("target").and_then(Value::as_str);
-                let kind_f = args.get("kind").and_then(Value::as_str);
-                let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(20) as usize;
-                let offset = args.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                let filtered: Vec<_> = idx
-                    .references
-                    .into_iter()
-                    .filter(|r| {
-                        (include_ext || !r.external)
-                            && path_f.is_none_or(|p| r.path == p)
-                            && target_f
-                                .is_none_or(|t| r.target.to_lowercase().contains(&t.to_lowercase()))
-                            && kind_f.is_none_or(|k| r.kind == k)
-                    })
-                    .collect();
-                let total = filtered.len();
-                let items: Vec<_> = filtered.into_iter().skip(offset).take(limit).collect();
-                Ok(json!({
-                    "total": total,
-                    "count": items.len(),
-                    "offset": offset,
-                    "hasMore": offset + items.len() < total,
-                    "items": items,
-                }))
-            }
-            "list_assets" => {
-                let pid = args
-                    .get("projectId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
-                let query = serde_json::from_value(args.clone())?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                Ok(rwmod_core::query_assets(&idx, query)?)
             }
             other => Err(McpError::Message(format!("未知 MCP 工具：{other}"))),
         }

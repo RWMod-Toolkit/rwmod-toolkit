@@ -2,8 +2,8 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -78,10 +78,40 @@ function packageRoots() {
   return existsSync(join(visual, "package.json")) ? [...packages, visual] : packages;
 }
 
+function installCommand(directory) {
+  if (process.platform !== "win32") throw new Error("--bin-dir 仅用于 Windows 命令入口");
+  const binary = join(root, "bin", "rwmod.exe");
+  if (!existsSync(binary)) throw new Error("安装目录缺少 Rust CLI");
+  const target = resolve(directory, "rwmod.cmd");
+  const script = ['@echo off', 'setlocal', 'set "RWMOD_NODE=' + process.execPath + '"', '"' + binary + '" %*', ''].join("\r\n");
+  const prior = existsSync(target) ? readFileSync(target, "utf8") : "";
+  if (prior === script) return;
+  const old = '"'+process.execPath+'" "'+join(root, ".local", "dev-entry.mjs")+'" %*';
+  if (prior && prior.replaceAll("\r","").trim() !== "@echo off\n" + old &&
+      !(prior.startsWith('@echo off\r\nsetlocal\r\nset "RWMOD_NODE=') && prior.endsWith('"' + binary + '" %*\r\n'))) {
+    throw new Error("目标已存在其它命令：" + target);
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  const temp = target + ".tmp-" + process.pid;
+  try {
+    writeFileSync(temp, script, { flag: "wx" });
+    renameSync(temp, target);
+  } finally { rmSync(temp, { force: true }); }
+}
+
 function install(args) {
-  const skillsOption = args.length === 0 ? undefined : args.length === 2 && args[0] === "--skills-dir" ? args[1] : null;
-  if (skillsOption === null) throw new Error("用法：node rwmod.mjs install [--skills-dir <.agents/skills>]");
+  const options = new Map();
+  for (let i = 0; i < args.length; i += 2) {
+    if (!["--skills-dir", "--bin-dir"].includes(args[i]) || !args[i+1] || args[i+1].startsWith("--") || options.has(args[i])) {
+      throw new Error("用法：rwmod install [--skills-dir <.agents/skills>] [--bin-dir <命令目录>]");
+    }
+    options.set(args[i], args[i+1]);
+  }
+  const skillsOption = options.get("--skills-dir");
   if (!portable) {
+    const native = run(process.execPath, ["scripts/build-native.mjs"], { stdio: "inherit" });
+    if (native.error) throw native.error;
+    if (native.status !== 0) throw new Error("无法安装 Rust 内核");
     const packages = packageRoots();
     const dependencyFingerprint = fingerprint([join(root, "package.json"), join(root, "pnpm-lock.yaml"), join(root, "pnpm-workspace.yaml"), ...packages.map((path) => join(path, "package.json"))]);
     const dependencyStamp = join(root, "node_modules", ".rwmod-install-stamp");
@@ -106,6 +136,7 @@ function install(args) {
     const result = run(process.execPath, [cliEntry, "skill", "install", "--source", join(root, "skills"), "--agents-dir", skillsOption, "--force", "--json"], { cwd: process.cwd(), stdio: "inherit" });
     if (result.status !== 0) throw new Error("Agent Skill 安装失败");
   }
+  if (options.has("--bin-dir")) installCommand(options.get("--bin-dir"));
 }
 
 const args = process.argv.slice(2);
