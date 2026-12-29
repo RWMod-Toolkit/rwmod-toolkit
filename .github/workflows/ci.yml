@@ -46,7 +46,7 @@ jobs:
           pnpm --filter @rwmod/parser exec vitest run src/parser.test.ts
           pnpm --filter @rwmod/schema exec vitest run src/schema.test.ts
           pnpm --filter @rwmod/core exec vitest run src/project-lock.test.ts src/artifacts.test.ts src/config-move.test.ts src/simulator-operation.test.ts
-          pnpm --filter @rwmod/core exec vitest run src/core.test.ts -t "事务历史恢复|自动回滚|历史恢复拒绝|binaryOverwrite"
+          pnpm --filter @rwmod/core exec vitest run src/core.test.ts -t "事务历史恢复|自动回滚|历史恢复拒绝|binaryOverwrite|按实际注册顺序"
           pnpm --filter @rwmod/visual exec vitest run src/operations.test.ts src/pixels.test.ts src/history.test.ts
           pnpm --filter @rwmod/mcp exec vitest run src/visual-session.test.ts -t listTools
           pnpm --filter @rwmod/cli exec vitest run src/cli.test.ts -t "稳定 JSON 信封|哈希计划"

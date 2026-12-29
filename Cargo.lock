@@ -850,6 +850,7 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "rwmod-core",
+ "rwmod-kb",
  "rwmod-parser",
  "rwmod-schema",
  "serde",

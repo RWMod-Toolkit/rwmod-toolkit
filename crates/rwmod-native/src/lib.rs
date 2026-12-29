@@ -16,6 +16,49 @@ fn encode(v: &impl serde::Serialize) -> Result<String> {
 }
 
 #[napi]
+pub struct NativeKnowledge(Option<rwmod_kb::KnowledgeStore>);
+
+impl NativeKnowledge {
+    fn store(&self) -> Result<&rwmod_kb::KnowledgeStore> {
+        self.0.as_ref().ok_or_else(|| error("知识索引已关闭"))
+    }
+}
+
+#[napi]
+impl NativeKnowledge {
+    #[napi(constructor)]
+    pub fn new(path: String, check: bool) -> Result<Self> {
+        let store = rwmod_kb::KnowledgeStore::open(std::path::Path::new(&path)).map_err(error)?;
+        if check && !store.quick_check().map_err(error)? {
+            return Err(error("数据库完整性校验失败"));
+        }
+        Ok(Self(Some(store)))
+    }
+    #[napi]
+    pub fn version(&self) -> Result<i64> {
+        self.store()?.data_version().map_err(error)
+    }
+    #[napi]
+    pub fn query(&self, input: String) -> Result<String> {
+        let query = serde_json::from_str(&input).map_err(error)?;
+        encode(&self.store()?.query(query).map_err(error)?)
+    }
+    #[napi]
+    pub fn facts(&self, identifiers: Vec<String>) -> Result<String> {
+        encode(
+            &self
+                .store()?
+                .facts_by_identifiers::<serde_json::Value>(&identifiers)
+                .map_err(error)?,
+        )
+    }
+    #[napi]
+    pub fn close(&mut self) {
+        self.0.take();
+    }
+}
+
+#[napi]
 pub fn parse_document(source: Uint8Array) -> String {
     let doc = parse_rwmod(&source);
     json!({

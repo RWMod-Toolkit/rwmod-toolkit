@@ -1,9 +1,11 @@
 //! 只读 SQLite FTS5 知识库检索与官方知识库自动发现。
 //! 直接读取与 `@rwmod/kb` 完全兼容的 `rwmod.db`（application_id=1381453135, user_version=2）。
 
+use rusqlite::OptionalExtension;
 use rusqlite::{params_from_iter, Connection, OpenFlags};
 use rwmod_schema::{ConflictRecord, EvidenceRecord, FactRecord, SourceRecord};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -21,39 +23,40 @@ pub enum KbError {
     Json(#[from] serde_json::Error),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Pagination {
-    pub total: usize,
-    pub count: usize,
-    pub offset: usize,
-    pub has_more: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_offset: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SearchResult {
-    #[serde(flatten)]
-    pub page: Pagination,
-    pub items: Vec<FactRecord>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SourceResult {
-    #[serde(flatten)]
-    pub page: Pagination,
-    pub items: Vec<SourceRecord>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EvidenceResult {
-    #[serde(flatten)]
-    pub page: Pagination,
-    pub items: Vec<EvidenceRecord>,
+#[derive(Deserialize)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum KnowledgeQuery {
+    SearchKnowledge {
+        query: String,
+        status: Option<String>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    },
+    GetFact {
+        spec_id: String,
+    },
+    GetEvidence {
+        evidence_id: Option<String>,
+        fact_id: Option<String>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    },
+    ListKnowledgeSources {
+        kind: Option<String>,
+        redistribution: Option<String>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    },
+    CompareKnowledgeSources {
+        spec_id: String,
+        limit: Option<usize>,
+        offset: Option<usize>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,7 +82,9 @@ pub fn resolve_official_knowledge_paths(
         let root = db.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         return Ok(OfficialKnowledgePaths {
             rwmod_code_table_directory: root.join("rustedwarfare-rwmod"),
-            data_manifest_path: root.join("rustedwarfare-rwmod").join("DataBaseManifest.json"),
+            data_manifest_path: root
+                .join("rustedwarfare-rwmod")
+                .join("DataBaseManifest.json"),
             root_directory: root,
             database_path: db.to_path_buf(),
         });
@@ -90,7 +95,9 @@ pub fn resolve_official_knowledge_paths(
         let root = db.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         return Ok(OfficialKnowledgePaths {
             rwmod_code_table_directory: root.join("rustedwarfare-rwmod"),
-            data_manifest_path: root.join("rustedwarfare-rwmod").join("DataBaseManifest.json"),
+            data_manifest_path: root
+                .join("rustedwarfare-rwmod")
+                .join("DataBaseManifest.json"),
             root_directory: root,
             database_path: db,
         });
@@ -101,7 +108,9 @@ pub fn resolve_official_knowledge_paths(
         if has_super_code_table(&root) {
             return Ok(OfficialKnowledgePaths {
                 rwmod_code_table_directory: root.join("rustedwarfare-rwmod"),
-                data_manifest_path: root.join("rustedwarfare-rwmod").join("DataBaseManifest.json"),
+                data_manifest_path: root
+                    .join("rustedwarfare-rwmod")
+                    .join("DataBaseManifest.json"),
                 database_path: root.join("rwmod.db"),
                 root_directory: root,
             });
@@ -178,6 +187,7 @@ impl KnowledgeStore {
             ))
         })?;
 
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let user_ver: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if app_id != APPLICATION_ID || user_ver != USER_VERSION {
@@ -203,227 +213,245 @@ impl KnowledgeStore {
     pub fn counts(&self) -> Result<BTreeMap<String, usize>, KbError> {
         let mut out = BTreeMap::new();
         for table in ["facts", "evidence", "sources", "conflicts"] {
-            let count: i64 = self
-                .conn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
+            let count: i64 =
+                self.conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
             out.insert(table.to_string(), count as usize);
         }
         Ok(out)
     }
 
-    pub fn search(
-        &self,
-        query: &str,
-        limit: Option<usize>,
-        offset: Option<usize>,
-        status: Option<&str>,
-    ) -> Result<SearchResult, KbError> {
-        let limit = limit.unwrap_or(10);
-        if !(1..=50).contains(&limit) {
-            return Err(KbError::Message("limit 必须是 1 到 50 的整数".to_string()));
-        }
-        let offset = offset.unwrap_or(0);
-        let fts = fts_query(query)?;
-
-        let (total, items) = if let Some(st) = status {
-            let total: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM fact_fts ft JOIN facts f ON f.spec_id = ft.spec_id WHERE fact_fts MATCH ?1 AND f.status = ?2",
-                [&fts, st],
-                |r| r.get(0),
-            )?;
-            let mut stmt = self.conn.prepare(
-                "SELECT f.record_json FROM fact_fts ft JOIN facts f ON f.spec_id = ft.spec_id
-                 WHERE fact_fts MATCH ?1 AND f.status = ?2
-                 ORDER BY bm25(fact_fts), f.spec_id LIMIT ?3 OFFSET ?4",
-            )?;
-            let rows = stmt
-                .query_map(rusqlite::params![fts, st, limit as i64, offset as i64], |r| {
-                    r.get::<_, String>(0)
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            let items = rows
-                .into_iter()
-                .map(|raw| serde_json::from_str::<FactRecord>(&raw))
-                .collect::<Result<Vec<_>, _>>()?;
-            (total as usize, items)
-        } else {
-            let total: i64 = self.conn.query_row(
-                "SELECT COUNT(*) FROM fact_fts ft JOIN facts f ON f.spec_id = ft.spec_id WHERE fact_fts MATCH ?1",
-                [&fts],
-                |r| r.get(0),
-            )?;
-            let mut stmt = self.conn.prepare(
-                "SELECT f.record_json FROM fact_fts ft JOIN facts f ON f.spec_id = ft.spec_id
-                 WHERE fact_fts MATCH ?1
-                 ORDER BY bm25(fact_fts), f.spec_id LIMIT ?2 OFFSET ?3",
-            )?;
-            let rows = stmt
-                .query_map(rusqlite::params![fts, limit as i64, offset as i64], |r| {
-                    r.get::<_, String>(0)
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            let items = rows
-                .into_iter()
-                .map(|raw| serde_json::from_str::<FactRecord>(&raw))
-                .collect::<Result<Vec<_>, _>>()?;
-            (total as usize, items)
-        };
-
-        let count = items.len();
-        let has_more = offset + count < total;
-        Ok(SearchResult {
-            page: Pagination {
-                total,
-                count,
-                offset,
-                has_more,
-                next_offset: if has_more { Some(offset + count) } else { None },
-            },
-            items,
-        })
+    pub fn data_version(&self) -> Result<i64, KbError> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA data_version", [], |r| r.get(0))?)
     }
 
-    pub fn get_fact(&self, spec_id: &str) -> Result<Option<FactRecord>, KbError> {
-        let mut stmt = self
+    fn record<T: serde::de::DeserializeOwned>(raw: &str) -> Result<Value, KbError> {
+        let record: Value = serde_json::from_str(raw)?;
+        T::deserialize(&record)?;
+        Ok(record)
+    }
+
+    fn records<T: serde::de::DeserializeOwned>(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<Value>, KbError> {
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let rows = statement.query_map(args, |row| row.get::<_, String>(0))?;
+        rows.map(|row| Self::record::<T>(&row?)).collect()
+    }
+
+    fn fact(&self, id: &str) -> Result<Option<Value>, KbError> {
+        let raw = self
             .conn
-            .prepare("SELECT record_json FROM facts WHERE spec_id = ?1")?;
-        let mut rows = stmt.query([spec_id])?;
-        if let Some(row) = rows.next()? {
-            let raw: String = row.get(0)?;
-            Ok(Some(serde_json::from_str(&raw)?))
-        } else {
-            Ok(None)
+            .query_row(
+                "SELECT record_json FROM facts WHERE spec_id=?1",
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?;
+        raw.map(|s| Self::record::<FactRecord>(&s)).transpose()
+    }
+
+    // 只拼接内置 SQL 片段。分页和总数使用同一过滤条件，原始记录留给宿主的严格模式校验。
+    fn page<T: serde::de::DeserializeOwned>(
+        &self,
+        select: &str,
+        from: &str,
+        order: &str,
+        params: &[&str],
+        limit: Option<usize>,
+        offset: Option<usize>,
+    ) -> Result<Value, KbError> {
+        let limit = limit.unwrap_or(10);
+        let offset = offset.unwrap_or(0);
+        if !(1..=50).contains(&limit) || offset > i32::MAX as usize {
+            return Err(KbError::Message(
+                "limit 必须是 1 到 50 的整数，offset 必须是 0 到 2147483647 的整数".into(),
+            ));
         }
+        let total: usize = self.conn.query_row(
+            &format!("SELECT count(*) FROM {from}"),
+            params_from_iter(params),
+            |r| r.get(0),
+        )?;
+        let mut bindings: Vec<&dyn rusqlite::ToSql> =
+            params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        bindings.push(&limit);
+        bindings.push(&offset);
+        let items = self.records::<T>(
+            &format!("SELECT {select} FROM {from} ORDER BY {order} LIMIT ? OFFSET ?"),
+            bindings.as_slice(),
+        )?;
+        let end = offset + items.len();
+        let mut result = json!({"total":total,"count":items.len(),"offset":offset,"items":items,"hasMore":end<total});
+        if end < total {
+            result["nextOffset"] = json!(end);
+        }
+        Ok(result)
+    }
+
+    pub fn query(&self, query: KnowledgeQuery) -> Result<Value, KbError> {
+        use KnowledgeQuery::*;
+        match query {
+            SearchKnowledge {
+                query,
+                status,
+                limit,
+                offset,
+            } => {
+                let fts = fts_query(&query)?;
+                let mut from =
+                    "fact_fts ft JOIN facts f ON f.spec_id=ft.spec_id WHERE fact_fts MATCH ?"
+                        .to_owned();
+                let mut params = vec![fts.as_str()];
+                if let Some(s) = status.as_deref() {
+                    if !matches!(
+                        s,
+                        "candidate"
+                            | "conflicted"
+                            | "reviewed"
+                            | "confirmed"
+                            | "rejected"
+                            | "deprecated"
+                    ) {
+                        return Err(KbError::Message("无效的事实状态".into()));
+                    }
+                    from.push_str(" AND f.status=?");
+                    params.push(s);
+                }
+                self.page::<FactRecord>(
+                    "f.record_json",
+                    &from,
+                    "bm25(fact_fts), f.spec_id",
+                    &params,
+                    limit,
+                    offset,
+                )
+            }
+            GetFact { spec_id } => {
+                let fact = self.fact(&spec_id)?;
+                Ok(json!({"found":fact.is_some(),"fact":fact}))
+            }
+            GetEvidence {
+                evidence_id,
+                fact_id,
+                limit,
+                offset,
+            } => {
+                let (column, value) = match (evidence_id, fact_id) {
+                    (Some(id), None) => ("evidence_id", id),
+                    (None, Some(id)) => ("fact_id", id),
+                    _ => {
+                        return Err(KbError::Message(
+                            "必须且只能提供 evidenceId 或 factId 之一".into(),
+                        ))
+                    }
+                };
+                self.page::<EvidenceRecord>(
+                    "record_json",
+                    &format!("evidence WHERE {column}=?"),
+                    "evidence_id",
+                    &[&value],
+                    limit,
+                    offset,
+                )
+            }
+            ListKnowledgeSources {
+                kind,
+                redistribution,
+                limit,
+                offset,
+            } => {
+                let mut from = "sources WHERE 1".to_owned();
+                let mut params = vec![];
+                if let Some(k) = kind.as_deref() {
+                    if !matches!(
+                        k,
+                        "wiki"
+                            | "codeTableText"
+                            | "codeTableJson"
+                            | "rwiniPlugin"
+                            | "rustAssistantTables"
+                            | "rwmodCodeTable"
+                            | "xls"
+                            | "tutorial"
+                            | "thirdPartyReconstruction"
+                            | "codegraphSymbol"
+                            | "localReverse"
+                    ) {
+                        return Err(KbError::Message("无效的来源类型".into()));
+                    }
+                    from.push_str(" AND kind=?");
+                    params.push(k);
+                }
+                if let Some(r) = redistribution.as_deref() {
+                    if !matches!(r, "allowed" | "metadataOnly" | "localOnly") {
+                        return Err(KbError::Message("无效的再分发范围".into()));
+                    }
+                    from.push_str(" AND json_extract(record_json,'$.redistribution')=?");
+                    params.push(r);
+                }
+                self.page::<SourceRecord>("record_json", &from, "source_id", &params, limit, offset)
+            }
+            CompareKnowledgeSources {
+                spec_id,
+                limit,
+                offset,
+            } => {
+                let fact = self.fact(&spec_id)?;
+                let mut result = self.page::<SourceRecord>(
+                    "s.record_json",
+                    "sources s JOIN (SELECT DISTINCT source_id FROM evidence WHERE fact_id=?) e ON e.source_id=s.source_id",
+                    "s.source_id", &[&spec_id], limit, offset,
+                )?;
+                for source in result["items"].as_array_mut().unwrap() {
+                    let id = source["sourceId"]
+                        .as_str()
+                        .ok_or_else(|| KbError::Message("来源缺少 sourceId".into()))?;
+                    let evidence = self.records::<EvidenceRecord>("SELECT record_json FROM evidence WHERE fact_id=? AND source_id=? ORDER BY evidence_id",[&spec_id,id])?;
+                    *source = json!({"source":source,"evidence":evidence});
+                }
+                result["found"] = json!(fact.is_some());
+                result["fact"] = json!(fact);
+                result["specId"] = json!(spec_id);
+                result["conflicts"] = Value::Array(self.records::<ConflictRecord>(
+                    "SELECT record_json FROM conflicts WHERE fact_id=? ORDER BY conflict_id",
+                    [spec_id],
+                )?);
+                Ok(result)
+            }
+        }
+    }
+
+    pub fn facts_by_identifiers<T: serde::de::DeserializeOwned>(
+        &self,
+        identifiers: &[String],
+    ) -> Result<Vec<T>, KbError> {
+        let mut seen = HashSet::new();
+        let unique: Vec<_> = identifiers
+            .iter()
+            .map(|s| s.to_lowercase())
+            .filter(|s| seen.insert(s.clone()))
+            .collect();
+        let mut facts = vec![];
+        for chunk in unique.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let mut stmt=self.conn.prepare(&format!("SELECT record_json FROM facts WHERE lower(original_identifier) IN ({placeholders}) ORDER BY spec_id"))?;
+            for row in stmt.query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))? {
+                facts.push(serde_json::from_str(&row?)?);
+            }
+        }
+        Ok(facts)
     }
 
     pub fn find_facts_by_identifiers(
         &self,
         identifiers: &[String],
     ) -> Result<Vec<FactRecord>, KbError> {
-        let mut unique: Vec<String> = identifiers
-            .iter()
-            .map(|s| s.to_ascii_lowercase())
-            .collect();
-        unique.sort();
-        unique.dedup();
-
-        let mut facts = Vec::new();
-        for chunk in unique.chunks(500) {
-            let placeholders = vec!["?"; chunk.len()].join(",");
-            let sql = format!(
-                "SELECT record_json FROM facts WHERE lower(original_identifier) IN ({placeholders}) ORDER BY spec_id"
-            );
-            let mut stmt = self.conn.prepare(&sql)?;
-            let rows = stmt
-                .query_map(params_from_iter(chunk.iter()), |r| r.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            for raw in rows {
-                facts.push(serde_json::from_str(&raw)?);
-            }
-        }
-        Ok(facts)
-    }
-
-    pub fn get_evidence(&self, evidence_id: &str) -> Result<Option<EvidenceRecord>, KbError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT record_json FROM evidence WHERE evidence_id = ?1")?;
-        let mut rows = stmt.query([evidence_id])?;
-        if let Some(row) = rows.next()? {
-            let raw: String = row.get(0)?;
-            Ok(Some(serde_json::from_str(&raw)?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    pub fn list_evidence_for_fact(
-        &self,
-        fact_id: &str,
-        limit: Option<usize>,
-        offset: Option<usize>,
-    ) -> Result<EvidenceResult, KbError> {
-        let limit = limit.unwrap_or(10);
-        let offset = offset.unwrap_or(0);
-        let total: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM evidence WHERE fact_id = ?1",
-            [fact_id],
-            |r| r.get(0),
-        )?;
-        let mut stmt = self.conn.prepare(
-            "SELECT record_json FROM evidence WHERE fact_id = ?1 ORDER BY evidence_id LIMIT ?2 OFFSET ?3",
-        )?;
-        let rows = stmt
-            .query_map(rusqlite::params![fact_id, limit as i64, offset as i64], |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let items = rows
-            .into_iter()
-            .map(|raw| serde_json::from_str::<EvidenceRecord>(&raw))
-            .collect::<Result<Vec<_>, _>>()?;
-        let count = items.len();
-        let total = total as usize;
-        let has_more = offset + count < total;
-        Ok(EvidenceResult {
-            page: Pagination {
-                total,
-                count,
-                offset,
-                has_more,
-                next_offset: if has_more { Some(offset + count) } else { None },
-            },
-            items,
-        })
-    }
-
-    pub fn list_sources(
-        &self,
-        limit: Option<usize>,
-        offset: Option<usize>,
-    ) -> Result<SourceResult, KbError> {
-        let limit = limit.unwrap_or(10);
-        let offset = offset.unwrap_or(0);
-        let total: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM sources", [], |r| r.get(0))?;
-        let mut stmt = self.conn.prepare(
-            "SELECT record_json FROM sources ORDER BY source_id LIMIT ?1 OFFSET ?2",
-        )?;
-        let rows = stmt
-            .query_map(rusqlite::params![limit as i64, offset as i64], |r| {
-                r.get::<_, String>(0)
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        let items = rows
-            .into_iter()
-            .map(|raw| serde_json::from_str::<SourceRecord>(&raw))
-            .collect::<Result<Vec<_>, _>>()?;
-        let count = items.len();
-        let total = total as usize;
-        let has_more = offset + count < total;
-        Ok(SourceResult {
-            page: Pagination {
-                total,
-                count,
-                offset,
-                has_more,
-                next_offset: if has_more { Some(offset + count) } else { None },
-            },
-            items,
-        })
-    }
-
-    pub fn list_conflicts_for_fact(&self, fact_id: &str) -> Result<Vec<ConflictRecord>, KbError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT record_json FROM conflicts WHERE fact_id = ?1 ORDER BY conflict_id")?;
-        let rows = stmt
-            .query_map([fact_id], |r| r.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows.into_iter()
-            .map(|raw| serde_json::from_str::<ConflictRecord>(&raw).map_err(KbError::from))
-            .collect()
+        self.facts_by_identifiers(identifiers)
     }
 }
 
@@ -446,11 +474,29 @@ mod tests {
         }
         let store = KnowledgeStore::open(&db_path).expect("open official rwmod.db");
         assert!(store.quick_check().expect("quick_check"));
-        let res = store.search("maxHp", Some(5), Some(0), None).expect("search");
-        assert!(res.page.total > 0);
-        assert!(res
-            .items
+        let run = |v| store.query(serde_json::from_value(v).unwrap()).unwrap();
+        let res = run(json!({"op":"search_knowledge","query":"maxHp","limit":5}));
+        let fact = res["items"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|f| f.original_identifier.eq_ignore_ascii_case("maxHp")));
+            .find(|f| {
+                f["originalIdentifier"]
+                    .as_str()
+                    .unwrap()
+                    .eq_ignore_ascii_case("maxHp")
+            })
+            .unwrap();
+        let comparison = run(json!({"op":"compare_knowledge_sources","specId":fact["specId"]}));
+        assert_eq!(&comparison["fact"], fact);
+        let source = &comparison["items"][0]["source"];
+        let sources = run(
+            json!({"op":"list_knowledge_sources","kind":source["kind"],"redistribution":source["redistribution"]}),
+        );
+        assert!(sources["items"].as_array().unwrap().contains(source));
+        let evidence = &comparison["items"][0]["evidence"][0];
+        let by_id = run(json!({"op":"get_evidence","evidenceId":evidence["evidenceId"]}));
+        assert_eq!(&by_id["items"][0], evidence);
+        assert_eq!(by_id["total"], 1);
     }
 }

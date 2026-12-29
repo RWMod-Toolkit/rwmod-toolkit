@@ -76,6 +76,9 @@ importers:
 
   packages/kb:
     dependencies:
+      '@rwmod/parser':
+        specifier: workspace:*
+        version: link:../parser
       '@rwmod/schema':
         specifier: workspace:*
         version: link:../schema

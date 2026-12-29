@@ -9,7 +9,7 @@ use rwmod_core::{
     ApplyChangeResult, EffectiveIndex, EffectiveLookups, ProjectUnitActionsQuery, ScanOptions,
     DEFAULT_TILE_SIZE_PX,
 };
-use rwmod_kb::{resolve_official_knowledge_paths, KnowledgeStore};
+use rwmod_kb::{resolve_official_knowledge_paths, KnowledgeQuery, KnowledgeStore};
 use rwmod_mcp::McpServer;
 use rwmod_schema::{canonical_json, ChangeOperation, ChangePlan, SCHEMA_VERSION};
 use serde_json::{json, Value};
@@ -487,6 +487,7 @@ fn check_project_args(sub: Option<&str>, args: &ParsedArgs) -> Result<(), CliErr
         Some("effective") => (&["path", "section"], &["full", "sections-only"]),
         Some("diff") => (&["before", "after"], &[]),
         Some("batch") => (&["requests"], &[]),
+        Some("pack") => (&["output"], &[]),
         _ => return Ok(()),
     };
     for name in args.options.keys() {
@@ -523,44 +524,25 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
             }
             Ok(catalog)
         }
-        "search" => {
-            let query = args
-                .opt("query")
-                .or_else(|| args.positionals.first().map(String::as_str))
-                .ok_or_else(|| CliError::Usage("search 需要提供查询文本".to_string()))?;
-            let limit = args.opt_usize("limit", 10)?;
-            let offset = args.opt_usize("offset", 0)?;
-            let status = args.opt("status");
-            let (store, _) = open_kb(args)?;
-            let res = store
-                .search(query, Some(limit), Some(offset), status)
-                .map_err(|e| CliError::Runtime("RWMOD_KB_ERROR".to_string(), e.to_string()))?;
-            Ok(serde_json::to_value(res).unwrap())
-        }
-        "get" => {
-            let (store, _) = open_kb(args)?;
-            if let Some(ev_id) = args.opt("evidence-id") {
-                let ev = store
-                    .get_evidence(ev_id)
-                    .map_err(|e| CliError::Runtime("RWMOD_KB_ERROR".to_string(), e.to_string()))?;
-                return Ok(json!({ "found": ev.is_some(), "evidence": ev }));
-            }
-            if let Some(fact_id) = args.opt("fact-id") {
-                let limit = args.opt_usize("limit", 10)?;
-                let offset = args.opt_usize("offset", 0)?;
-                let res = store
-                    .list_evidence_for_fact(fact_id, Some(limit), Some(offset))
-                    .map_err(|e| CliError::Runtime("RWMOD_KB_ERROR".to_string(), e.to_string()))?;
-                return Ok(serde_json::to_value(res).unwrap());
-            }
-            let spec_id = args
-                .opt("spec-id")
-                .or_else(|| args.positionals.first().map(String::as_str))
-                .ok_or_else(|| CliError::Usage("get 需要提供 specId".to_string()))?;
-            let fact = store
-                .get_fact(spec_id)
-                .map_err(|e| CliError::Runtime("RWMOD_KB_ERROR".to_string(), e.to_string()))?;
-            Ok(json!({ "found": fact.is_some(), "fact": fact }))
+        "search" | "get" => {
+            let limit = Some(args.opt_usize("limit", 10)?);
+            let offset = Some(args.opt_usize("offset", 0)?);
+            let request = if command == "search" {
+                let query = args.opt("query").map(str::to_owned).unwrap_or_else(|| args.positionals.join(" "));
+                if query.trim().is_empty() { return Err(CliError::Usage("search 必须提供查询词或 --query".into())); }
+                KnowledgeQuery::SearchKnowledge { query, status:args.opt("status").map(str::to_owned), limit, offset }
+            } else if args.opt("evidence-id").is_some() || args.opt("fact-id").is_some() {
+                if args.opt("evidence-id").is_some() && args.opt("fact-id").is_some() {
+                    return Err(CliError::Usage("--evidence-id 与 --fact-id 只能提供一个".into()));
+                }
+                KnowledgeQuery::GetEvidence { evidence_id:args.opt("evidence-id").map(str::to_owned),
+                    fact_id:args.opt("fact-id").map(str::to_owned), limit, offset }
+            } else {
+                let spec_id = args.opt("spec-id").or_else(|| args.positionals.first().map(String::as_str))
+                    .ok_or_else(|| CliError::Usage("get 必须提供 specId、--spec-id、--fact-id 或 --evidence-id".into()))?;
+                KnowledgeQuery::GetFact { spec_id:spec_id.to_owned() }
+            };
+            open_kb(args)?.0.query(request).map_err(|e| CliError::Runtime("RWMOD_KB_ERROR".into(),e.to_string()))
         }
         "kb" => match sub {
             Some("check") => {
@@ -945,6 +927,7 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
             }
         }
         "pack" => {
+            check_project_args(Some("pack"), args)?;
             let proj = project_path(args);
             let res = pack_project(&proj, args.opt("output"))
                 .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;

@@ -26,6 +26,7 @@ import {
 } from "@rwmod/core";
 import {
   ChangeOperationSchema,
+  FactRecordSchema, SourceRecordSchema,
   ChangePlanSchema,
   sha256,
   GraphBridgeEvidenceSchema,
@@ -116,29 +117,9 @@ const ProjectPathSchema = z
   .transform((value) => value.replaceAll("\\", "/").normalize("NFC"))
   .describe("相对于白名单项目模组根目录的路径");
 
-const FactStatusSchema = z.enum([
-  "candidate",
-  "conflicted",
-  "reviewed",
-  "confirmed",
-  "rejected",
-  "deprecated",
-]);
-
-const SourceKindSchema = z.enum([
-  "wiki",
-  "codeTableText",
-  "codeTableJson",
-  "rwiniPlugin",
-  "rustAssistantTables",
-  "xls",
-  "tutorial",
-  "thirdPartyReconstruction",
-  "codegraphSymbol",
-  "localReverse",
-]);
-
-const RedistributionSchema = z.enum(["allowed", "metadataOnly", "localOnly"]);
+const FactStatusSchema = z.enum(FactRecordSchema.shape.status.options);
+const SourceKindSchema = z.enum(SourceRecordSchema.shape.kind.options);
+const RedistributionSchema = z.enum(SourceRecordSchema.shape.redistribution.options);
 
 const SymbolKindSchema = z.enum([
   "file",

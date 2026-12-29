@@ -19,7 +19,15 @@ export interface NativeProject {
   unitActions(query: string): string;
 }
 
+export interface NativeKnowledge {
+  version(): number;
+  query(input: string): string;
+  facts(identifiers: readonly string[]): string;
+  close(): void;
+}
+
 export const kernel: {
+  NativeKnowledge: new (path: string, check: boolean) => NativeKnowledge;
   scan(config: string, path: string, root: string, mode: string, orphans: boolean,
     overlay: {path: string; source?: Uint8Array}[], previous?: NativeProject, signal?: AbortSignal): Promise<NativeProject>;
   parseDocument(source: Uint8Array): string;

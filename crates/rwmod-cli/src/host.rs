@@ -27,13 +27,12 @@ pub fn dispatch(args: &[String]) -> Option<ExitCode> {
     let cmd = words.next();
     let sub = words.next();
     let help = args.iter().any(|s| s == "--help" || s == "-h");
-    if !help
-        && cmd == Some("project")
-        && matches!(
-            sub,
-            Some("diagnose" | "refs" | "assets" | "effective" | "diff")
-        )
-    {
+    let native = matches!(
+        (cmd, sub),
+        (Some("pack"), _) |
+        (Some("project"), Some("diagnose" | "refs" | "assets" | "effective" | "diff"))
+    );
+    if !help && native {
         return None;
     }
     let node = node()?;

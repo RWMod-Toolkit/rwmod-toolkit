@@ -22,6 +22,15 @@ const native = JSON.parse(execFileSync(exe, args, { ...opts, env: { ...env, RWMO
 const bridged = JSON.parse(execFileSync(process.execPath, [join(root,"rwmod.mjs"), ...args], { ...opts, env }));
 assert.equal(native.ok, true);
 assert.deepEqual(bridged, native);
+const search = ["search", "maxHp", "--limit", "3", "--json"];
+const lookup = (argv) => JSON.parse(execFileSync(exe, argv, { ...opts, env: { ...env, RWMOD_NODE: "" } }));
+const expected = JSON.parse(execFileSync(process.execPath, [join(root, "rwmod.mjs"), ...search], { ...opts, env }));
+assert.equal(expected.ok, true);
+assert.deepEqual(lookup(search), expected);
+const { specId, evidenceIds: [evidenceId] } = expected.data.items.find(row => row.originalIdentifier === "maxHp");
+const evidence = lookup(["get", "--evidence-id", evidenceId, "--json"]);
+assert.equal(evidence.data.items[0].evidenceId, evidenceId);
+const knowledge = new Map();
 for (const host of [false,true]) {
   const transport = new StdioClientTransport({ command:exe, args:["mcp","stdio","--config",config],
     env: {...env, RWMOD_NODE:host ? process.execPath : ""}, stderr: "inherit" });
@@ -35,6 +44,23 @@ for (const host of [false,true]) {
     assert.deepEqual(reply.structuredContent,native.data);
     const denied=await client.callTool({name:"project_batch",arguments:{projectId:"not-allowed",requests}});
     assert.equal(denied.isError,true);
+    for (const [name, args] of [
+      ["search_knowledge", { query: "maxHp", limit: 3 }],
+      ["get_fact", { specId }],
+      ["get_evidence", { evidenceId }],
+      ["list_knowledge_sources", { kind: "rwmodCodeTable", limit: 1 }],
+      ["compare_knowledge_sources", { specId, limit: 1 }],
+    ]) {
+      assert.ok(tools.some(tool => tool.name === name));
+      const response = await client.callTool({ name, arguments: args });
+      assert.equal(Boolean(response.isError), false, name);
+      if (host) assert.deepEqual(response.structuredContent, knowledge.get(name));
+      else knowledge.set(name, response.structuredContent);
+    }
+    assert.deepEqual(knowledge.get("search_knowledge"), expected.data);
+    assert.deepEqual(knowledge.get("get_evidence"), evidence.data);
+    const invalid = await client.callTool({ name: "get_evidence", arguments: { evidenceId, factId: specId } });
+    assert.equal(invalid.isError, true);
     console.log(JSON.stringify({host,toolCount:tools.length,projectHash:native.data.projectHash}));
   } finally { await client.close(); }
 }

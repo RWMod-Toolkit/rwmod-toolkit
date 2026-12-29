@@ -307,7 +307,9 @@ node .\rwmod.mjs install --bin-dir <已加入PATH的命令目录>
 .\bin\rwmod.exe mcp stdio --config .\examples\tutorial-foundations\rwmod.config.json
 ```
 
-`project batch` 和 `project_batch` 的静态请求由 Rust 共用一份快照处理。支持 `summary`、`effective`、`references`、`assets` 和 `diagnostics`。完整包的宿主还负责编排工程图、知识查询、配方、条件同步、变更审批、历史恢复、视觉与仿真接口。使用 `node rwmod.mjs` 也会加载同一个原生绑定。只复制独立可执行程序时，可用 `--help` 和 MCP `tools/list` 查看独立模式支持的操作。安装后重启已经运行的 MCP 会话以加载新版本。
+`project batch` 和 `project_batch` 的静态请求由 Rust 共用一份快照处理。支持 `summary`、`effective`、`references`、`assets` 和 `diagnostics`。默认入口直接执行 `project diagnose`、`refs`、`assets`、`effective`、`diff` 和 `pack`。独立 MCP 和完整 MCP 共用 Rust 的 `search_knowledge`、`get_fact`、`get_evidence`、`list_knowledge_sources`、`compare_knowledge_sources`。独立模式需要已构建的知识库，完整模式可从规范资料生成或校验数据库。
+
+完整包的 Node.js 宿主还负责编排工程图、个人知识库、配方、条件同步、变更审批、历史恢复、视觉与仿真接口。文件提交由 Rust 在检查项目锁、备份清单和文件哈希后逐项执行。使用 `node rwmod.mjs` 也会加载同一个原生绑定。只复制独立可执行程序时，可用 `--help` 和 MCP `tools/list` 查看独立模式支持的操作。安装后重启已经运行的 MCP 会话以加载新版本。
 
 ## 维护者构建发行包
 

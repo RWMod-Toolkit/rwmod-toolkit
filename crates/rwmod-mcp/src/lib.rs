@@ -139,6 +139,35 @@ impl McpServer {
                 }
             },
             {
+                "name": "get_evidence",
+                "description": "按 evidenceId 或 factId 分页读取证据。",
+                "inputSchema": {
+                    "type":"object","additionalProperties":false,
+                    "properties":{"evidenceId":{"type":"string","minLength":1,"maxLength":256},"factId":{"type":"string","minLength":1,"maxLength":512},
+                        "limit":{"type":"integer","minimum":1,"maximum":50},"offset":{"type":"integer","minimum":0}},
+                    "oneOf":[{"required":["evidenceId"]},{"required":["factId"]}]
+                }
+            },
+            {
+                "name": "list_knowledge_sources",
+                "description": "按来源类型和再分发范围列出知识来源。",
+                "inputSchema": {
+                    "type":"object","additionalProperties":false,
+                    "properties":{"kind":{"type":"string"},"redistribution":{"enum":["allowed","metadataOnly","localOnly"]},
+                        "limit":{"type":"integer","minimum":1,"maximum":50},"offset":{"type":"integer","minimum":0}}
+                }
+            },
+            {
+                "name": "compare_knowledge_sources",
+                "description": "按 specId 比对各来源的证据、合并事实和冲突。",
+                "inputSchema": {
+                    "type":"object","additionalProperties":false,
+                    "properties":{"specId":{"type":"string","minLength":1,"maxLength":512},
+                        "limit":{"type":"integer","minimum":1,"maximum":50},"offset":{"type":"integer","minimum":0}},
+                    "required":["specId"]
+                }
+            },
+            {
                 "name": "project_summary",
                 "description": "扫描白名单模组项目并返回哈希、文件数、符号/引用/诊断统计。",
                 "inputSchema": {
@@ -323,24 +352,22 @@ impl McpServer {
 
     pub fn call_tool(&self, name: &str, args: &Value) -> Result<Value, McpError> {
         match name {
-            "search_knowledge" => {
-                let query = args
-                    .get("query")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 query 参数".to_string()))?;
-                let limit = args.get("limit").and_then(Value::as_u64).map(|v| v as usize);
-                let offset = args.get("offset").and_then(Value::as_u64).map(|v| v as usize);
-                let status = args.get("status").and_then(Value::as_str);
-                let res = self.open_kb()?.search(query, limit, offset, status)?;
-                Ok(serde_json::to_value(res)?)
-            }
-            "get_fact" => {
-                let spec_id = args
-                    .get("specId")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| McpError::Message("缺少 specId 参数".to_string()))?;
-                let fact = self.open_kb()?.get_fact(spec_id)?;
-                Ok(json!({ "found": fact.is_some(), "fact": fact }))
+            "search_knowledge" | "get_fact" | "get_evidence" | "list_knowledge_sources" | "compare_knowledge_sources" => {
+                let mut request = args.clone();
+                let object = request.as_object_mut().ok_or_else(|| McpError::Message("知识库参数必须是对象".into()))?;
+                if object.insert("op".into(),json!(name)).is_some() {
+                    return Err(McpError::Message("知识库查询不接受 op 参数".into()));
+                }
+                for (key, max) in [("query", 512), ("specId", 512), ("factId", 512), ("evidenceId", 256)] {
+                    if let Some(value) = object.get_mut(key) {
+                        let text = value.as_str().unwrap_or_default().trim();
+                        if text.is_empty() || text.encode_utf16().count() > max {
+                            return Err(McpError::Message(format!("{key} 的长度必须为 1 到 {max}")));
+                        }
+                        *value = json!(text);
+                    }
+                }
+                Ok(self.open_kb()?.query(serde_json::from_value(request)?)?)
             }
             "project_summary" | "project_batch" | "project_diagnose" | "list_assets" | "find_references" | "inspect_symbol" => {
                 let pid = args["projectId"].as_str().ok_or_else(||McpError::Message("缺少 projectId 参数".into()))?;

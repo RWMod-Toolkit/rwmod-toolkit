@@ -21,6 +21,7 @@
     "test": "tsc -b && node ../../knowledge/scripts/validate.mjs"
   },
   "dependencies": {
+    "@rwmod/parser": "workspace:*",
     "@rwmod/schema": "workspace:*",
     "csv-parse": "7.0.1",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
