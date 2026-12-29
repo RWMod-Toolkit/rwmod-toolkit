@@ -672,7 +672,8 @@ fn resolve_unfiltered(
 
         if let Some(local_map) = local {
             for (k, prop) in local_map {
-                if let Some(prior) = resolved.shift_remove(k) {
+                if let Some(slot) = resolved.get_mut(k) {
+                    let prior = std::mem::replace(slot, prop.clone());
                     let mut ov = prior.overridden;
                     ov.push(OverriddenValue {
                         source_path: prior.source_path,
@@ -680,9 +681,7 @@ fn resolve_unfiltered(
                         value: prior.value,
                     });
                     ov.extend(prop.overridden.iter().cloned());
-                    let mut p = prop.clone();
-                    p.overridden = ov;
-                    resolved.insert(k.clone(), p);
+                    slot.overridden = ov;
                 } else {
                     resolved.insert(k.clone(), prop.clone());
                 }

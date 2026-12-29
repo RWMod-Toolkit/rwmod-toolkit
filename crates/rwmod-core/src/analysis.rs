@@ -1196,6 +1196,7 @@ fn validate_engine_conflicts(
     effective_by_entry: &HashMap<String, EffectiveResult>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
+    let mut overrides: HashMap<String, Vec<(&str, &EffectiveProperty)>> = HashMap::new();
     for file in config_files {
         let eff = effective_by_entry.get(&path_key(&file.path));
         let strict = eff.is_some_and(|e| {
@@ -1261,6 +1262,27 @@ fn validate_engine_conflicts(
                 }
                 seen.insert(ident, (*key_range, value.clone()));
             }
+        }
+        let Some(eff) = eff else { continue };
+        validation::action_names(&config.project_id, eff, diagnostics);
+        if let Some(p) = eff.properties.iter().find(|p| p.section == "core" && p.key == "overrideAndReplace" && !p.value.eq_ignore_ascii_case("NONE")) {
+            for target in p.value.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                overrides.entry(target.to_lowercase()).or_default().push((&file.path, p));
+            }
+        }
+    }
+    for (target, entries) in overrides.into_iter().filter(|(_, entries)| entries.len() > 1) {
+        let paths: Vec<_> = entries.iter().map(|(path, _)| *path).collect();
+        for (path, p) in entries {
+            let mut d = DiagnosticInput::new(&config.project_id, "RWMOD_OVERRIDE_REPLACE_COLLISION",
+                DiagnosticCategory::Compatibility, DiagnosticSeverity::Warning, format!("多个加载单位替换同一目标：{target}"));
+            d.path = Some(p.source_path.clone());
+            d.range = Some(p.range);
+            d.details = BTreeMap::from([
+                ("consumerPath".into(), json!(path)), ("section".into(), json!(p.section)),
+                ("key".into(), json!(p.key)), ("target".into(), json!(target)), ("competingUnits".into(), json!(paths)),
+            ]);
+            diagnostics.push(create_diagnostic(d));
         }
     }
 }

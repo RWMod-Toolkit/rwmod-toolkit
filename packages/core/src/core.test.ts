@@ -789,6 +789,26 @@ describe("项目扫描与诊断", () => {
     ]);
   });
 
+  it("按实际注册顺序判断行动重名，并按消费单位报告替换冲突", async () => {
+    const root = await temporaryDirectory("rwmod-registration-");
+    await writeFile(join(root, "rwmod.config.json"), JSON.stringify(createDefaultProjectConfig("registration-test")));
+    for (const [path, source] of Object.entries({
+      "base.template": "[core]\noverrideAndReplace:Tank,boat",
+      "a.ini": "[core]\nname:A\ncopyFrom:base.template\n[hiddenAction_test]\ntext:hit\n[action_TEST]\naddResources:hp=10",
+      "b.ini": "[core]\nname:B\noverrideAndReplace:tank\n[action_test]\naddResources:hp=0\n[hiddenAction_Test]\ntext:no",
+    })) await writeFile(join(root, path), source);
+    const { diagnostics } = await scanProject(root);
+    expect(diagnostics.filter(d => d.code === "RWMOD_DUPLICATE_ACTION_NAME")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: "a.ini", engineFatal: true, details: expect.objectContaining({ previousSection: "action_TEST" }) }),
+      expect.objectContaining({ path: "b.ini", engineFatal: false, severity: "warning" }),
+    ]));
+    const replacements = diagnostics.filter(d => d.code === "RWMOD_OVERRIDE_REPLACE_COLLISION");
+    expect(replacements).toHaveLength(2);
+    expect(replacements.find(d => d.path === "base.template")?.details).toMatchObject({
+      consumerPath: "a.ini", competingUnits: ["a.ini", "b.ini"], target: "tank",
+    });
+  });
+
   it("报告原版必填的单位价格", async () => {
     const root = await temporaryDirectory("rwmod-required-price-");
     await writeFile(

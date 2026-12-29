@@ -1,6 +1,101 @@
 //! 按最终消费单位校验属性，诊断锚点保留在原始声明上。
 use super::*;
 
+fn registers_action(p: &EffectiveProperty) -> bool {
+    if p.value.is_empty()
+        || p.value.eq_ignore_ascii_case("IGNORE")
+        || p.value.eq_ignore_ascii_case("NONE")
+    {
+        return false;
+    }
+    match p.key.as_str() {
+        "isVisible"
+        | "addEnergy"
+        | "convertTo"
+        | "whenBuilding_temporarilyConvertTo"
+        | "fireTurretXAtGround"
+        | "alsoTriggerAction"
+        | "alsoQueueAction"
+        | "spawnEffects"
+        | "spawnEffectsOnQueue"
+        | "playSoundAtUnit"
+        | "playSoundGlobally"
+        | "playSoundToPlayer"
+        | "playSoundToPlayerOnQueue"
+        | "spawnUnits"
+        | "setUnitMemory"
+        | "addResourcesWithLogic" => true,
+        "addResources" | "addResourcesScaledByAIHandicaps" => {
+            static RESOURCE: OnceLock<Regex> = OnceLock::new();
+            RESOURCE
+                .get_or_init(|| Regex::new(r"[:=]\s*[-+]?[0-9]*[1-9]").unwrap())
+                .is_match(&p.value)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn action_names(
+    project: &str,
+    eff: &EffectiveResult,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut registered = HashMap::new();
+    for p in &eff.properties {
+        if !p.key.starts_with('@')
+            && (p.section.starts_with("action_") || p.section.starts_with("hiddenAction_"))
+        {
+            *registered.entry(p.section.as_str()).or_insert(false) |= registers_action(p);
+        }
+    }
+    let mut seen = HashMap::<String, (&crate::types::EffectiveSectionDef, bool)>::new();
+    // 引擎先注册普通行动，再注册隐藏行动，保留首次实际注册的定义。
+    for prefix in ["action_", "hiddenAction_"] {
+        for section in &eff.sections {
+            let Some(name) = section.name.strip_prefix(prefix).filter(|n| !n.is_empty()) else {
+                continue;
+            };
+            let Some(&active) = registered.get(section.name.as_str()) else {
+                continue;
+            };
+            let id = name.to_lowercase();
+            if let Some(&(prior, fatal)) = seen.get(&id) {
+                let (severity, message) = if fatal {
+                    (DiagnosticSeverity::Error, "原版拒绝重名行动")
+                } else {
+                    (
+                        DiagnosticSeverity::Warning,
+                        "存在重名行动，需确认前一行动实际注册",
+                    )
+                };
+                let mut d = DiagnosticInput::new(
+                    project,
+                    "RWMOD_DUPLICATE_ACTION_NAME",
+                    DiagnosticCategory::Syntax,
+                    severity,
+                    format!("{message}：{name}"),
+                );
+                d.engine_fatal = fatal;
+                d.path = Some(section.path.clone());
+                d.range = Some(section.range);
+                d.details = BTreeMap::from([
+                    ("consumerPath".into(), json!(eff.path)),
+                    ("section".into(), json!(section.name)),
+                    ("target".into(), json!(name)),
+                    ("previousPath".into(), json!(prior.path)),
+                    ("previousSection".into(), json!(prior.name)),
+                    ("previousRange".into(), json!(prior.range)),
+                ]);
+                diagnostics.push(create_diagnostic(d));
+                if fatal {
+                    continue;
+                }
+            }
+            seen.insert(id, (section, active || prefix == "hiddenAction_"));
+        }
+    }
+}
+
 fn balanced(value: &str) -> bool {
     let mut depth = 0;
     let mut quote = None;
