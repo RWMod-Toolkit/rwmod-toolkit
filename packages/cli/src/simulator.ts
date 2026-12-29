@@ -1028,13 +1028,19 @@ export async function runSimulatorCommand(
 
   if (subcommand === "run-clean" || subcommand === "run-pin" || subcommand === "run-read") {
     assertNoUnknownOptions(arguments_, subcommand === "run-pin" ? ["project", "pinned"] : subcommand === "run-read"
-      ? ["project", "binding", "alias", "team", "field", "view", "unit-id", "epoch", "action-id", "event-type", "event-id", "direction", "depth", "select", "from-tick", "to-tick", "offset", "limit"] : ["project"],
-      subcommand === "run-read" ? ["full", "changes-only", "compact"] : subcommand === "run-clean" ? ["dry-run"] : []);
+      ? ["project", "binding", "alias", "team", "field", "view", "unit-id", "epoch", "action-id", "event-type", "event-id", "direction", "depth", "select", "from-tick", "to-tick", "offset", "limit"] : ["project", "batch-max-age-days"],
+      subcommand === "run-read" ? ["full", "changes-only", "compact"] : subcommand === "run-clean" ? ["dry-run", "details"] : []);
     const loaded = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
     const runs = await resolveWritableInsideRoot(loaded.root, ".rwmod/simulator/runs");
     if (subcommand === "run-clean") {
       requirePositionals(arguments_, 0, "sim run-clean 不接受位置参数");
-      return cleanupSimulatorRuns(runs, { project: loaded.configPath, maxBytes: loaded.config.simulator.logQuotaBytes, dryRun: arguments_.flags.has("dry-run") });
+      const days = optionValues(arguments_, "batch-max-age-days");
+      if (days.length > 1 || (days.length && !/^\d+$/u.test(days[0]!))) throw new CliUsageError("--batch-max-age-days 只接受一个正整数");
+      const maxAgeDays = days.length ? integerOption(arguments_, "batch-max-age-days", 0, { min: 1, max: Math.floor(Number.MAX_SAFE_INTEGER / 86_400_000) }) : undefined;
+      return cleanupSimulatorRuns(runs, {
+        project: loaded.configPath, maxBytes: loaded.config.simulator.logQuotaBytes, dryRun: arguments_.flags.has("dry-run"),
+        batches: { root: loaded.root, projectId: loaded.config.projectId, details: arguments_.flags.has("details"), maxAgeDays },
+      });
     }
     const [filename] = requirePositionals(arguments_, 1, `sim ${subcommand} <run-*.json>`);
     if (filename === undefined || !/^run-[^/\\:]+\.json$/u.test(filename) || filename.endsWith(".index.json")) throw new CliUsageError("运行记录必须是 runs 下的 run-*.json 文件名");

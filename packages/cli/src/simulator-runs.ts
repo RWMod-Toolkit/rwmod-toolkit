@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, sep, dirname, join, relative, resolve } from "node:path";
 import { CliUsageError } from "./args.js";
-import { listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
+import { acquireLockFile, listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, readSimulatorBatchReferences, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
 import { SIMULATOR_RUN_RECORD_VERSION, SimulatorRunProjectionSchema, type SimulatorRunProjection, type SimulatorScenarioRunRecord, sha256, SimulatorScenarioLoadFailureRecordSchema, SimulatorScenarioRunRecordSchema, SimulatorScenarioSchema } from "@rwmod/schema";
 
 export const scenarioId = (projectId: string, path: string): string => sha256(`${projectId}\0${path.normalize("NFC")}`);
@@ -63,6 +64,7 @@ interface SimulatorRunCleanupOptions {
   readonly now?: number;
   readonly maxAgeMs?: number;
   readonly maxBytes?: number;
+  readonly batches?: { root: string; projectId: string; details: boolean; maxAgeDays: number | undefined };
 }
 
 type RunRecord = SimulatorScenarioRunRecord | ReturnType<typeof SimulatorScenarioLoadFailureRecordSchema.parse>;
@@ -122,11 +124,15 @@ interface SimulatorRunIndex {
   issue?: string;
 }
 
+function stampOf(info: Stats) {
+  return [info.ino, info.size, info.mtimeMs, info.ctimeMs].join("/");
+}
+
 async function fileStamp(path: string) {
   const info = await lstat(path).catch((e: NodeJS.ErrnoException) => { if (e.code !== "ENOENT") throw e; });
   if (!info) return undefined;
   if (!info.isFile() || info.isSymbolicLink()) throw new Error("运行记录或索引必须是普通文件");
-  return [info.ino, info.size, info.mtimeMs, info.ctimeMs].join("/");
+  return stampOf(info);
 }
 
 export async function cachedIndex(root: string, name: string) {
@@ -369,6 +375,118 @@ async function removeManagedRunPath(root: string, path: string, expected?: Recor
   }
 }
 
+async function batchLockBusy(path: string) {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile() || info.nlink !== 1 || info.size > 4096) throw new Error("无法核验批次锁");
+    const { pid, operation } = JSON.parse(await readFile(path, "utf8"));
+    if (!Number.isSafeInteger(pid) || pid < 1 || operation !== "sim-batch-clean") throw new Error("批次锁元数据无效");
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function cleanupSimulatorBatches(
+  options: NonNullable<SimulatorRunCleanupOptions["batches"]>, dryRun: boolean, now: number,
+  entries: readonly { name: string }[], candidates: readonly { name: string; index: SimulatorRunIndex }[],
+) {
+  const { root, projectId, maxAgeDays } = options;
+  const cutoff = maxAgeDays === undefined ? undefined : now - maxAgeDays * 86_400_000;
+  const directory = await resolveWritableInsideRoot(root, ".rwmod/simulator/batches");
+  const list = (path: string) => readdir(path).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return [];
+  });
+  const files = await list(directory);
+  const counts = { stale: 0, active: 0, pinned: 0, writing: 0, unknown: 0 };
+  const usage = { ...counts };
+  type Status = keyof typeof counts;
+  const items: { path: string; bytes: number; status: Status; reason: string }[] = [];
+  const planned: { path: string; absolutePaths: string[]; bytes: number; reason: string }[] = [];
+  const states = new Map<string, Status>();
+  const runArtifact = /^(run-.+?)(?:-recording|(?:\.index)?\.json(?:(?:\..+)?\.tmp)?|\.lock(?:\.recovery)?)$/iu;
+  for (const { name } of entries) {
+    const match = runArtifact.exec(name);
+    if (!match) continue;
+    const id = match[1]!.toLowerCase();
+    if (/\.(?:lock(?:\.recovery)?|tmp)$/iu.test(name)) states.set(id, "writing");
+    else if (!states.has(id)) states.set(id, "unknown");
+  }
+  for (const { name, index } of candidates) {
+    const id = name.toLowerCase();
+    if (index.deleting || states.get(id) === "writing") states.set(id, "writing");
+    else if (index.pinned) states.set(id, "pinned");
+    else if (!index.issue && index.projection?.projectId === projectId) states.set(id, "active");
+  }
+
+  const writer = /^(batch-[a-f0-9-]{36})(?:\.json(?:\..+)?\.tmp|(?:\.json)?\.lock(?:\.recovery)?)$/iu;
+  const writing = new Set(files.map(path => writer.exec(path)?.[1]?.toLowerCase()).filter(Boolean));
+  let totalBytes = 0;
+  for (const path of files.sort()) {
+    let bytes = 0;
+    const report = (status: Status, reason: string) => {
+      counts[status]++;
+      usage[status] += bytes;
+      totalBytes += bytes;
+      if (options.details) items.push({ path, bytes, status, reason });
+    };
+    try {
+      const absolute = join(directory, path);
+      const info = await lstat(absolute);
+      if (!info.isFile()) { report("unknown", "跳过链接或非普通文件"); continue; }
+      bytes = info.size;
+      const batchId = path.slice(0, -5);
+      if (writer.test(path) || writing.has(batchId)) { report("writing", "存在批次临时文件或锁"); continue; }
+      if (!path.endsWith(".json") || info.nlink !== 1) { report("unknown", "非独立批次文件"); continue; }
+      const names = await readSimulatorBatchReferences(root, projectId, batchId);
+      const lockPath = await resolveWritableInsideRoot(root, ".rwmod/locks/sim-" + batchId + ".lock");
+      if (await fileStamp(lockPath + ".recovery") || await batchLockBusy(lockPath)) {
+        report("writing", "批次正在清理或恢复");
+        continue;
+      }
+      const statuses = new Set(names.map(name => states.get(name.toLowerCase()) ?? "stale"));
+      if (statuses.has("writing")) { report("writing", "运行明细正在写入或清理"); continue; }
+      if (statuses.has("pinned")) { report("pinned", "存在固定运行记录"); continue; }
+      if (statuses.has("active")) { report("active", "仍有运行记录"); continue; }
+      if (statuses.size !== 1 || !statuses.has("stale")) { report("unknown", "存在无法核验的记录、索引或录制"); continue; }
+      if (cutoff === undefined || !(info.mtimeMs < cutoff)) {
+        report("stale", cutoff === undefined ? "明细全部失效，未指定保留天数" : "明细全部失效，批次尚未过期");
+        continue;
+      }
+      if (!dryRun) {
+        // Windows 并发 unlink 可能都返回成功，按批次加短锁，在锁内复核关联产物和文件身份。
+        const lock = await acquireLockFile(lockPath, "sim-batch-clean", true);
+        try {
+          const runs = await resolveWritableInsideRoot(root, ".rwmod/simulator/runs");
+          // 运行 ID 每次新建，按目录复核新增记录、锁和临时文件，避免逐条创建锁。
+          const ids = new Set(names.map(name => name.toLowerCase()));
+          const target = await resolveWritableInsideRoot(root, ".rwmod/simulator/batches/" + path);
+          if ((await readdir(directory)).some(entry => writer.exec(entry)?.[1]?.toLowerCase() === batchId) ||
+              (await list(runs)).some(entry => ids.has(runArtifact.exec(entry)?.[1]?.toLowerCase() ?? ""))) {
+            report("writing", "批次或运行明细已变化，保留批次");
+            continue;
+          }
+          if (target !== absolute || await fileStamp(target) !== stampOf(info)) throw new Error("批次已变化，保留待复核");
+          await unlink(target);
+        } finally { await lock.release(); }
+      }
+      planned.push({ path, absolutePaths: [absolute], bytes, reason: "expired" });
+      report("stale", "明细全部失效且批次已过期");
+    } catch (e) {
+      report("unknown", e instanceof SyntaxError ? "批次索引 JSON 损坏" : e instanceof Error ? e.message : String(e));
+    }
+  }
+  return {
+    counts, usage, totalBytes, ...(options.details && { items }), planned,
+    reclaimableBytes: planned.reduce((sum, item) => sum + item.bytes, 0),
+    removed: dryRun ? [] : planned.map(item => item.path),
+  };
+}
+
 export async function cleanupSimulatorRuns(runsDirectory: string, options: SimulatorRunCleanupOptions = {}) {
   const root = resolve(runsDirectory);
   const dryRun = options.dryRun === true;
@@ -403,7 +521,10 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
   });
   candidates.sort((a, b) => Date.parse(a.index.finishedAt) - Date.parse(b.index.finishedAt) || a.name.localeCompare(b.name, "en"));
   let totalBytes = candidates.reduce((sum, c) => sum + c.index.bytes, 0);
-  const cutoff = (options.now ?? Date.now()) - (options.maxAgeMs ?? SIMULATOR_RUN_MAX_AGE_MS);
+  const now = options.now ?? Date.now();
+  // 使用本轮清理前的明细状态，预演与实际回收采用相同口径。
+  const batches = options.batches && await cleanupSimulatorBatches(options.batches, dryRun, now, entries, candidates);
+  const cutoff = now - (options.maxAgeMs ?? SIMULATOR_RUN_MAX_AGE_MS);
   const limit = options.maxBytes ?? SIMULATOR_RUN_MAX_BYTES;
   const selected = new Map<string, { path: string; absolutePaths: string[]; reason: string; bytes: number }>();
   const active = async () => options.project !== undefined && (await listSimulatorSessions(options.project, false)).some(s => s.running);
@@ -491,6 +612,7 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
   }
   const planned = [...selected.values()];
   return {
+    ...(batches && { batches }),
     dryRun, usage, issues, planned, reclaimableBytes: planned.reduce((n, item) => n + item.bytes, 0), overQuotaBytes: Math.max(0, totalBytes - limit),
     removed: dryRun ? [] : [...selected.keys()], retainedOrphans, retainedBytes: totalBytes,
     retained: candidates.filter(({ name }) => !selected.has(name + ".json")).map(({ name, index: { projection, stamp, ...index } }) => ({
