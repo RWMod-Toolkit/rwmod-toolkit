@@ -1,6 +1,6 @@
 # ChangePlan 操作契约
 
-用户要求导入指定配方时，先用 `kb recipe <id>` 查看入口、文件与依赖。用 `change plan --recipe <id> --project <项目>` 或 MCP `change_plan` 的 `recipe` 生成只新增的计划，复用通常的应用和恢复流程。个人配方使用 `local:` 前缀。带场景的配方可执行 `sim scenario-import --recipe <id>`，再用 `sim run <回执路径> --candidate-plan <计划>` 验证。用户交付的个人库 JSON 用 `kb install <清单> --dry-run` 核对差异后安装，个人条目不会变成规范事实。
+用户要求导入指定配方时，先用 `kb recipe <id>` 查看入口、文件与依赖。用 `change plan --recipe <id> --project <项目>` 或 MCP `change_plan` 的 `recipe` 生成只新增的计划，复用通常的应用和恢复流程。个人配方使用 `local:` 前缀。用 `kb recipe <id> --project <项目>` 查看全部冲突。需要改名时，用同一份 `--recipe-map <文件.json>` 执行预览、计划和场景导入。`units` 映射单位名，`paths` 映射模组相对路径，MCP 用 `recipeMap` 传入对象。核对标签和移动后的素材引用。带场景的配方可执行 `sim scenario-import --recipe <id>`，再用 `sim run <回执路径> --candidate-plan <计划>` 验证。用户交付的个人库 JSON 用 `kb install <清单> --dry-run` 核对差异后安装，个人条目不会变成规范事实。
 
 | 操作 | 关键输入 | 额外授权 |
 | --- | --- | --- |

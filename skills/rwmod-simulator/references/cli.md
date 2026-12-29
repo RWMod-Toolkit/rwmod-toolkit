@@ -95,6 +95,7 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 - `sim run <场景路径>... --compact --progress --json` 将进度写到 stderr，stdout 仅有一份 JSON。失败按 `failureGroups` 查看首个原版错误，同一组的日志和完整错误按 runId 回查。`counts.passed` 包含零断言的观察场景，`assertedPassed` 只计有断言且整场成功的场景。分开核对 `assertionsPassed`、`evidenceWritten` 与 `stop`。断连后仍核对进程退出状态，停止失败不会撤销场景已产生的效果。
 - `sim run-list --project-hash <完整哈希>` 先按有效项目筛选，再按路径取最新，最后筛 `--phase`。加 `--history` 查全部匹配记录。`scenarioState` 只比较当前页的场景文件，`hashConflict` 标记旧记录的哈希矛盾，`issueCount` 提示损坏或占用。重跑使用当前文件，需明确重传计划和房间覆盖参数。`inputChanges` 列出与前次输入的差异，旧候选不会自动继承。
 - `sim run-read <记录名> --binding panels` 读取绑定。`--alias main --field healthBits --from-tick 31 --to-tick 31` 查询指定 Tick 的变化。`--team 0 --field customResources/g_energy` 查询队伍资源。`before/after` 保留原值，`beforeValue/afterValue` 是已知字段的解码值。`lastChange` 取筛选区间内最后一条，独立于分页。`fieldObserved` 表示录制中出现过该字段，`removedAt` 为对象移除时间。没有变化记录时不能推断数值为零。筛选仍需在本地解压整份证据，`--limit` 仅裁剪返回结果。请求完整证据时检查 `content` 和 `missingReason`。
+- `sim run-clean --dry-run --details` 中的 `batches` 按状态统计批次索引。默认保留批次。显式设置 `--batch-max-age-days <正整数>` 才会选中过期且所有明细已失效的批次。实际清理同时执行已有的运行记录策略。
 - `sim run-clean --dry-run` 只预览过期、配额和孤立录制的拟回收量。`usage` 按类别计量，`overQuotaBytes` 为预计缺口，`issues` 中未识别的文件不计入回收。先检查 `sim list`、固定要保留的证据，再执行清理。自定义录制目录和计划不在清理范围。
 
 ## 运行和判读场景

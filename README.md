@@ -24,7 +24,7 @@
 | `-core.zip` | 轻量扫描、诊断、引用查询和打包 | 核心 CLI、MCP、技能和预编译产物。使用知识查询或需要知识预检的编辑时，另配基础知识库 |
 | `-pro.zip` | 复现运行问题、验证模组行为 | Core 加基础知识库、Windows x64 模拟器 |
 | `-ultimate.zip` | 同时需要编辑、画面预览、工程图和仿真 | Pro 加进阶配方、视觉扩展和 CodeGraph-RWMod |
-| `-windows-x64-rust.zip`（可选） | 运行独立原生 CLI/MCP | 仅在发布清单含 `rustCli` 时提供。使用条件同步、视觉或仿真时请用 Node.js 入口 |
+| `-windows-x64-rust.zip`（可选） | 运行独立原生 CLI/MCP | 仅在发布清单含 `rustCli` 时提供。原生知识命令仅支持 `kb check`。个人库、配方、条件同步、视觉和仿真请用 Node.js 入口 |
 
 三档 ZIP 均含生产依赖，运行 `rwmod.mjs` 仍需本机 Node.js。各档都内置八个 Agent 技能，可直接运行 `install` 安装。原 Agent 包用户如需同时使用基础知识和进阶配方，请选择 Ultimate。
 
@@ -59,7 +59,7 @@
 
 ## 把自己的经验和配方加入工具包
 
-以下命令需要包含 `kb install` 的新版源码。已发布的 v0.8.0 尚未包含这个入口。个人库默认放在 `knowledge/local/library.json`。若希望换工具包目录后仍能使用同一份库，先给 CLI 和 MCP 配置相同的 `RWMOD_LIBRARY_HOME` 目录。个人笔记不参与规范审核，导入也不会修改内置代码表。
+请用包含 `kb install` 的新版源码或测试包。v0.8.0 正式包尚未包含这个入口。个人库默认放在 `knowledge/local/library.json`。若希望换工具包目录后仍能使用同一份库，先给 CLI 和 MCP 配置相同的 `RWMOD_LIBRARY_HOME` 目录。个人笔记不参与规范审核，导入也不会修改内置代码表。
 
 ### 先试用随附示例
 
@@ -103,6 +103,31 @@ node .\rwmod.mjs sim run $scene --candidate-plan $plan.outputPath --project $pro
 ```powershell
 node .\rwmod.mjs change apply --project $project --plan $plan.outputPath --authorize-write $plan.planHash --json
 ```
+
+### 导入前解决同名冲突
+
+用 `kb recipe <id> --project <项目>` 可一次查看拟新增文件、已有相同文件和冲突。若项目中已有同名单位，可以同时改名和调整目录。例如在工作目录保存下面的 `map.json`。
+
+```json
+{
+  "units": { "survey_beacon": "outpost_beacon" },
+  "paths": {
+    "units/survey_beacon.ini": "outpost/beacon.ini",
+    "components/survey_hull.template": "outpost/hull.template"
+  }
+}
+```
+
+```powershell
+node .\rwmod.mjs kb recipe $recipe --project $project --json
+node .\rwmod.mjs kb recipe $recipe --project $project --recipe-map map.json --json
+node .\rwmod.mjs change plan --recipe $recipe --project $project --recipe-map map.json --changed-paths --json
+node .\rwmod.mjs sim scenario-import --recipe $recipe --project $project --recipe-map map.json --json
+```
+
+三步使用同一份映射。路径相对于模组根目录，工具会调整 `copyFrom`、支持的静态单位类型引用和配套场景中的单位选择器。标签、显示文本、实例引用和素材路径保持原样。含动态表达式的引用和移动后的素材依赖需要人工核对。仍有冲突时整份计划拒绝覆盖。场景按映射后的内容区分，原场景保留。
+
+MCP 的 `project_batch` 可传 `{"op":"recipe","id":"local:survey-beacon","recipeMap":{"units":{"survey_beacon":"outpost_beacon"}}}` 预览。生成计划时在 `change_plan` 中传入相同的 `recipeMap` 对象。
 
 MCP 的 `search_knowledge` 和批量请求 `knowledge` 支持 `personal: true`。批量请求 `recipes` 可用 `offset` 和 `limit` 翻页。授权项目用 `change_plan` 的 `recipe` 生成计划，和 `operations`、`candidates` 三选一。安装个人库仍从本地 CLI 指定文件。
 
@@ -164,6 +189,8 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 ]
 ```
 
+排查耗时时，CLI 加 `--timings`，MCP 传 `timings: true`。返回快照、图操作、末次校验、结果整理及总耗时（毫秒），以及本次读取的配置和素材字节数、复用数量。计时不含进程启动和结果序列化。只要同批使用项目快照和工程图，图查询结束后仍会按内容核对项目。
+
 每批支持 1 到 32 项。只有 `query` 和 `read` 需要工程图，两者共享一次同步。新版扩展通过单个进程完成整批图操作。文件行号从 1 开始，列表分页从 0 开始。`query` 默认只列节点位置和标识，`references` 按源文件分组，两者可加 `"full": true` 查看完整条目。未安装配方库时，`recipes` 返回 `available: false`。
 
 `summary`、`effective` 和 `references` 共用一份项目快照。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
@@ -194,6 +221,8 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 详见[仿真命令与证据读取](skills/rwmod-simulator/references/cli.md)和[模拟器使用说明](https://github.com/RWMod-Toolkit/rwmod-simulator#readme)。
 
 离线查询可使用 `rwmod project unit-actions --project <config> --path <unit.ini> --json`。它展开 `copyFrom` 与目录级 `all-units.template`，读取 `action_`、`hiddenAction_` 和 `canBuild_` 的标题、描述、价格原文、生产目标、可见/锁定条件及属性来源证据。结果明确标记 `static:true`，不对 LogicBoolean、资源或科技锁定作运行时猜测。
+
+用 `rwmod sim run-clean --project <项目> --dry-run --details` 查看 `batches` 下的批次索引占用和逐项保留原因。批次默认只统计。加 `--batch-max-age-days 30` 可预览修改时间超过 30 天且明细全部失效的批次。去掉 `--dry-run` 会同时执行原有运行记录配额清理。仍有关联记录、固定记录、写入中或无法核实的批次会保留。
 
 查看近期结果可用 `rwmod sim run-list --history --offset 0 --limit 10 --project <项目>`。本地汇总 `.rwmod/simulator/runs/history-cache.json` 可从原始记录和单条索引重建。置顶和清理仍会核对单条记录。运行结果中的 `timingMs` 以毫秒计，批次列出项目指纹和输入准备耗时，单场列出启动、运行、停止和记录等阶段。启动细项包含在启动总耗时内，并行任务的等待时间可能重叠。
 
@@ -267,6 +296,8 @@ node .\rwmod.mjs --help
 2. 单独构建 Core 时可设置 `RWMOD_RELEASE_VARIANTS=core`，无需下载独立扩展。构建完整套件时，使用 `node scripts/download-extension-releases.mjs` 获取锁定的正式包，核对 Git 标签实际指向、发布状态和清单。标签或资产未就绪时构建会失败。扩展源码的最新提交不会自动替换聚合包里的旧版本。
 3. 运行 `corepack pnpm run release`。本地流程执行类型检查、测试、构建、技能校验和解包烟雾测试。CI 可复用同一次提交已经通过的验证。仅本地验收可用 `RWMOD_ALLOW_DIRTY_RELEASE=1`，禁止上传带 `dirty: true` 的正式包。
 4. 核对 `artifacts/` 下的归档、`release.json` 和 `SHA256SUMS.txt`。三档 ZIP 可用 `RWMOD_RELEASE_VARIANTS` 选择，默认 `all`。仅在构建时存在原生二进制（默认 `target/release` 或 `RWMOD_RUST_BIN` 指定）才会额外封装 Rust CLI。发布前核对实际平台和程序版本。
+
+Windows x64 可在构建 Ultimate 时设置 `RWMOD_VERIFY_RECIPE=1`。也可将可信的 Ultimate ZIP 和同一构建的 `release.json` 放到同一目录，在对应版本的源码根目录执行 `node scripts/release.mjs --verify-recipe <Ultimate.zip>`。脚本校验归档与包内文件摘要，在临时项目安装个人模板，调用包内模拟器验证两个断言，再应用计划并回滚到原项目哈希。
 
 正式聚合会核验扩展版本、提交、能力、产物角色、字节数及 SHA-256。三项扩展的公开正式包尚未全部就绪时，CI 仅执行可独立完成的检查。每个部署 ZIP 都包含 `PACKAGE-README.md` 和包内文件清单。第三方库、知识数据和游戏资产的授权范围请分别查阅各模块的 `LICENSE`、`NOTICE` 与相关许可文件。
 

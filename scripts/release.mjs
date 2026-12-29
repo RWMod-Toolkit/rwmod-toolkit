@@ -216,7 +216,7 @@ function variantDescription(kind) {
   };
   const simulator = kind === "core" ? "" : "\n\n内置模拟器随包解析。用 sim status 查看来源，用 sim link managed 恢复随包解析。";
   const codegraph = kind !== "ultimate" ? "" : `\n\nultimate 已包含无需 npm install 的补丁版 CodeGraph；运行入口和来源信息以 \`extensions/codegraph-rwmod/release.json\` 为准。Agent 应优先使用该扩展，扩展不可用时工具包仍可完整运行。`;
-  const rustCli = rustCliBinary === undefined ? "" : `\n\n内置 Rust 原生 CLI/MCP：\`.\\bin\\rwmod.exe\`（无需 Node.js 即可运行静态分析、有效配置、引用与 MCP stdio，启用条件同步的项目请用 Node 入口编辑，视觉渲染由 \`node .\\rwmod.mjs\` 与 \`rwmod-visual\` 提供）。`;
+  const rustCli = rustCliBinary === undefined ? "" : `\n\n内置 Rust 原生 CLI/MCP：\`.\\bin\\rwmod.exe\`（无需 Node.js 即可运行静态分析、有效配置、引用与 MCP stdio，个人库、配方与条件同步请用 Node 入口，视觉渲染由 \`node .\\rwmod.mjs\` 与 \`rwmod-visual\` 提供）。`;
   return `# rwmod-toolkit ${metadata.version} ${kind}\n\n${descriptions[kind]}\n\n要求：Windows x64 与 Node.js >=22。部署 ZIP 已携带 CLI/MCP 的生产依赖，首次启动不需要 Corepack、pnpm 或联网。\n\n解压后在 \`rwmod-toolkit/\` 目录运行：\n\n\`\`\`powershell\nnode .\\rwmod.mjs --help\nnode .\\rwmod.mjs install --skills-dir <.agents/skills>\n\`\`\`\n\n使用显式 install 安装 Agent Skill 到标准 .agents/skills 目录。单项目 MCP 直接运行 \`node .\\rwmod.mjs mcp stdio --config <项目\\rwmod.config.json>\`；只有多项目白名单才需要另建 \`rwmod.mcp.json\`。${rustCli}${simulator}${codegraph}\n\n成品不包含 .git、.rwmod、.codegraph、日志、数据库、本地知识覆盖、来源模组或本机绝对路径。`;
 }
 
@@ -543,6 +543,72 @@ async function verifyPackageManifest(extracted, kind) {
   }
 }
 
+/** 对已校验的 Ultimate 解压目录跑一个真实场景，项目、登记、个人库都在临时目录。 */
+async function verifyRecipe(extracted, checkRoot) {
+  if (process.platform !== "win32" || process.arch !== "x64") throw new Error("配方仿真验收需要 Windows x64");
+  const project = join(checkRoot, "recipe-project");
+  const mod = join(project, "mod");
+  const local = ["--local-config", join(checkRoot, "sim.json")];
+  const env = {
+    RWMOD_LIBRARY_HOME: join(checkRoot, "personal"),
+    RWMOD_HOOKS_HOME: join(checkRoot, "hooks"),
+    RWMOD_KNOWLEDGE_ROOT: join(extracted, "knowledge"),
+    RWMOD_KNOWLEDGE_DATABASE: join(checkRoot, "knowledge.db"),
+    CODEX_HOME: join(checkRoot, "codex-home"),
+  };
+  const entry = join(extracted, "rwmod.mjs");
+  if (!existsSync(join(extracted, "runtime", "dist", "bin.js"))) throw new Error("缺少便携 Node.js 入口");
+  const cli = (...args) => {
+    const result = JSON.parse(run(process.execPath, [entry, ...args, "--json"], { cwd: extracted, env }));
+    if (!result.ok) throw new Error("配方验收失败：" + result.command);
+    return result.data;
+  };
+  const config = JSON.parse(await readFile(join(extracted, "examples", "tutorial-foundations", "rwmod.config.json"), "utf8"));
+  await mkdir(mod, { recursive: true });
+  config.permissions.write = true;
+  await writeFile(join(project, "rwmod.config.json"), JSON.stringify(config), { flag: "wx" });
+  const recipe = ["--recipe", "local:survey-beacon", "--project", project];
+  cli("kb", "install", "knowledge/templates/notes.json", "knowledge/extensions/rwmod-pattern-library/templates/starter.json");
+  const plan = cli("change", "plan", ...recipe, "--changed-paths");
+  const scene = cli("sim", "scenario-import", ...recipe).scenarios[0].path;
+  cli("sim", "link", "managed", ...local);
+  cli("sim", "source-link", project, ...local);
+  const { component } = cli("sim", "status", "--project", project, ...local).local;
+  if (component.source !== "managed" || resolve(component.selectedHome) !== join(extracted, "extensions", "rwmod-simulator"))
+    throw new Error("配方验收未使用包内模拟器");
+  const result = cli("sim", "run", scene, "--project", project, "--candidate-plan", plan.outputPath,
+    "--startup-timeout-ms", "90000", "--timeout-ms", "30000", ...local);
+  const row = result.runs[0];
+  const present = () => plan.changedPaths.filter(path => existsSync(join(mod, path))).length;
+  if (plan.changedPaths.length !== 2 || present() || result.projectHash !== plan.candidateProjectHash ||
+      result.plan.planHash !== plan.planHash || !row.ok || !row.stop.exited || !row.evidenceWritten ||
+      row.assertionCount !== 2 || !row.assertionsPassed || row.engineBuildHash !== component.engineBuildHash)
+    throw new Error("配方候选、引擎或断言证据不一致");
+  const applied = cli("change", "apply", "--project", project, "--plan", plan.outputPath);
+  if (!applied.applied) throw new Error("配方未应用");
+  try {
+    if (applied.projectHash !== result.projectHash || present() !== 2) throw new Error("实际项目与配方候选不一致");
+  } finally {
+    const restored = cli("history", "restore", applied.transactionId, "--project", project);
+    if (restored.projectHash !== plan.baseProjectHash || present()) throw new Error("配方回滚未恢复基线");
+  }
+  return { variant: "ultimate", recipe: recipe[1], assertions: row.assertionCount, restored: true };
+}
+
+async function verifyRecipeArchive(archive) {
+  const file = resolve(archive);
+  const release = JSON.parse(await readFile(join(dirname(file), "release.json"), "utf8"));
+  const item = release.variants.find(row => row.kind === "ultimate" && row.artifact === basename(file));
+  const bytes = await readFile(file);
+  if (!item || release.name !== metadata.name || release.version !== metadata.version || release.dirty !== false ||
+      item.bytes !== bytes.length || sha256(bytes) !== item.sha256) throw new Error("Ultimate 归档与发布清单不匹配");
+  extractArchive(file, temporaryRoot);
+  const extracted = join(temporaryRoot, "rwmod-toolkit");
+  await verifyPackageManifest(extracted, "ultimate");
+  const report = await verifyRecipe(extracted, temporaryRoot);
+  process.stdout.write(JSON.stringify({ ...report, commit: release.commit, sha256: item.sha256 }) + "\n");
+}
+
 async function verifyVariant(artifact, kind) {
   const checkRoot = await mkdtemp(join(tmpdir(), `rwmod-toolkit-${kind}-check-`));
   try {
@@ -582,6 +648,7 @@ async function verifyVariant(artifact, kind) {
       }
     }
     if (kind === "ultimate") {
+      if (process.env.RWMOD_VERIFY_RECIPE === "1") await verifyRecipe(extracted, checkRoot);
       const visualRoot = join(extracted, "extensions", "rwmod-visual");
       if (!existsSync(await embeddedEntrypoint(visualRoot, "worker"))) throw new Error("ultimate 缺少 rwmod-visual worker");
       const patternRoot = join(extracted, "knowledge", "extensions", "rwmod-pattern-library");
@@ -615,6 +682,17 @@ async function verifyVariant(artifact, kind) {
 }
 
 try {
+  if (process.argv[2] === "--verify-recipe") {
+    if (process.argv.length !== 4) throw new Error("请提供 Ultimate ZIP 文件路径");
+    await verifyRecipeArchive(process.argv[3]);
+  } else {
+    await buildRelease();
+  }
+} finally {
+  await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 3 });
+}
+
+async function buildRelease() {
   const sources = releaseSources();
   assertCleanReleaseSources(sources);
   if (process.env.GITHUB_ACTIONS !== "true" || process.env.RWMOD_VERIFIED_SHA !== sources[0].commit) {
@@ -676,7 +754,7 @@ try {
     await mkdir(rustStage, { recursive: true });
     await copy(rustCliBinary, join(rustStage, basename(rustCliBinary)));
     for (const file of ["LICENSE", "NOTICE"]) await copy(join(root, file), join(rustStage, file));
-    await writeFile(join(rustStage, "PACKAGE-README.md"), `# rwmod-toolkit ${metadata.version} Windows x64 原生 Rust CLI/MCP\n\n单二进制独立可执行程序（无需 Node.js），支持 RWMod 静态扫描、有效配置、引用检索、变更计划与 MCP stdio 服务。启用条件同步的项目请使用工具包的 Node.js 入口编辑。\n\n\`\`\`powershell\n.\\rwmod.exe --help\n.\\rwmod.exe project summary --project <模组目录> --json\n\`\`\`\n`, "utf8");
+    await writeFile(join(rustStage, "PACKAGE-README.md"), `# rwmod-toolkit ${metadata.version} Windows x64 原生 Rust CLI/MCP\n\n单二进制独立可执行程序（无需 Node.js），支持 RWMod 静态扫描、有效配置、引用检索、变更计划与 MCP stdio 服务。个人库、配方与条件同步请使用工具包的 Node.js 入口。\n\n\`\`\`powershell\n.\\rwmod.exe --help\n.\\rwmod.exe project summary --project <模组目录> --json\n\`\`\`\n`, "utf8");
     await rejectMachinePaths(rustStage);
     const rustArtifactName = `rwmod-toolkit-${metadata.version}-windows-x64-rust.zip`;
     const rustArtifactPath = join(artifacts, rustArtifactName);
@@ -706,6 +784,4 @@ try {
     "",
   ].join("\n"), "ascii");
   process.stdout.write(`${JSON.stringify(manifest, null, 2)}\n`);
-} finally {
-  await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 3 });
 }

@@ -114,7 +114,7 @@ fn help_catalog() -> Value {
     json!({
         "search": { "usage": "rwmod search [query] [--query <text>] [--database <file>] [--status <status>] [--limit <1..50>] [--offset <n>]", "summary": "搜索 RWMod 规范事实。" },
         "get": { "usage": "rwmod get [specId] [--spec-id <id>] [--database <file>]", "summary": "按稳定 ID 读取事实或证据。" },
-        "kb check": { "usage": "rwmod kb check [--database <file>]", "summary": "检查只读知识库完整性、版本和记录统计。" },
+        "kb check": { "usage": "rwmod kb check [--database <file>]", "summary": "检查只读知识库完整性、版本和记录统计。个人库与配方使用 node rwmod.mjs kb。" },
         "project init": { "usage": "rwmod project init [--project <path>] [--id <projectId>]", "summary": "创建项目配置，已有配置直接返回。" },
         "project summary": { "usage": "rwmod project summary [--project <path>]", "summary": "并行扫描项目并返回哈希与统计摘要。" },
         "project scan": { "usage": "rwmod project scan [--project <path>]", "summary": "扫描项目并返回完整静态索引。" },
@@ -599,7 +599,7 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                     "counts": counts,
                 }))
             }
-            _ => Err(CliError::Usage("kb 子命令当前支持 check".to_string())),
+            _ => Err(CliError::Usage("原生 kb 支持 check。个人库和配方请使用 node rwmod.mjs kb".to_string())),
         },
         "project" => {
             let proj = project_path(args);

@@ -13,7 +13,7 @@ rwmod get --spec-id <specId> --json
 rwmod get --fact-id <specId> --json
 ```
 
-用户要查个人笔记时用 `rwmod search --personal <关键词>` 或 `search_knowledge` 的 `personal: true`。用 `kb recipes <关键词>` 找配方，`kb recipe <id> --full` 核对内容，个人 ID 带 `local:`。个人笔记只作参考，回到规范库用 specId 核实事实。
+用户要查个人笔记时用 `rwmod search --personal <关键词>` 或 `search_knowledge` 的 `personal: true`。用 `kb recipes <关键词>` 找配方，`kb recipe <id> --full` 核对内容，个人 ID 带 `local:`。查看移植冲突可用 `kb recipe <id> --project <项目> [--recipe-map <映射.json>]`。多项查询使用 `project batch --requests <请求.json>`，排查耗时时加 `--timings`。MCP 对应 `project_batch` 的 `recipe` 请求与批次级 `timings: true`。个人笔记只作参考，回到规范库用 specId 核实事实。
 
 知识查询默认使用 `knowledge` 子仓库的官方综合规范；隔离评测或本地覆盖可显式增加 `--database <rwmod-kb.sqlite>`。CLI 输出与 MCP 一样保留候选状态。CLI 没有 `list_knowledge_sources` 与 `compare_knowledge_sources` 的等价命令；来源比对必须回到 MCP。不要用无状态文本搜索替代有效值、目录级 `all-units.template` 和引用解析。
 
