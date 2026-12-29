@@ -3,7 +3,7 @@ import {
   batchRwmodCodeGraph, paginateProjectItems, queryProject, resolveEffective, scanInheritance, scanProject, scanProjectHash,
   type ProjectIndex, type RwmodCodeGraphRequest,
 } from "@rwmod/core";
-import { ensureOfficialKnowledgeDatabase, KnowledgeStore, searchRecipes, type SearchResult } from "@rwmod/kb";
+import { ensureOfficialKnowledgeDatabase, KnowledgeStore, searchPersonal, searchRecipes, type SearchResult } from "@rwmod/kb";
 
 const term = z.string().trim().min(1).max(512);
 const page = { limit: z.number().int().min(1).max(50).default(10), offset: z.number().int().min(0).default(0) };
@@ -17,8 +17,8 @@ export const BatchRequests = z.array(z.discriminatedUnion("op", [
   z.object({ op: z.literal("effective"), path: file, section: term, key: term.optional(), ...page }).strict(),
   z.object({ op: z.literal("references"), symbolId: term.optional(), target: term.optional(), path: file.optional(),
     direction: z.enum(["incoming", "outgoing", "both"]).default("both"), ...page, full: z.boolean().default(false) }).strict(),
-  z.object({ op: z.literal("knowledge"), query: term, ...page }).strict(),
-  z.object({ op: z.literal("recipes"), query: term, limit: page.limit }).strict(),
+  z.object({ op: z.literal("knowledge"), query: term, personal: z.boolean().optional(), ...page }).strict(),
+  z.object({ op: z.literal("recipes"), query: term, ...page }).strict(),
 ])).min(1).max(32);
 
 export type BatchItems = z.infer<typeof BatchRequests>;
@@ -48,7 +48,7 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
   }
   let store: KnowledgeStore | undefined;
   try {
-    if (!context && requests.some(r => r.op === "knowledge")) store = new KnowledgeStore(await ensureOfficialKnowledgeDatabase());
+    if (!context && requests.some(r => r.op === "knowledge" && !r.personal)) store = new KnowledgeStore(await ensureOfficialKnowledgeDatabase());
     let cursor = 0;
     const results = requests.map(r => {
       signal?.throwIfAborted();
@@ -65,8 +65,12 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
             return { node: { id, kind, name, filePath, startLine, endLine }, score: row["score"] };
           }) };
         }
-        case "recipes": return { op: r.op, ...searchRecipes(r.query, r.limit) };
+        case "recipes": return { op: r.op, ...searchRecipes(r.query, r.limit, r.offset) };
         case "knowledge": {
+          if (r.personal) {
+            const hits = searchPersonal(r.query, r.limit, r.offset);
+            return { op: r.op, ...hits, items: hits.items.map(({ id, title, specIds, recipeIds }) => ({ id, title, specIds, recipeIds })) };
+          }
           const options = { limit: r.limit, offset: r.offset };
           const found = (context ?? store!).search(r.query, options);
           return { op: r.op, ...found, items: found.items.map(({ specId, originalIdentifier, kind, status, valueType }) =>

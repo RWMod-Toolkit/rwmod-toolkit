@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
-  KnowledgeStore,
+  KnowledgeStore, mergeLibrary, personalPath, searchPersonal, searchRecipes, readRecipe,
   SourceDefinitionSchema,
   buildKnowledgeDatabase,
   ensureOfficialKnowledgeDatabase,
@@ -25,7 +25,7 @@ import {
   option,
   type ParsedArguments,
 } from "./args.js";
-import { readJson } from "./io.js";
+import { readJson, writeCanonicalJson } from "./io.js";
 
 interface SourceManifest {
   readonly sources: readonly SourceDefinition[];
@@ -72,6 +72,34 @@ export async function runKbCommand(
   subcommand: string | undefined,
   arguments_: ParsedArguments,
 ): Promise<unknown> {
+  if (subcommand === "install") {
+    assertNoUnknownOptions(arguments_, [], ["dry-run", "force"]);
+    if (!arguments_.positionals.length) throw new CliUsageError("请提供个人知识或配方 JSON 清单");
+    const path = personalPath();
+    const dryRun = arguments_.flags.has("dry-run");
+    const lock = dryRun ? undefined : await (await import("@rwmod/core")).acquireLockFile(path + ".lock", "kb.install", true);
+    try {
+      const { data, report } = mergeLibrary(arguments_.positionals, arguments_.flags.has("force"));
+      const changed = !!(report.added.length || report.updated.length);
+      if (changed && !dryRun) await writeCanonicalJson(path, data);
+      return { path, dryRun, written: changed && !dryRun, ...report };
+    } finally { await lock?.release(); }
+  }
+  if (subcommand === "recipes") {
+    assertNoUnknownOptions(arguments_, ["limit", "offset"]);
+    return searchRecipes(arguments_.positionals.join(" "),
+      integerOption(arguments_, "limit", 10, { min: 1, max: 50 }),
+      integerOption(arguments_, "offset", 0, { min: 0, max: 2_147_483_647 }));
+  }
+  if (subcommand === "recipe") {
+    assertNoUnknownOptions(arguments_, [], ["full"]);
+    if (arguments_.positionals.length !== 1) throw new CliUsageError("请提供一个配方 ID");
+    const recipe = readRecipe(arguments_.positionals[0]!);
+    return arguments_.flags.has("full") ? recipe : {
+      ...recipe, files: recipe.files.map(({ path, content }) => ({ path, sha256: sha256(content) })),
+      scenario: recipe.scenario?.name ?? null,
+    };
+  }
   if (subcommand === "build") {
     assertNoUnknownOptions(arguments_, ["sources", "canonical", "database"], ["publication", "no-routes"]);
     const sourceManifest = option(arguments_, "sources");
@@ -150,7 +178,17 @@ export async function runKbCommand(
         : resolve(database);
     if (databasePath !== undefined) {
       const store = new KnowledgeStore(databasePath);
-      store.close();
+      try {
+        const expected = new Map(snapshot.sources.map(s => [s.sourceId, s.contentHash]));
+        let offset = 0;
+        for (;;) {
+          const page = store.listSources({ limit: 50, offset });
+          if (page.total !== expected.size || page.items.some(row => expected.get(row.sourceId) !== row.contentHash))
+            throw new Error("知识库索引与来源清单不符，请按相同输入重新构建");
+          if (!page.hasMore) break;
+          offset = page.nextOffset!;
+        }
+      } finally { store.close(); }
     }
     return {
       valid: true,
@@ -169,13 +207,19 @@ export async function runKbCommand(
       },
     };
   }
-  throw new CliUsageError("kb 子命令必须是 build 或 check");
+  throw new CliUsageError("kb 子命令必须是 install、recipes、recipe、build 或 check");
 }
 
 export async function runSearchCommand(arguments_: ParsedArguments): Promise<unknown> {
-  assertNoUnknownOptions(arguments_, ["database", "query", "status", "limit", "offset"]);
+  assertNoUnknownOptions(arguments_, ["database", "query", "status", "limit", "offset"], ["personal"]);
   const query = option(arguments_, "query") ?? arguments_.positionals.join(" ");
-  if (query.trim().length === 0) throw new CliUsageError("search 必须提供查询词或 --query");
+  if (!arguments_.flags.has("personal") && query.trim().length === 0) throw new CliUsageError("search 必须提供查询词或 --query");
+  if (arguments_.flags.has("personal")) {
+    if (arguments_.options.has("database") || arguments_.options.has("status"))
+      throw new CliUsageError("个人笔记与规范数据库、审核状态分开查询");
+    return searchPersonal(query, integerOption(arguments_, "limit", 10, { min: 1, max: 50 }),
+      integerOption(arguments_, "offset", 0, { min: 0, max: 2_147_483_647 }));
+  }
   const statusInput = option(arguments_, "status");
   const status = statusInput === undefined ? undefined : FactRecordSchema.shape.status.parse(statusInput);
   const database = option(arguments_, "database");

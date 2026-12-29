@@ -13,6 +13,8 @@ rwmod get --spec-id <specId> --json
 rwmod get --fact-id <specId> --json
 ```
 
+用户要查个人笔记时用 `rwmod search --personal <关键词>` 或 `search_knowledge` 的 `personal: true`。用 `kb recipes <关键词>` 找配方，`kb recipe <id> --full` 核对内容，个人 ID 带 `local:`。个人笔记只作参考，回到规范库用 specId 核实事实。
+
 知识查询默认使用 `knowledge` 子仓库的官方综合规范；隔离评测或本地覆盖可显式增加 `--database <rwmod-kb.sqlite>`。CLI 输出与 MCP 一样保留候选状态。CLI 没有 `list_knowledge_sources` 与 `compare_knowledge_sources` 的等价命令；来源比对必须回到 MCP。不要用无状态文本搜索替代有效值、目录级 `all-units.template` 和引用解析。
 
 `project summary` 是 Agent 的默认入口。`project scan` 会返回全部文件、素材、符号、引用和诊断，只在显式需要完整索引时使用。

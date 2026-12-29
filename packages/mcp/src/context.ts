@@ -289,8 +289,12 @@ export class RwmodMcpContext implements Disposable {
     projectId: string,
     input: CreateChangePlanInput,
     signal?: AbortSignal,
+    snapshot?: ProjectIndex,
   ): Promise<ChangePlan> {
-    const index = await this.getProjectIndex(projectId, {
+    this.#project(projectId);
+    signal?.throwIfAborted();
+    if (snapshot && this.#indexes.get(projectId) !== snapshot) throw new Error("项目快照已刷新，请重新生成计划");
+    const index = snapshot ?? await this.getProjectIndex(projectId, {
       refresh: true,
       ...(signal === undefined ? {} : { signal }),
     });

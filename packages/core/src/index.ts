@@ -19,7 +19,7 @@ export * from "./project-diff.js";
 export * from "./project-watcher.js";
 export * from "./workspace-references.js";
 export * from "./scan.js";
-export { lockSimulatorRun } from "./project-lock.js";
+export { acquireLockFile, lockSimulatorRun } from "./project-lock.js";
 export * from "./simulator-local.js";
 export { readSimulatorInputs, cleanSimulatorInputs } from "./simulator-inputs.js";
 export * from "./simulator-client.js";

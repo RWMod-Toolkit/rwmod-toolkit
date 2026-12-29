@@ -1,3 +1,4 @@
+import { searchPersonal } from "@rwmod/kb";
 import { BatchRequests } from "./batch.js";
 import { McpServer, fromJsonSchema, type CallToolResult, type JSONObject, type JsonSchemaType, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
@@ -6,7 +7,7 @@ import {
   describeAssetVisual,
   automaticHooks, hookGraph, hookStatus, prepareHookSync, syncHooks,
   ChangeApplyError,
-  compileConfigCandidates,
+  compileConfigCandidates, compileRecipe,
   controlVisualServer,
   queryVisualGuiSnapshots,
   runVisualWorker,
@@ -596,7 +597,7 @@ export async function createRwmodMcpServer(
     images: VisualImage[],
   ): Promise<VisualInput> => {
     const projectId = ProjectIdSchema.parse(input["projectId"]);
-    const index = await context.getProjectIndex(projectId, { signal });
+    const index = await context.getProjectIndex(projectId, { signal, refresh: action === "plan" });
     const { projectId: _projectId, input: rawInput, options: rawOptions, ...direct } = input;
     const options = visualRecord(rawOptions);
     const paths = Array.isArray(rawInput) ? z.array(ProjectPathSchema).min(1).max(256).parse(rawInput) : [];
@@ -638,7 +639,7 @@ export async function createRwmodMcpServer(
           operations: ChangeOperationSchema.array().parse(payload["operations"]),
           ...(typeof payload["planId"] === "string" ? { planId: payload["planId"] } : {}),
           ...(payload["metadata"] === undefined ? {} : { metadata: visualRecord(payload["metadata"]) as Record<string, JsonValue> }),
-        }, signal) }, diagnostics: [], warnings: [], artifacts: [],
+        }, signal, index) }, diagnostics: [], warnings: [], artifacts: [],
       }));
       if (action === "serve") {
         const control = payload["action"] === "start" || payload["action"] === "stop" ? payload["action"] : "status";
@@ -723,15 +724,18 @@ export async function createRwmodMcpServer(
         .object({
           query: z.string().trim().min(1).max(512).describe("关键词，可使用原始键名、中英文别名或描述"),
           status: FactStatusSchema.optional().describe("可选的证据状态过滤"),
+          personal: z.boolean().optional().describe("仅查用户安装的本地笔记，不参与规范审核"),
           ...PaginationInputShape,
         })
         .strict(),
       outputSchema: JsonItemsOutputSchema,
       annotations: ReadOnlyAnnotations,
     },
-    async ({ query, status, limit, offset }, request) =>
+    async ({ query, status, limit, offset, personal }, request) =>
       execute(() => {
         request.mcpReq.signal.throwIfAborted();
+        if (personal && status) throw new Error("个人笔记没有规范审核状态");
+        if (personal) return searchPersonal(query, limit, offset);
         return context.searchKnowledge(query, {
           limit,
           offset,
@@ -1635,6 +1639,7 @@ export async function createRwmodMcpServer(
             operations: z.array(z.json()).min(1).max(10_000).optional(),
             candidates: z.array(z.json()).min(1).max(10_000).optional(),
             explicitActions: ExplicitChangeActionSchema.array().max(4).default([]),
+            recipe: z.string().trim().min(1).max(256).optional().describe("从内置或 local: 配方生成只新增的计划，与 operations、candidates 互斥"),
             recipeIds: z.array(z.string().trim().min(1).max(256)).max(3).default([]),
             codeGraphEvidence: z.array(z.string().trim().min(1).max(2048)).max(20).default([]),
             graphBridge: GraphBridgeEvidenceInputSchema,
@@ -1643,25 +1648,28 @@ export async function createRwmodMcpServer(
         outputSchema: ChangePlanOutputSchema,
         annotations: ReadOnlyAnnotations,
       },
-      async ({ projectId, intent, operations, candidates, explicitActions, recipeIds, codeGraphEvidence, graphBridge }, request) =>
+      async ({ projectId, intent, operations, candidates, recipe, explicitActions, recipeIds, codeGraphEvidence, graphBridge }, request) =>
         execute(async () => {
           request.mcpReq.signal.throwIfAborted();
           requireChangeProject(projectId);
-          if ((candidates === undefined) === (operations === undefined)) throw new Error("请选择 operations 或 candidates");
-          const index = await context.getProjectIndex(projectId, { signal: request.mcpReq.signal });
+          if ([candidates, operations, recipe].filter(item => item !== undefined).length !== 1)
+            throw new Error("请选择 operations、candidates 或 recipe 之一");
+          if (recipe && recipeIds.length) throw new Error("recipe 自动提供来源 ID，无需另填 recipeIds");
+          const index = await context.getProjectIndex(projectId, { refresh: true, signal: request.mcpReq.signal });
           const plan = await runWithVisualActivity(index.root, { operation: "change-plan" }, () => context.createChangePlan(
             projectId,
             {
               intent,
-              operations: candidates === undefined ? ChangeOperationSchema.array().parse(operations) : compileConfigCandidates(index, candidates),
+              operations: recipe ? compileRecipe(index, recipe)
+                : candidates === undefined ? ChangeOperationSchema.array().parse(operations) : compileConfigCandidates(index, candidates),
               metadata: {
                 ...(explicitActions.length === 0 ? {} : { explicitActions }),
-                ...(recipeIds.length === 0 ? {} : { recipeIds }),
+                ...(recipe ? { recipeIds: [recipe] } : recipeIds.length === 0 ? {} : { recipeIds }),
                 ...(codeGraphEvidence.length === 0 ? {} : { codeGraphEvidence }),
                 ...(graphBridge.length === 0 ? {} : { graphBridge: graphBridge as unknown as JsonValue }),
               },
             },
-            request.mcpReq.signal,
+            request.mcpReq.signal, index,
           ));
           return { plan };
         }),

@@ -57,6 +57,55 @@
 
 完整更新与兼容性说明见 [v0.8.0 发布页](https://github.com/RWMod-Toolkit/rwmod-toolkit/releases/tag/v0.8.0)。
 
+## 把自己的经验和配方加入工具包
+
+以下命令需要包含 `kb install` 的新版源码。已发布的 v0.8.0 尚未包含这个入口。个人库默认放在 `knowledge/local/library.json`。若希望换工具包目录后仍能使用同一份库，先给 CLI 和 MCP 配置相同的 `RWMOD_LIBRARY_HOME` 目录。个人笔记不参与规范审核，导入也不会修改内置代码表。
+
+### 先试用随附示例
+
+从工具包根目录运行。两个文件可以单独安装，也可以一次导入。发布包中 Pro 和 Ultimate 带知识模板，Ultimate 另带配方模板。
+
+```powershell
+$notes = ".\knowledge\templates\notes.json"
+$recipes = ".\knowledge\extensions\rwmod-pattern-library\templates\starter.json"
+node .\rwmod.mjs kb install $notes $recipes --dry-run --json
+node .\rwmod.mjs kb install $notes $recipes --json
+node .\rwmod.mjs search 扫描 --personal --json
+node .\rwmod.mjs kb recipes 信标 --json
+node .\rwmod.mjs kb recipe local:survey-beacon --full --json
+```
+
+- 从[知识笔记模板](knowledge/templates/notes.json)开始记录适用范围、写法、规范 ID 和关联配方。普通 `search` 继续只查规范，`search --personal` 可分页列出笔记。
+- [配方模板](knowledge/extensions/rwmod-pattern-library/templates/starter.json)含勘测信标和护盾面板。信标用空白贴图演示模板继承与独立计数，面板只写入一个可复用模板。内置配方按原 ID 查询，个人配方加 `local:`。
+- 改写时请把清单复制到自己的工作目录，修改条目 ID 和内容。重复安装相同内容不会写盘。同一 ID 内容不同会停止整批导入，核实后可以用 `--force` 更新个人条目。它不会覆盖模组中的已有文件。
+
+### 再把配方放进模组
+
+```powershell
+$project = ".\examples\tutorial-foundations"
+$recipe = "local:survey-beacon"
+node .\rwmod.mjs change plan --project $project --recipe $recipe --preview-only --json
+$plan = (node .\rwmod.mjs change plan --project $project --recipe $recipe --changed-paths --json | ConvertFrom-Json).data
+$plan.changedPaths
+```
+
+目标路径从 `modRoot` 起算。工具只补齐配方缺少的 INI 和模板，保留相对路径及 `ROOT:` 引用。文件同名但内容不同、单位冲突或预检失败时，请先处理冲突。纯模板不会自动给现有单位添加 `copyFrom`。配方依赖的素材须另行准备。
+
+带场景的配方可以在应用前试跑。场景单独写到 `.rwmod/simulator/scenarios/recipes/`，不会自动运行，也不会被模组源码事务回滚。
+
+```powershell
+$scene = (node .\rwmod.mjs sim scenario-import --recipe $recipe --project $project --json | ConvertFrom-Json).data.scenarios[0].path
+node .\rwmod.mjs sim run $scene --candidate-plan $plan.outputPath --project $project --brief --json
+```
+
+确认目标模组和文件清单后执行下行。若项目为只读配置，`--authorize-write` 仅授权这份计划，不改变长期权限。对允许写入的项目可使用 `history restore <transactionId>` 恢复。
+
+```powershell
+node .\rwmod.mjs change apply --project $project --plan $plan.outputPath --authorize-write $plan.planHash --json
+```
+
+MCP 的 `search_knowledge` 和批量请求 `knowledge` 支持 `personal: true`。批量请求 `recipes` 可用 `offset` 和 `limit` 翻页。授权项目用 `change_plan` 的 `recipe` 生成计划，和 `operations`、`candidates` 三选一。安装个人库仍从本地 CLI 指定文件。
+
 ## 先试一次只读检查
 
 建议使用 [Node.js 22.13 或更高的 22.x 版本](https://nodejs.org/api/sqlite.html)，以便直接使用内置 SQLite。解压后进入含 `rwmod.mjs` 的目录，以下 PowerShell 命令读取随包示例。检查自己的项目时请同时替换模组路径与单位文件名。

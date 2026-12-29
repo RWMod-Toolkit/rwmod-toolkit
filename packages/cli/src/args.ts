@@ -1,6 +1,7 @@
 const BOOLEAN_OPTIONS = new Set([
   "json",
   "publication",
+  "personal",
   "no-routes",
   "include-external",
   "timing",

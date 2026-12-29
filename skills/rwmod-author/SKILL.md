@@ -34,7 +34,7 @@ description: 以可回滚的计划流创建和编辑 RWMod/Luke 语模组，包�
 
 创作前必须参考工具包 `examples/catalog.json` 中相关的示例，先按 concepts 和 intentTags 选择机制，再按 projects 中的目标版本筛选。用 `samplePath` 打开相关配置写法，核对 `resourceSlots` 中的外部依赖，再用 `relatedExamples` 定位可运行的独立工程。host 工程只验证通用宿主状态，不能证明某条机制已实现。遇到复杂机制还要参考相关配方，从 `relatedRecipes` 和 `knowledge/extensions/rwmod-pattern-library` 定位。示例和配方不设数量上限，以覆盖需求为准。没有匹配条目时，核对项目内相似单位或版本匹配的原版依据，不虚构参考。
 
-核对相关依赖、素材替换、风险和验证条件。示例与配方只提供机制和边界，不复制整段案例、贴图、美术文案或独特实例数据。
+核对相关依赖、素材替换、风险和验证条件。一般创作参考机制和边界，不复制整段案例或独特素材。明确导入配方时用 `change plan --recipe <id>`，见操作契约。
 
 筛选后检测到 CodeGraph 时优先用它核对候选引用关系，否则使用工具包内置索引；两种路径都必须用 `resolve_effective` 和 ChangePlan 的 `projectEvidence` 核对实际覆盖链，再用版本匹配的规范事实核对待写属性。任一不成立就缩小方案或停止写入。CodeGraph 是可选增强，缺少时不得阻断完整编辑流。将机制改写成项目自包含的结构。审计时再列出示例、配方、引用关系、规范依据和验证证据。
 

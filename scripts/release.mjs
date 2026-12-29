@@ -568,6 +568,10 @@ async function verifyVariant(artifact, kind) {
     const installedSkills = (await filesUnder(agentsSkills)).filter((path) => basename(path) === "SKILL.md");
     if (installedSkills.length !== 8 || !existsSync(join(agentsSkills, ".rwmod-toolkit-stamp"))) throw new Error(`${kind} 无法显式安装八个 Agent Skill`);
     if (kind !== "core") {
+      const templates = ["knowledge/templates/notes.json"];
+      if (kind === "ultimate") templates.push("knowledge/extensions/rwmod-pattern-library/templates/starter.json");
+      run(process.execPath, [join(extracted, "rwmod.mjs"), "kb", "install", ...templates, "--dry-run", "--json"],
+        { cwd: extracted, env: { PATH: emptyPath, RWMOD_LIBRARY_HOME: join(checkRoot, "personal") } });
       run(process.execPath, [join(extracted, "rwmod.mjs"), "search", "--query", "maxHp", "--json"], { cwd: extracted, env: { PATH: emptyPath } });
       if (!existsSync(await embeddedEntrypoint(join(extracted, "knowledge"), "manifest"))) throw new Error(`${kind} 缺少基础知识库`);
       if (!existsSync(join(extracted, "extensions", "rwmod-simulator", "rwmod-simulator.exe"))) throw new Error(`${kind} 缺少模拟器预构建包`);

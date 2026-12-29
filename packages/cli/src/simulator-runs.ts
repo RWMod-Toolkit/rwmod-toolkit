@@ -513,6 +513,11 @@ export async function importLocalSimulatorScenario(root: string, input: string) 
   const content = await readFile(source);
   SimulatorScenarioSchema.parse(JSON.parse(content.toString("utf8").replace(/^\uFEFF/u, "")));
   const path = `.rwmod/simulator/scenarios/${projectPath.slice(legacyRoot.length)}`;
+  return saveImportedScenario(projectRoot, projectPath, path, content);
+}
+
+export async function saveImportedScenario(projectRoot: string, projectPath: string, path: string, content: Buffer) {
+  if (!normalizeRelativePath(path).startsWith(".rwmod/simulator/scenarios/") || !/\.rwsim\.json$/iu.test(path)) throw new Error("场景目标路径无效");
   const target = await resolveWritableInsideRoot(projectRoot, path);
   await mkdir(dirname(target), { recursive: true });
   const temporary = `${target}.${randomUUID()}.tmp`;

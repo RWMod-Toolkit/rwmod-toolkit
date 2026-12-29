@@ -22,7 +22,7 @@ import {
   type SectionNode,
   type TextEdit,
 } from "@rwmod/parser";
-import { ensureOfficialKnowledgeDatabase, KnowledgeStore } from "@rwmod/kb";
+import { ensureOfficialKnowledgeDatabase, KnowledgeStore, readRecipe } from "@rwmod/kb";
 import {
   ChangePlanSchema,
   ConfigCandidateSchema,
@@ -558,6 +558,31 @@ function candidateProperties(document: RwmodDocument | undefined): Map<string, P
     }
   }
   return properties;
+}
+
+/** 配方只补齐缺失文件，已有内容和单位名都不能被替换。 */
+export function compileRecipe(index: ProjectIndex, id: string): readonly ChangeOperation[] {
+  const { files } = readRecipe(id);
+  const owners = new Map(index.symbols.filter(s => s.kind === "unit").map(s => [s.name.toLowerCase(), s.path]));
+  const drafts = [];
+  for (const { path, content } of files) {
+    const file = indexedConfig(index, path);
+    if (file) {
+      if (file.path !== path || file.contentHash !== sha256(content)) throw new Error("配方目标已有不同内容或路径大小写冲突：" + path);
+      continue;
+    }
+    if (/\.ini$/iu.test(path)) {
+      const document = parseRwmod(encoder.encode(content));
+      const name = findProperties(document, { section: "core", key: "name" })[0]?.value.trim().toLowerCase();
+      if (name) {
+        if (owners.has(name)) throw new Error("配方单位重名：" + name + "，已定义于 " + owners.get(name));
+        owners.set(name, path);
+      }
+    }
+    drafts.push({ path, expectedHash: null, content });
+  }
+  if (!drafts.length) throw new Error("配方已完整存在，无需重复写入：" + id);
+  return compileConfigCandidates(index, drafts);
 }
 
 /** 将同一基线上的候选草稿合为保留原文的受控操作。 */
