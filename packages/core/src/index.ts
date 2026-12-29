@@ -4,6 +4,7 @@ export * from "./artifacts.js";
 export * from "./asset-visual.js";
 export * from "./visual-client.js";
 export * from "./change.js";
+export { mapRecipe, parseRecipeMapping } from "./recipe.js";
 export * from "./hooks.js";
 export * from "./codegraph.js";
 export * from "./graph-bridge.js";

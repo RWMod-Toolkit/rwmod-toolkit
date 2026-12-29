@@ -21,11 +21,12 @@ export const recipePath = z.string().max(240).refine(path =>
 const content = z.union([z.string(), z.array(z.string()).transform(lines => lines.join("\n") + "\n")])
   .refine(s => s.length <= 512 * 1024 && !s.includes("\0") && /^\s*\[[^\r\n\]]+\]/mu.test(s.replace(/^\uFEFF/u, "")) &&
     !classifyUnsafeContent(s), "配方内容须为带分区的安全配置文本");
+export const recipeScenario = SimulatorScenarioSchema.omit({ stepSources: true, fragments: true });
 const personalRecipe = z.object({
   ...fields, complexity: libraryText.default("simple"), entryUnits: z.array(libraryText).default([]),
   requires: z.array(libraryText).default([]),
   files: z.array(z.object({ path: recipePath, content }).strict()).min(1).max(128),
-  scenario: SimulatorScenarioSchema.optional(),
+  scenario: recipeScenario.optional(),
 }).strict().refine(r => new Set(r.files.map(f => f.path.normalize("NFC").toLowerCase())).size === r.files.length,
   "配方内文件路径重复");
 

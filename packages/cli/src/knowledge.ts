@@ -26,7 +26,7 @@ import {
   option,
   type ParsedArguments,
 } from "./args.js";
-import { readJson, writeCanonicalJson } from "./io.js";
+import { readJson, readRecipeMapping, writeCanonicalJson } from "./io.js";
 
 interface SourceManifest {
   readonly sources: readonly SourceDefinition[];
@@ -96,9 +96,17 @@ export async function runKbCommand(
       integerOption(arguments_, "offset", 0, { min: 0, max: 2_147_483_647 }));
   }
   if (subcommand === "recipe") {
-    assertNoUnknownOptions(arguments_, [], ["full"]);
+    assertNoUnknownOptions(arguments_, ["recipe-map", "project"], ["full"]);
     if (arguments_.positionals.length !== 1) throw new CliUsageError("请提供一个配方 ID");
-    const recipe = readRecipe(arguments_.positionals[0]!);
+    const id = arguments_.positionals[0]!;
+    const mapping = await readRecipeMapping(arguments_, id);
+    const project = option(arguments_, "project");
+    if (project !== undefined) {
+      if (arguments_.flags.has("full")) throw new CliUsageError("--project 仅预览冲突，查看完整配方请单独使用 --full");
+      const { previewRecipe, scanProject } = await import("@rwmod/core");
+      return previewRecipe(await scanProject(project), id, mapping);
+    }
+    const recipe = mapping ? (await import("@rwmod/core")).mapRecipe(readRecipe(id), mapping) : readRecipe(id);
     return arguments_.flags.has("full") ? recipe : {
       ...recipe, files: recipe.files.map(({ path, content }) => ({ path, sha256: sha256(content) })),
       scenario: recipe.scenario?.name ?? null,

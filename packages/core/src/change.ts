@@ -47,6 +47,7 @@ import {
   type HistoryManifest,
 } from "./history.js";
 import { normalizeMutableProjectPath, normalizeRelativePath, pathKey, resolveWritableInsideRoot } from "./paths.js";
+import { fileInheritance } from "./analysis.js";
 import { isLoadableEntry, resolveEffective } from "./effective.js";
 import { scanProject } from "./scan.js";
 import { isConfigCandidatePath } from "./pack.js";
@@ -55,6 +56,7 @@ import { loadProjectConfig } from "./config.js";
 import { assertGraphBridgeEvidence } from "./graph-bridge.js";
 import { assertVisualAgentActive } from "./visual-client.js";
 import { lineDiff } from "./change-diff.js";
+import { mapRecipe, unitKey } from "./recipe.js";
 import { editListValue, type ListEdit } from "./value-list.js";
 import type { EffectiveProperty, IndexedConfigFile, ProjectIndex, ProjectReference, ProjectSymbolKind, ProjectSymbol } from "./types.js";
 
@@ -560,27 +562,74 @@ function candidateProperties(document: RwmodDocument | undefined): Map<string, P
   return properties;
 }
 
-/** 配方只补齐缺失文件，已有内容和单位名都不能被替换。 */
-export function compileRecipe(index: ProjectIndex, id: string): readonly ChangeOperation[] {
-  const { files } = readRecipe(id);
-  const owners = new Map(index.symbols.filter(s => s.kind === "unit").map(s => [s.name.toLowerCase(), s.path]));
+function inspectRecipe(index: ProjectIndex, id: string, input?: unknown) {
+  const { files, source, entryUnits, mapping } = mapRecipe(readRecipe(id), input);
+  const owners = new Map<string, string>();
+  for (const symbol of index.symbols) {
+    if (symbol.kind !== "unit" || symbol.metadata["loadable"] === false) continue;
+    owners.set(unitKey(symbol.name), symbol.path);
+    const aliases = symbol.metadata["altNames"];
+    if (Array.isArray(aliases)) for (const alias of aliases) {
+      if (typeof alias === "string") owners.set(unitKey(alias), symbol.path);
+    }
+  }
+  const originals = new Map(index.configFiles.map(file => [pathKey(file.path), file]));
+  const targets = new Map<string, IndexedConfigFile>();
+  const unchanged: string[] = [];
+  const conflicts: { kind: "path" | "unit"; path: string; existing: string; unit?: string; reason?: "excluded" }[] = [];
   const drafts = [];
   for (const { path, content } of files) {
-    const file = indexedConfig(index, path);
-    if (file) {
-      if (file.path !== path || file.contentHash !== sha256(content)) throw new Error("配方目标已有不同内容或路径大小写冲突：" + path);
+    const key = pathKey(path);
+    const file = originals.get(key);
+    const prior = targets.get(key);
+    if (prior) {
+      conflicts.push({ kind: "path", path, existing: prior.path });
       continue;
     }
-    if (/\.ini$/iu.test(path)) {
-      const document = parseRwmod(encoder.encode(content));
-      const name = findProperties(document, { section: "core", key: "name" })[0]?.value.trim().toLowerCase();
-      if (name) {
-        if (owners.has(name)) throw new Error("配方单位重名：" + name + "，已定义于 " + owners.get(name));
-        owners.set(name, path);
-      }
+    const bytes = encoder.encode(content);
+    const contentHash = sha256(bytes);
+    targets.set(key, { path, absolutePath: join(index.root, path), contentHash, size: bytes.length, document: parseRwmod(bytes) });
+    if (!isConfigCandidatePath(index.config, path)) {
+      conflicts.push({ kind: "path", path, existing: path, reason: "excluded" });
+    } else if (file && (file.path !== path || file.contentHash !== contentHash)) {
+      conflicts.push({ kind: "path", path, existing: file.path });
+    } else if (file) {
+      unchanged.push(path);
+    } else {
+      drafts.push({ path, expectedHash: null, content });
     }
-    drafts.push({ path, expectedHash: null, content });
   }
+  // 单位名和别名都可能继承自模板，按映射后的有效配置检查冲突。
+  const configFiles = [...new Map([...originals, ...targets]).values()];
+  const inheritance = { config: index.config, configFiles, references: fileInheritance(index.config, configFiles) };
+  for (const file of targets.values()) {
+    if (!isLoadableEntry(file)) continue;
+    const { path } = file;
+    const core = resolveEffective(inheritance, path, "core").properties;
+    const names = core.flatMap(({ key, value }) => key.toLowerCase() === "name" ? [value] :
+      key.toLowerCase() === "altnames" ? value.split(",").map(name => name.trim()).filter(name => !/^NONE$/iu.test(name)) : []);
+    for (const unit of names.filter(Boolean)) {
+      const existing = owners.get(unitKey(unit));
+      if (existing && existing !== path) conflicts.push({ kind: "unit", path, existing, unit });
+      else owners.set(unitKey(unit), path);
+    }
+  }
+  const blocked = new Set(conflicts.flatMap(conflict => [conflict.path, conflict.existing]));
+  const added = drafts.map(draft => draft.path).filter(path => !blocked.has(path));
+  return { preview: { id, source, entryUnits, mapping, added, unchanged, conflicts }, drafts };
+}
+
+export function previewRecipe(index: ProjectIndex, id: string, mapping?: unknown) {
+  return inspectRecipe(index, id, mapping).preview;
+}
+
+/** 配方只补齐缺失文件，已有内容和单位名都不能被替换。 */
+export function compileRecipe(index: ProjectIndex, id: string, mapping?: unknown): readonly ChangeOperation[] {
+  const { preview, drafts } = inspectRecipe(index, id, mapping);
+  const conflict = preview.conflicts[0];
+  if (conflict?.reason === "excluded") throw new Error("配方目标不在模组配置扫描范围内：" + conflict.path);
+  if (conflict?.kind === "path") throw new Error("配方目标已有不同内容或路径大小写冲突：" + conflict.path);
+  if (conflict) throw new Error("配方单位重名：" + conflict.unit + "，已定义于 " + conflict.existing);
   if (!drafts.length) throw new Error("配方已完整存在，无需重复写入：" + id);
   return compileConfigCandidates(index, drafts);
 }

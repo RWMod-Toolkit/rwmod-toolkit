@@ -1,6 +1,6 @@
 export { cleanupSimulatorRuns } from "./simulator-runs.js";
 import { mapWithConcurrency, cleanupSimulatorRuns, publishRun, pinRun, scenarioState, writeJsonFile, importLocalSimulatorScenario, saveImportedScenario, latestScenarioRuns, scenarioId } from "./simulator-runs.js";
-import { readJson, resolveProjectArtifact, writeArtifact } from "./io.js";
+import { readJson, readRecipeMapping, resolveProjectArtifact, writeArtifact } from "./io.js";
 import { captureSimulator } from "./simulator-capture.js";
 import { recommendSimulatorRuns } from "./simulator-recommend.js";
 import { batchEvidence, compareRuns, openingReport, readRun } from "./simulator-evidence.js";
@@ -953,16 +953,20 @@ export async function runSimulatorCommand(
   }
 
   if (subcommand === "scenario-import") {
-    assertNoUnknownOptions(arguments_, ["project", "recipe"]);
+    assertNoUnknownOptions(arguments_, ["project", "recipe", "recipe-map"]);
     const id = option(arguments_, "recipe");
+    const mapping = await readRecipeMapping(arguments_, id);
     if ((id === undefined) === (arguments_.positionals.length === 0) || (arguments_.options.get("recipe")?.length ?? 0) > 1)
       throw new CliUsageError("请选择 --recipe 或 .rwmod/refactor/ 下的场景路径");
     const loaded = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
     if (id !== undefined) {
       const { readRecipe } = await import("@rwmod/kb");
-      const { scenario, source } = readRecipe(id);
+      const { mapRecipe } = await import("@rwmod/core");
+      const { scenario, source } = mapRecipe(readRecipe(id), mapping);
       if (!scenario) throw new CliUsageError("该配方未提供场景：" + id);
-      const path = ".rwmod/simulator/scenarios/recipes/" + source + "/" + id.replace(/^local:/u, "") + ".rwsim.json";
+      const suffix = mapping && (Object.keys(mapping.units).length || Object.keys(mapping.paths).length)
+        ? "." + createHash("sha256").update(JSON.stringify(scenario)).digest("hex").slice(0, 16) : "";
+      const path = ".rwmod/simulator/scenarios/recipes/" + source + "/" + id.replace(/^local:/u, "") + suffix + ".rwsim.json";
       return { scenarios: [await saveImportedScenario(loaded.root, id, path, Buffer.from(JSON.stringify(scenario, null, 2) + "\n"))] };
     }
     const scenarios = [];

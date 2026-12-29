@@ -1,5 +1,22 @@
 import type { ChangeOperation } from "@rwmod/schema";
 
+export function isProseKey(key: string): boolean {
+  return /^(?:display(?:text|description|name)|text|description)(?:_|$)/iu.test(key);
+}
+
+export function isUnitReference(lowerKey: string, section: string | undefined): boolean {
+  return lowerKey === "unitsspawnedondeath" || /(?:convertto|spawnunits?|produceunits?|builtfrom_\d+_name|oncreatespawnunitof|attachments_addnewunits)$/u.test(lowerKey)
+    || (lowerKey === "name" && /^canBuild_/iu.test(section ?? ""));
+}
+
+export function unitReferenceToken(raw: string) {
+  const trimmed = raw.trimStart();
+  const prefix = /^(?:unitref\s+)?(?:(?:CUSTOM|CORE|SHARED):)?/iu.exec(trimmed)?.[0] ?? "";
+  const body = trimmed.slice(prefix.length);
+  const target = body.split(/[*(]/u, 1)[0]?.trim() ?? "";
+  return { target, prefix, offset: raw.length - trimmed.length + prefix.length + body.indexOf(target) };
+}
+
 export function splitTopLevelAssignments(value: string, separators = ",", strict = false): readonly string[] {
   const assignments: string[] = [];
   let start = 0;

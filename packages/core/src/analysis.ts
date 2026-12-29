@@ -5,7 +5,7 @@ import { makeStableId, type Diagnostic, type JsonValue, type ProjectConfig } fro
 import { collectStaticAdvice } from "./static-advice.js";
 import { createDiagnostic } from "./diagnostics.js";
 import { detectPropertyRiskDiagnostics } from "./tutorial-risks.js";
-import { splitTopLevelAssignments } from "./value-list.js";
+import { isProseKey, isUnitReference, splitTopLevelAssignments, unitReferenceToken } from "./value-list.js";
 import { isLoadableEntry, resolveEffective } from "./effective.js";
 import { visualMetadataJson } from "./asset-visual.js";
 import { normalizeRelativePath, pathKey } from "./paths.js";
@@ -249,10 +249,6 @@ function tagTargets(key: string, value: string): readonly string[] {
     for (const tag of parseTags(raw)) targets.add(tag);
   }
   return [...targets];
-}
-
-function isProseKey(key: string): boolean {
-  return /^(?:display(?:text|description|name)|text|description)(?:_|$)/iu.test(key);
 }
 
 function resourceTargets(key: string, value: string): readonly { target: string; offset: number }[] {
@@ -679,14 +675,11 @@ function extractPropertyReferences(
     });
   }
 
-  if (key === "unitsspawnedondeath" || /(?:convertto|spawnunits?|produceunits?|builtfrom_\d+_name|oncreatespawnunitof|attachments_addnewunits)$/iu.test(property.key) || (key === "name" && /^canBuild_/iu.test(section ?? ""))) {
+  if (isUnitReference(key, section)) {
     let cursor = 0;
     for (const rawTarget of splitTopLevelAssignments(value)) {
-      const trimmedTarget = rawTarget.trimStart();
-      const prefix = /^(?:unitref\s+)?(?:(?:CUSTOM|CORE|SHARED):)?/iu.exec(trimmedTarget)?.[0] ?? "";
-      const body = trimmedTarget.slice(prefix.length);
-      const target = body.split(/[*(]/u, 1)[0]?.trim() ?? "";
-      const offset = cursor + rawTarget.length - trimmedTarget.length + prefix.length + body.indexOf(target);
+      const { target, offset } = unitReferenceToken(rawTarget);
+      const start = cursor + offset;
       cursor += rawTarget.length + 1;
       if (target.length === 0 || /^NONE$/iu.test(target)) continue;
       const namespace = externalNamespace(rawTarget);
@@ -695,7 +688,7 @@ function extractPropertyReferences(
         kind: "unitRef",
         target,
         targetKind: "unit",
-        range: tokenRange(target, offset),
+        range: tokenRange(target, start),
         external: namespace !== undefined,
         ...(namespace === undefined ? {} : { externalNamespace: namespace }),
       });

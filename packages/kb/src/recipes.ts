@@ -1,8 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
-import { SimulatorScenarioSchema } from "@rwmod/schema";
-import { hostKnowledgeRoot, libraryText as text, personalLibrary, recipePath } from "./personal.js";
+import { hostKnowledgeRoot, libraryText as text, personalLibrary, recipePath, recipeScenario } from "./personal.js";
 
 const recipe = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_-]*$/u), title: text, summary: text, tags: z.array(text), complexity: text,
@@ -89,6 +88,6 @@ export function readRecipe(id: string) {
   }));
   if (!files.length || !item.scenario.startsWith(base + "tests/simulator/") || !item.files.includes(item.scenario))
     throw new Error("配方缺少配置或配套场景：" + id);
-  const scenario = SimulatorScenarioSchema.parse(JSON.parse(readText(root, join(root, item.scenario))));
+  const scenario = recipeScenario.parse(JSON.parse(readText(root, join(root, item.scenario))));
   return { ...structuredClone(item), files, scenario, source: "builtin" };
 }

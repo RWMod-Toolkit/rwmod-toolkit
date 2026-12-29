@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative } from "node:path";
-import { normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
+import { CliUsageError, optionValues, type ParsedArguments } from "./args.js";
+import { parseRecipeMapping, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
 import { canonicalJson, type JsonValue } from "@rwmod/schema";
 
 export async function readJson(path: string): Promise<unknown> {
@@ -11,6 +12,13 @@ export async function readJson(path: string): Promise<unknown> {
     if (error instanceof SyntaxError) throw new Error(`JSON 文件格式无效：${path}`, { cause: error });
     throw error;
   }
+}
+
+export async function readRecipeMapping(args: ParsedArguments, id: string | undefined) {
+  const files = optionValues(args, "recipe-map");
+  if (!files.length) return undefined;
+  if (!id || files.length !== 1) throw new CliUsageError("--recipe-map 只能为一个配方指定一份映射文件");
+  return parseRecipeMapping(await readJson(files[0]!));
 }
 
 export async function writeCanonicalJson(path: string, value: unknown): Promise<void> {

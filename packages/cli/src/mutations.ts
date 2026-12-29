@@ -41,7 +41,7 @@ import {
   requiredOption,
   type ParsedArguments,
 } from "./args.js";
-import { readJson, resolveProjectArtifact, writeCanonicalJson } from "./io.js";
+import { readJson, readRecipeMapping, resolveProjectArtifact, writeCanonicalJson } from "./io.js";
 
 function projectLocation(arguments_: ParsedArguments): string {
   return resolve(option(arguments_, "project") ?? process.cwd());
@@ -184,15 +184,16 @@ export async function runChangeCommand(
   arguments_: ParsedArguments,
 ): Promise<unknown> {
   if (subcommand === "plan") {
-    assertNoUnknownOptions(arguments_, ["project", "operations", "candidates", "recipe", "intent", "created-at", "output", "explicit-action"], ["preview-only", "full-plan", "changed-paths"]);
+    assertNoUnknownOptions(arguments_, ["project", "operations", "candidates", "recipe", "recipe-map", "intent", "created-at", "output", "explicit-action"], ["preview-only", "full-plan", "changed-paths"]);
     const candidateFile = option(arguments_, "candidates");
     const operationFile = option(arguments_, "operations");
     const recipe = option(arguments_, "recipe");
     if (optionValues(arguments_, "recipe").length > 1) throw new CliUsageError("每份变更计划只能指定一个配方");
     if ([candidateFile, operationFile, recipe].filter(value => value !== undefined).length !== 1)
       throw new CliUsageError("请选择 --operations、--candidates 或 --recipe 之一");
+    const recipeMap = await readRecipeMapping(arguments_, recipe);
     const input = recipe === undefined ? await readJson(resolve(candidateFile ?? operationFile!))
-      : { intent: "导入配方 " + recipe, metadata: { recipeIds: [recipe] }, operations: [] };
+      : { intent: "导入配方 " + recipe, metadata: { recipeIds: [recipe], ...(recipeMap && { recipeMap }) }, operations: [] };
     const inputObject = Array.isArray(input) ? undefined : object(input, "变更输入文件");
     const rows = Array.isArray(input) ? input : inputObject?.[candidateFile === undefined ? "operations" : "candidates"];
     if (!Array.isArray(rows)) throw new CliUsageError("变更输入必须提供操作或候选配置数组");
@@ -225,7 +226,7 @@ export async function runChangeCommand(
       const index = await scanProject(project);
       const plan = await prepareChangePlan(index, {
         intent,
-        operations: recipe !== undefined ? compileRecipe(index, recipe)
+        operations: recipe !== undefined ? compileRecipe(index, recipe, recipeMap)
           : candidateFile === undefined ? ChangeOperationSchema.array().parse(rows) : compileConfigCandidates(index, rows),
         metadata: mergedMetadata,
         ...(createdAt === undefined ? {} : { createdAt }),

@@ -11,7 +11,7 @@ export * from "./fact-factory.js";
 export * from "./pipeline.js";
 export * from "./review.js";
 export { readRecipe, searchRecipes } from "./recipes.js";
-export { mergeLibrary, personalPath, searchPersonal } from "./personal.js";
+export { mergeLibrary, personalPath, searchPersonal, recipePath } from "./personal.js";
 export * from "./search.js";
 export * from "./security.js";
 export * from "./source.js";
