@@ -2,8 +2,9 @@ import { z } from "zod";
 import { JsonValueSchema, RelativePathSchema, SchemaVersionSchema, Sha256Schema } from "./common.js";
 import { DiagnosticSchema } from "./project.js";
 
-const SingleLineTextSchema = z.string().min(1).regex(/^[^\r\n]+$/u);
-const SectionNameSchema = z.string().trim().min(1).regex(/^[^\0\r\n[\]]+$/u);
+const SingleLineTextSchema = z.string().min(1).regex(/^[^\0\r\n]+$/u);
+const SectionNameSchema = z.string().trim().min(1).regex(/^[^\0\r\n[\]]+$/u).refine(name => !name.includes('"""'), "节名不能包含三引号");
+const PropertyKeySchema = z.string().trim().min(1).regex(/^(?![#;"])[^\0\r\n[\]:=]+$/u).refine(key => !key.includes('"""'), "属性键不能包含三引号");
 const ListItemSchema = z.string().trim().min(1).regex(/^[^\0\r\n]+$/u);
 const ListSelectorSchema = z.object({
   path: RelativePathSchema,
@@ -44,7 +45,7 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("createUnit"),
       path: RelativePathSchema,
-      unitName: z.string().min(1),
+      unitName: SingleLineTextSchema.refine(name => name.trim().length > 0 && !name.includes('"""'), "单位名无效"),
       templatePath: RelativePathSchema.optional(),
       properties: z.record(z.string()),
     })
@@ -74,9 +75,13 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("setProperty"),
       path: RelativePathSchema,
-      section: z.string().min(1),
-      key: z.string().min(1),
-      value: z.string().refine((value) => !/[\r\n]/u.test(value) || /^"""[\s\S]*"""$/u.test(value), "多行值必须使用原版三引号语法"),
+      section: SectionNameSchema,
+      key: PropertyKeySchema,
+      value: z.string().refine(value => {
+        const quotes = value.match(/"""/gu)?.length ?? 0;
+        return !value.includes("\0") && quotes % 2 === 0 && (!/[\r\n]/u.test(value) ||
+          (quotes === 2 && value.startsWith('"""') && value.endsWith('"""')));
+      }, "值不能含空字符，三引号必须成对，多行值必须使用原版三引号语法"),
       sectionOccurrence: z.number().int().positive().optional(),
       occurrence: z.number().int().positive().default(1),
     })
@@ -85,8 +90,8 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("removeProperty"),
       path: RelativePathSchema,
-      section: z.string().min(1),
-      key: z.string().min(1),
+      section: SectionNameSchema,
+      key: PropertyKeySchema,
       sectionOccurrence: z.number().int().positive().optional(),
       occurrence: z.number().int().positive().default(1),
     })
@@ -95,13 +100,13 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("removeEmptySection"),
       path: RelativePathSchema,
-      section: z.string().min(1),
+      section: SectionNameSchema,
     })
     .strict(),
   z.object({
     kind: z.literal("removeSection"),
     path: RelativePathSchema,
-    section: z.string().min(1),
+    section: SectionNameSchema,
     sectionOccurrence: z.number().int().positive().optional(),
     comments: z.enum(["keep", "remove"]),
   }).strict(),
@@ -113,7 +118,7 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
       before: SectionNameSchema.optional(),
       sectionOccurrence: z.number().int().positive().optional(),
       properties: z.array(z.object({
-        key: z.string().trim().min(1).regex(/^(?![#;"])[^\0\r\n[\]:=]+$/u),
+        key: PropertyKeySchema,
         value: z.string().regex(/^[^\0\r\n]*$/u).refine(value => !value.includes('"""'), "请用 setProperty 写三引号值"),
       }).strict()).min(1).optional(),
     })
@@ -124,8 +129,8 @@ export const ChangeOperationSchema = z.discriminatedUnion("kind", [
     .object({
       kind: z.literal("renameSection"),
       path: RelativePathSchema,
-      section: z.string().min(1),
-      newSection: z.string().min(1),
+      section: SectionNameSchema,
+      newSection: SectionNameSchema,
       sectionOccurrence: z.number().int().positive().optional(),
     })
     .strict(),

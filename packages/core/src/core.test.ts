@@ -1794,11 +1794,21 @@ describe("事务式变更与历史", () => {
           unitName: "NewUnit",
           properties: { maxHp: "250", mass: "20" },
         },
+        {
+          kind: "createUnit",
+          path: "units/clone.ini",
+          unitName: "Clone",
+          templatePath: "existing.ini",
+          properties: { maxHp: "500", "graphics.total_frames": "1" },
+        },
       ],
     });
     expect((await applyChangePlan(root, createPlan)).applied).toBe(true);
     const created = await readFile(join(root, "units", "new.ini"), "utf8");
     expect(created).toBe("[core]\nname:NewUnit\nmass:20\nmaxHp:250\n");
+    const template = await readFile(join(root, "existing.ini"), "utf8");
+    expect(await readFile(join(root, "units", "clone.ini"), "utf8")).toBe(template
+      .replace("name:Existing", "name:Clone").replace("maxHp:100", "maxHp:500").replace("[movement]", "total_frames:1\n[movement]"));
     const afterCreate = await scanProject(root);
     expect(afterCreate.diagnostics.filter((diagnostic) => diagnostic.severity === "error")).toEqual([]);
 

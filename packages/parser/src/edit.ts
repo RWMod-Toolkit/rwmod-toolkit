@@ -82,6 +82,11 @@ export function removeEmptySectionEdit(document: RwmodDocument, section: string)
   return JSON.parse(kernel.configEdits(document.source, "empty", JSON.stringify({ section })))[0];
 }
 
+export function renameSectionEdits(document: RwmodDocument, section: string, newSection: string,
+  sectionOccurrence?: number): readonly TextEdit[] {
+  return JSON.parse(kernel.configEdits(document.source, "rename", JSON.stringify({ section, sectionOccurrence }), newSection));
+}
+
 export function removeSectionEdits(document: RwmodDocument, section: string, sectionOccurrence: number | undefined,
   comments: "keep" | "remove"): readonly TextEdit[] {
   return JSON.parse(kernel.configEdits(document.source, "section", JSON.stringify({ section, sectionOccurrence }), comments));

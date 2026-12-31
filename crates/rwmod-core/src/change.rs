@@ -29,6 +29,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
 const HISTORY_DIR: &str = ".rwmod/history";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,7 +119,7 @@ fn check_forbidden_knowledge_writes(operations: &[ChangeOperation]) -> Result<()
             }
             ChangeOperation::CreateUnit { properties, .. } => {
                 for full in properties.keys() {
-                    let k = full.rsplit_once('.').map(|(_, k)| k).unwrap_or(full);
+                    let k = full.split_once('.').map(|(_, k)| k).unwrap_or(full);
                     touched_keys.push(k.to_string());
                 }
             }
@@ -200,6 +203,12 @@ fn ext_lower(path: &str) -> String {
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy().to_ascii_lowercase()))
         .unwrap_or_default()
+}
+
+fn is_all_units_template(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("all-units.template"))
 }
 
 fn posix_dirname(path: &str) -> &str {
@@ -364,13 +373,43 @@ fn section_entity(section: &str) -> Option<(&'static str, &str, &str)> {
     None
 }
 
+/// 以模板原文为底稿。重复键只改最后一次声明，与单位载入时取值一致。
+pub fn create_unit_source(
+    template: &[u8],
+    name: &str,
+    properties: &BTreeMap<String, String>,
+) -> Result<Vec<u8>, CoreError> {
+    if name.trim().is_empty() || name.contains(['\0', '\r', '\n']) || name.contains("\"\"\"") {
+        return Err(CoreError::Message("单位名称必须是非空单行文本".into()));
+    }
+    let mut bytes = template.to_vec();
+    let mut fields: Vec<_> = properties.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    fields.sort_by(|a, b| cmp_en(a.0, b.0));
+    for (field, value) in std::iter::once(("name", name)).chain(fields) {
+        let (section, key) = field.split_once('.').unwrap_or(("core", field));
+        if section.trim() != section || key.trim() != key {
+            return Err(CoreError::Message(format!("属性名首尾不能有空格：{field}")));
+        }
+        if section == "core" && key == "name" && value != name {
+            return Err(CoreError::Message("新单位的 name 与 unitName 不一致".into()));
+        }
+        let doc = parse_rwmod(&bytes);
+        let mut selector = PropertySelector::new(section, key);
+        selector.case_sensitive = true;
+        selector.occurrence = Some(find_properties(&doc, &selector).len().max(1));
+        let edit = set_property_edit(&doc, &selector, value)?;
+        bytes = render_document(&doc, &[edit])?;
+    }
+    Ok(bytes)
+}
+
 pub fn create_section_edit(
     doc: &RwmodDocument,
     input: &rwmod_schema::SectionInput,
 ) -> Result<Option<TextEdit>, CoreError> {
     let section = input.section.trim();
     let before = input.before.as_deref().map(str::trim);
-    let invalid = |s: &str| s.is_empty() || s.contains(['\0', '\r', '\n', '[', ']']);
+    let invalid = |s: &str| s.is_empty() || s.contains(['\0', '\r', '\n', '[', ']']) || s.contains("\"\"\"");
     if invalid(section) || before.is_some_and(invalid) {
         return Err(CoreError::Message("无效的节名或锚点".into()));
     }
@@ -774,33 +813,10 @@ pub fn simulate_operations_with_context(
                 let raw = read_current(&norm, &overlay)
                     .ok_or_else(|| CoreError::NotFound(format!("配置文件不存在：{norm}")))?;
                 let doc = parse_rwmod(&raw);
-                let occ = section_occurrence.unwrap_or(1);
-                let mut seen = 0usize;
-                let mut target_range = None;
-                for node in &doc.nodes {
-                    if let CstNode::Section {
-                        name, name_range, ..
-                    } = node
-                    {
-                        if name.eq_ignore_ascii_case(section) {
-                            seen += 1;
-                            if seen == occ {
-                                target_range = Some(*name_range);
-                                break;
-                            }
-                        }
-                    }
-                }
-                let Some(range) = target_range else {
-                    return Err(CoreError::NotFound(format!(
-                        "未找到节 [{section}] 的第 {occ} 次出现"
-                    )));
-                };
-                let updated = apply_text_edits(
-                    &doc.source,
-                    &[TextEdit::new(range, new_section.as_bytes().to_vec())],
+                let edits = rwmod_parser::rename_section_edits(
+                    &doc, section, new_section, *section_occurrence,
                 )?;
-                overlay.insert(norm, Some(updated));
+                overlay.insert(norm, Some(render_document(&doc, &edits)?));
             }
             ChangeOperation::WriteTemplate { path, content } => {
                 let norm = normalize_mutable_project_path(path, false)?;
@@ -816,41 +832,35 @@ pub fn simulate_operations_with_context(
                 properties,
             } => {
                 let norm = normalize_mutable_project_path(path, false)?;
-                if read_current(&norm, &overlay).is_some() {
-                    return Err(CoreError::Message(format!("单位文件已存在：{norm}")));
+                if !cfg_exts.contains(&ext_lower(&norm))
+                    || !rules.is_included(&norm)
+                    || has_excluded_parent(&norm)
+                {
+                    return Err(CoreError::Message(format!(
+                        "新单位路径不在模组配置扫描范围内：{norm}"
+                    )));
                 }
-                let mut by_sec: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-                by_sec
-                    .entry("core".to_string())
-                    .or_default()
-                    .push(("name".to_string(), unit_name.clone()));
-                if let Some(tpl) = template_path {
-                    by_sec
-                        .entry("core".to_string())
-                        .or_default()
-                        .push(("copyFrom".to_string(), tpl.clone()));
+                let key = path_key(&norm);
+                if resolve_writable_inside_root(&index.root, &norm)?.try_exists()?
+                    || base_configs
+                        .keys()
+                        .chain(overlay.keys())
+                        .any(|p| path_key(p) == key)
+                {
+                    return Err(CoreError::Message(format!("新单位目标已存在：{norm}")));
                 }
-                for (k, v) in properties {
-                    let (sec, prop_key) = k.split_once('.').unwrap_or(("core", k.as_str()));
-                    if sec.eq_ignore_ascii_case("core") && prop_key.eq_ignore_ascii_case("name") {
-                        continue;
+                let template = if let Some(path) = template_path {
+                    let path = normalize_mutable_project_path(path, false)?;
+                    if !cfg_exts.contains(&ext_lower(&path)) {
+                        return Err(CoreError::Message(format!("模板必须是项目配置文件：{path}")));
                     }
-                    by_sec
-                        .entry(sec.to_string())
-                        .or_default()
-                        .push((prop_key.to_string(), v.clone()));
-                }
-                let mut buf = String::new();
-                for (sec, items) in by_sec {
-                    if !buf.is_empty() {
-                        buf.push('\n');
-                    }
-                    buf.push_str(&format!("[{sec}]\n"));
-                    for (k, v) in items {
-                        buf.push_str(&format!("{k}: {v}\n"));
-                    }
-                }
-                overlay.insert(norm, Some(buf.into_bytes()));
+                    read_current(&path, &overlay)
+                        .ok_or_else(|| CoreError::NotFound(format!("模板不存在：{path}")))?
+                } else {
+                    Vec::new()
+                };
+                let source = create_unit_source(&template, unit_name, properties)?;
+                overlay.insert(norm, Some(source));
             }
             ChangeOperation::DeleteConfigFile {
                 path,
@@ -864,6 +874,9 @@ pub fn simulate_operations_with_context(
                     return Err(CoreError::Message(format!(
                         "删除文件哈希不匹配：{norm}（期望 {expected_hash}，实际 {actual}）"
                     )));
+                }
+                if is_all_units_template(&norm) {
+                    require_explicit(&explicit, "globalTemplate", "删除目录全局模板")?;
                 }
                 overlay.insert(norm, None);
             }
@@ -896,10 +909,16 @@ pub fn simulate_operations_with_context(
                 if before_hash != *expected_hash || staged_hash != *expected_hash {
                     return Err(CoreError::Message(format!("配置文件基线哈希不匹配：{norm}")));
                 }
+                if content.is_none() && is_all_units_template(&norm) {
+                    require_explicit(&explicit, "globalTemplate", "删除目录全局模板")?;
+                }
                 overlay.insert(norm, content.as_ref().map(|s| s.as_bytes().to_vec()));
             }
             ChangeOperation::EnableWritePermission => {
                 let mut cfg = current_project_cfg(&overlay)?;
+                if cfg.permissions.write {
+                    return Err(CoreError::Message("项目配置 permissions.write 已为 true".into()));
+                }
                 cfg.permissions.write = true;
                 let text = format!("{}\n", serde_json::to_string_pretty(&cfg)?);
                 overlay.insert("rwmod.config.json".to_string(), Some(text.into_bytes()));
@@ -923,8 +942,7 @@ pub fn simulate_operations_with_context(
                 expected_hash,
             } => {
                 let norm = normalize_mutable_project_path(path, false)?;
-                let basename = norm.rsplit('/').next().unwrap_or(&norm);
-                if !basename.eq_ignore_ascii_case("all-units.template") {
+                if !is_all_units_template(&norm) {
                     return Err(CoreError::Message(
                         "inlineDirectoryTemplate 只接受 all-units.template".to_string(),
                     ));
@@ -1140,16 +1158,27 @@ pub fn simulate_operations_with_context(
                 comment,
                 occurrence,
             } => {
+                if *occurrence == 0 {
+                    return Err(CoreError::Message("注释锚点序号必须从 1 开始".into()));
+                }
+                if [before_text, comment]
+                    .iter()
+                    .any(|s| s.is_empty() || s.contains(['\0', '\r', '\n']))
+                {
+                    return Err(CoreError::Message(
+                        "注释和锚点必须是非空单行文本，不能含空字符".into(),
+                    ));
+                }
                 let norm = normalize_mutable_project_path(path, false)?;
                 let raw = read_current(&norm, &overlay)
                     .ok_or_else(|| CoreError::NotFound(format!("配置文件不存在：{norm}")))?;
                 let doc = parse_rwmod(&raw);
-                let matches: Vec<&CstNode> = doc
+                let Some(target) = doc
                     .nodes
                     .iter()
                     .filter(|n| node_content_text(&doc, n) == before_text)
-                    .collect();
-                let Some(&target) = matches.get(occurrence.saturating_sub(1)) else {
+                    .nth(*occurrence - 1)
+                else {
                     return Err(CoreError::NotFound(format!(
                         "未找到文本 {before_text} 的第 {occurrence} 次出现"
                     )));
@@ -1816,6 +1845,53 @@ pub fn simulate_operations_with_context(
         }
     }
 
+    // 按最终目标检查，覆盖搬迁、提取和间接改写产生的目录模板。
+    if !explicit.contains("globalTemplate") {
+        for (path, content) in &overlay {
+            if !is_all_units_template(path) {
+                continue;
+            }
+            let key = path_key(path);
+            let parent = Path::new(&key).parent().unwrap_or(Path::new(""));
+            if content.is_none()
+                || !base_configs.contains_key(path)
+                || index.references.iter().any(|r| {
+                    if r.property_key.as_deref() != Some("@all-units.template")
+                        || r.kind != "fileInherits"
+                    {
+                        return false;
+                    }
+                    let inherited = path_key(&r.target);
+                    inherited != key && Path::new(&inherited).starts_with(parent)
+                })
+            {
+                require_explicit(
+                    &explicit,
+                    "globalTemplate",
+                    &format!("变更目录全局模板 {path}"),
+                )?;
+            }
+        }
+    }
+    if operations
+        .iter()
+        .any(|op| matches!(op, ChangeOperation::EnableWritePermission))
+    {
+        let mut edited = false;
+        for (path, after) in &overlay {
+            if path != PROJECT_CONFIG_FILENAME
+                && read_optional_file(&transaction_target(index, path)?)?.as_ref() != after.as_ref()
+            {
+                edited = true;
+                break;
+            }
+        }
+        if !edited {
+            return Err(CoreError::Message(
+                "enableWritePermission 必须与至少一个实际编辑操作同计划".into(),
+            ));
+        }
+    }
     Ok(overlay)
 }
 
@@ -2231,11 +2307,13 @@ fn run_transaction(
         let target = transaction_target(index, &path)?;
         let before = read_optional_file(&target)?;
         let before_hash = before.as_deref().map(sha256_bytes);
-        let known_hash = indexed_hashes
+        if indexed_hashes
             .get(&key)
-            .map(|hash| Some(*hash))
-            .or_else(|| expected_before.get(&key).map(|hash| hash.as_ref()));
-        if known_hash.is_some_and(|hash| hash != before_hash.as_ref()) {
+            .is_some_and(|hash| Some(*hash) != before_hash.as_ref())
+            || expected_before
+                .get(&key)
+                .is_some_and(|expected| expected != &before_hash)
+        {
             return Err(CoreError::Message(format!(
                 "事务目标在备份前发生外部改写：{path}"
             )));
@@ -2399,6 +2477,7 @@ pub fn apply_change_plan(
         .operations
         .iter()
         .filter_map(|operation| match operation {
+            ChangeOperation::CreateUnit { path, .. } => Some((path_key(path), None)),
             ChangeOperation::ReplaceConfigFile {
                 path,
                 expected_hash,

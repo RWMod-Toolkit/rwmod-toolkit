@@ -8,10 +8,12 @@ import {
   applyTextEdits,
   createSectionEdit,
   findProperties,
+  kernel,
   parseRwmod,
   removeEmptySectionEdit,
   removePropertyEdit,
   removeSectionEdits,
+  renameSectionEdits,
   renderDocument,
   selectOccurrence,
   setPropertyEdit,
@@ -537,7 +539,10 @@ function plannedProperties(operations: readonly ChangeOperation[]): readonly { r
       );
     }
     if (operation.kind === "createUnit") {
-      return ["name", ...Object.keys(operation.properties)].map((key) => ({ section: "core", key }));
+      return ["name", ...Object.keys(operation.properties)].map((field) => {
+        const dot = field.indexOf(".");
+        return dot < 0 ? { section: "core", key: field } : { section: field.slice(0, dot), key: field.slice(dot + 1) };
+      });
     }
     return [];
   });
@@ -1061,17 +1066,6 @@ async function editList(context: StagingContext, operation: ListEdit): Promise<v
     stageContent(context, path, previews.get(value)?.owner.document.source ??
       renderDocument(document, [setPropertyEdit(document, target, value)]));
   }
-}
-
-async function renameSection(context: StagingContext, path: string, section: string, newSection: string, sectionOccurrence?: number): Promise<void> {
-  const document = await currentConfigDocument(context, path);
-  const sections = document.nodes.filter((node): node is SectionNode => node.kind === "section" && equalName(node.name, section));
-  const matches = sectionOccurrence === undefined ? sections : sections.slice(sectionOccurrence - 1, sectionOccurrence);
-  if (matches.length === 0) throw new Error(`未找到节：[${section}]`);
-  if (document.nodes.some((node) => node.kind === "section" && !matches.includes(node as SectionNode) && equalName(node.name, newSection))) {
-    throw new Error(`目标节已存在：[${newSection}]`);
-  }
-  stageContent(context, path, renderDocument(document, matches.map((node) => ({ range: node.nameRange, newText: newSection }))));
 }
 
 async function applyAlignBuildingFootprint(
@@ -1741,21 +1735,14 @@ async function applyCreateUnit(
   operation: Extract<ChangeOperation, { readonly kind: "createUnit" }>,
 ): Promise<void> {
   const path = assertManagedPath(operation.path);
-  if (!configExtensions(context.index.config).has(extname(path).toLocaleLowerCase("en"))) {
-    throw new Error(`新单位文件扩展名未列入 configExtensions/customExtensions：${path}`);
-  }
+  if (!isConfigCandidatePath(context.index.config, path)) throw new Error("新单位路径不在模组配置扫描范围内：" + path);
   const absolute = await resolveWritableInsideRoot(context.index.root, path);
-  if (context.staged.has(path) || (await fileExists(absolute))) throw new Error(`新单位目标已存在：${path}`);
-  if (operation.templatePath === undefined) {
-    stageContent(context, path, encoder.encode(`[core]\nname:${operation.unitName}\n`));
-  } else {
-    stageContent(context, path, new Uint8Array(await currentContent(context, operation.templatePath)));
-    await setProperty(context, path, "core", "name", operation.unitName);
+  const key = pathKey(path);
+  if (indexedConfig(context.index, path) || [...context.staged.keys()].some(p => pathKey(p) === key) || await fileExists(absolute)) {
+    throw new Error("新单位目标已存在：" + path);
   }
-  for (const key of Object.keys(operation.properties).sort((left, right) => left.localeCompare(right, "en"))) {
-    const value = operation.properties[key];
-    if (value !== undefined) await setProperty(context, path, "core", key, value);
-  }
+  const template = operation.templatePath === undefined ? new Uint8Array() : (await currentConfigDocument(context, operation.templatePath)).source;
+  stageContent(context, path, kernel.createUnitSource(template, operation.unitName, JSON.stringify(operation.properties)));
 }
 
 async function applyWriteTemplate(
@@ -1898,9 +1885,12 @@ async function stageOperation(context: StagingContext, operation: ChangeOperatio
     case "removeListItem":
       await editList(context, operation);
       return;
-    case "renameSection":
-      await renameSection(context, operation.path, operation.section, operation.newSection, operation.sectionOccurrence);
+    case "renameSection": {
+      const { path, section, newSection, sectionOccurrence } = operation;
+      const document = await currentConfigDocument(context, path);
+      stageContent(context, path, renderDocument(document, renameSectionEdits(document, section, newSection, sectionOccurrence)));
       return;
+    }
     case "alignBuildingFootprint":
       await applyAlignBuildingFootprint(context, operation);
       return;

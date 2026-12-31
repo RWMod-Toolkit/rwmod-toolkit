@@ -20,8 +20,8 @@ pub fn apply_text_edits(source: &[u8], edits: &[TextEdit]) -> Result<Vec<u8>, Pa
             ));
         }
         previous_end = edit.range.end_byte;
-        output_len += edit.new_bytes.len() as isize
-            - (edit.range.end_byte - edit.range.start_byte) as isize;
+        output_len +=
+            edit.new_bytes.len() as isize - (edit.range.end_byte - edit.range.start_byte) as isize;
     }
 
     let mut output = Vec::with_capacity(output_len.max(0) as usize);
@@ -41,7 +41,8 @@ fn eq_str(left: &str, right: &str, case_sensitive: bool) -> bool {
         left == right
     } else {
         let nfc = icu_normalizer::ComposingNormalizer::new_nfc();
-        left.eq_ignore_ascii_case(right) || nfc.normalize(left).to_lowercase() == nfc.normalize(right).to_lowercase()
+        left.eq_ignore_ascii_case(right)
+            || nfc.normalize(left).to_lowercase() == nfc.normalize(right).to_lowercase()
     }
 }
 
@@ -114,19 +115,40 @@ fn property_style(document: &RwmodDocument, section_index: usize, end_byte: usiz
     ':'
 }
 
+fn check_selector(selector: &PropertySelector<'_>) -> Result<usize, ParseEditError> {
+    if selector.section_occurrence == Some(0) || selector.occurrence == Some(0) {
+        return Err(ParseEditError::Message("节序号和属性序号从 1 开始".into()));
+    }
+    let key = selector.key;
+    if selector.section.trim().is_empty()
+        || selector.section.contains("\"\"\"")
+        || selector.section.contains(['\0', '\r', '\n', '[', ']'])
+        || key.trim().is_empty()
+        || key.trim_start().starts_with(['#', ';', '"'])
+        || key.contains(['\0', '\r', '\n', '[', ']', ':', '='])
+        || key.contains("\"\"\"")
+    {
+        return Err(ParseEditError::Message("节名或属性键无效".into()));
+    }
+    Ok(selector.occurrence.unwrap_or(1))
+}
+
 pub fn set_property_edit(
     document: &RwmodDocument,
     selector: &PropertySelector<'_>,
     value: &str,
 ) -> Result<TextEdit, ParseEditError> {
-    if (value.contains('\r') || value.contains('\n'))
-        && !(value.starts_with("\"\"\"") && value.ends_with("\"\"\"") && value.len() >= 6)
+    let occurrence = check_selector(selector)?;
+    let quotes = crate::parser::triple_quote_count(value);
+    if value.contains('\0')
+        || quotes % 2 != 0
+        || (value.contains(['\r', '\n'])
+            && !(value.starts_with("\"\"\"") && value.ends_with("\"\"\"") && quotes == 2))
     {
         return Err(ParseEditError::Message(
-            "多行值必须使用原版三引号语法".to_string(),
+            "值不能含空字符，三引号必须成对，多行值必须使用原版三引号语法".into(),
         ));
     }
-    let occurrence = selector.occurrence.unwrap_or(1);
     let existing = find_properties(document, selector);
     if let Some(CstNode::Property { value_range, .. }) = existing.get(occurrence.saturating_sub(1))
     {
@@ -152,10 +174,9 @@ pub fn set_property_edit(
     let eol = document.predominant_line_ending.as_str();
     let Some(section_idx) = section_idx else {
         let len = document.source.len();
-        let needs_leading_eol = len > 0
-            && !document.source[len.saturating_sub(2)..]
-                .iter()
-                .any(|&b| b == b'\n' || b == b'\r');
+        let start = if document.has_bom { 3 } else { 0 };
+        let needs_leading_eol =
+            len > start && !matches!(document.source.last(), Some(b'\r' | b'\n'));
         let prefix = if needs_leading_eol { eol } else { "" };
         let text = format!(
             "{prefix}[{}]{eol}{}:{}{eol}",
@@ -184,7 +205,7 @@ pub fn remove_property_edit(
     document: &RwmodDocument,
     selector: &PropertySelector<'_>,
 ) -> Result<TextEdit, ParseEditError> {
-    let occurrence = selector.occurrence.unwrap_or(1);
+    let occurrence = check_selector(selector)?;
     let existing = find_properties(document, selector);
     let Some(node) = existing.get(occurrence.saturating_sub(1)) else {
         return Err(ParseEditError::Message(format!(
@@ -199,15 +220,7 @@ pub fn remove_empty_section_edit(
     document: &RwmodDocument,
     section_name: &str,
 ) -> Result<TextEdit, ParseEditError> {
-    let sections: Vec<usize> = document
-        .nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, node)| match node {
-            CstNode::Section { name, .. } if eq_str(name, section_name, false) => Some(idx),
-            _ => None,
-        })
-        .collect();
+    let sections = matching_sections(document, section_name);
     if sections.is_empty() {
         return Err(ParseEditError::Message(format!(
             "未找到节 [{section_name}]"
@@ -250,12 +263,53 @@ pub fn matching_sections(document: &RwmodDocument, section_name: &str) -> Vec<us
         .collect()
 }
 
+pub fn rename_section_edits(
+    document: &RwmodDocument,
+    section: &str,
+    new_section: &str,
+    occurrence: Option<usize>,
+) -> Result<Vec<TextEdit>, ParseEditError> {
+    let new_section = new_section.trim();
+    if new_section.is_empty()
+        || new_section.contains(['\0', '\r', '\n', '[', ']'])
+        || new_section.contains("\"\"\"")
+    {
+        return Err(ParseEditError::Message("新节名无效".into()));
+    }
+    let sections = matching_sections(document, section);
+    let selected = match occurrence {
+        Some(n) if n > 0 && n <= sections.len() => &sections[n - 1..n],
+        None if !sections.is_empty() => sections.as_slice(),
+        _ => return Err(ParseEditError::Message(format!("未找到节：[{section}]"))),
+    };
+    if matching_sections(document, new_section)
+        .iter()
+        .any(|i| !selected.contains(i))
+    {
+        return Err(ParseEditError::Message(format!(
+            "目标节已存在：[{new_section}]"
+        )));
+    }
+    Ok(selected
+        .iter()
+        .map(|&i| {
+            let CstNode::Section { name_range, .. } = &document.nodes[i] else {
+                unreachable!()
+            };
+            TextEdit::new(*name_range, new_section.as_bytes().to_vec())
+        })
+        .collect())
+}
+
 pub fn remove_section_edits(
     document: &RwmodDocument,
     section_name: &str,
     section_occurrence: Option<usize>,
     keep_comments: bool,
 ) -> Result<Vec<TextEdit>, ParseEditError> {
+    if section_occurrence == Some(0) {
+        return Err(ParseEditError::Message("节序号从 1 开始".into()));
+    }
     let sections = matching_sections(document, section_name);
     if section_occurrence.is_none() && sections.len() > 1 {
         return Err(ParseEditError::Message(format!(
@@ -306,6 +360,65 @@ mod tests {
     use crate::parser::parse_rwmod;
 
     #[test]
+    fn safe_property_insertion_and_selection() {
+        for prefix in ["", "\u{feff}"] {
+            let doc = parse_rwmod(prefix.as_bytes());
+            let edit =
+                set_property_edit(&doc, &PropertySelector::new("core", "name"), "A").unwrap();
+            assert_eq!(
+                render_document(&doc, &[edit]).unwrap(),
+                format!("{prefix}[core]\nname:A\n").as_bytes()
+            );
+        }
+        for ending in ["#", ";", "x"] {
+            let doc = parse_rwmod(format!("[core]\nname:A\n{ending}").as_bytes());
+            let selector = PropertySelector::new("attack", "maxAttackRange");
+            let edit = set_property_edit(&doc, &selector, "35").unwrap();
+            let updated = parse_rwmod(&render_document(&doc, &[edit]).unwrap());
+            assert_eq!(find_properties(&updated, &selector).len(), 1);
+        }
+        let doc = parse_rwmod(b"[core]\nname:A");
+        for key in ["k\nx", "foo:bar", "#key", "[bad]"] {
+            assert!(set_property_edit(&doc, &PropertySelector::new("core", key), "1").is_err());
+        }
+        let mut selector = PropertySelector::new("core", "name");
+        assert!(set_property_edit(&doc, &selector, "\"\"\"a\"\"\"\nk:1\n\"\"\"b\"\"\"").is_err());
+        selector.occurrence = Some(0);
+        assert!(remove_property_edit(&doc, &selector).is_err());
+        assert!(set_property_edit(&doc, &selector, "B").is_err());
+        assert!(remove_section_edits(&doc, "core", Some(0), false).is_err());
+    }
+
+    #[test]
+    fn comment_section_respects_multiline_blocks() {
+        for opener in ["\"\"\"", "text:\"\"\""] {
+            let source = format!("[comment_notes]\n{opener}\n[hiddenAction_disabled]\ntext:disabled\n\"\"\"\n[action_live]\ntext:ok");
+            let doc = parse_rwmod(source.as_bytes());
+            assert!(matching_sections(&doc, "hiddenAction_disabled").is_empty());
+            assert_eq!(matching_sections(&doc, "action_live").len(), 1);
+            assert_eq!(render_document(&doc, &[]).unwrap(), source.as_bytes());
+        }
+    }
+
+    #[test]
+    fn rename_repeated_sections_without_merging_unrelated_sections() {
+        let raw = "\u{feff}[甲]\r\nx:1\r\n[甲]\r\ny:2\r\n[乙]";
+        let doc = parse_rwmod(raw.as_bytes());
+        let rename = |name, n| rename_section_edits(&doc, "甲", name, n);
+        assert!(rename("乙", None).is_err());
+        assert!(rename("新]\n[乙", None).is_err());
+        assert!(rename("新", Some(0)).is_err());
+        assert_eq!(
+            render_document(&doc, &rename("新", None).unwrap()).unwrap(),
+            raw.replace('甲', "新").as_bytes()
+        );
+        assert_eq!(
+            render_document(&doc, &rename("新", Some(2)).unwrap()).unwrap(),
+            raw.replace("\n[甲]", "\n[新]").as_bytes()
+        );
+    }
+
+    #[test]
     fn lossless_roundtrip_and_targeted_edit() {
         let raw = "\u{feff}[core]\r\n# 注释\r\nname: 坦克\r\nmaxHp: 500\r\n";
         let doc = parse_rwmod(raw.as_bytes());
@@ -313,8 +426,8 @@ mod tests {
         assert_eq!(doc.predominant_line_ending, LineEnding::CrLf);
         assert!(doc.issues.is_empty());
 
-        let edit = set_property_edit(&doc, &PropertySelector::new("core", "maxHp"), "1200")
-            .expect("edit");
+        let edit =
+            set_property_edit(&doc, &PropertySelector::new("core", "maxHp"), "1200").expect("edit");
         let updated = render_document(&doc, &[edit]).expect("render");
         assert_eq!(
             String::from_utf8(updated).unwrap(),

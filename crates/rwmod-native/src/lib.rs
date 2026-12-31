@@ -443,6 +443,12 @@ struct Selector {
 }
 
 #[napi]
+pub fn create_unit_source(template: Uint8Array, name: String, properties: String) -> Result<Uint8Array> {
+    let fields = serde_json::from_str(&properties).map_err(error)?;
+    Ok(core::create_unit_source(&template, &name, &fields).map_err(error)?.into())
+}
+
+#[napi]
 pub fn config_edits(
     source: Uint8Array,
     op: String,
@@ -476,6 +482,12 @@ pub fn config_edits(
                     .map_err(error)?,
             ]
         }
+        "rename" => rwmod_parser::rename_section_edits(
+            &document,
+            &q.input.section,
+            value.as_deref().ok_or_else(|| error("缺少新节名"))?,
+            q.input.section_occurrence,
+        ).map_err(error)?,
         "section" => rwmod_parser::remove_section_edits(
             &document,
             &q.input.section,

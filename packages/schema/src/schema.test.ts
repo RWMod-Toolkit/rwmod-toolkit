@@ -75,6 +75,15 @@ function evidence(kind: EvidenceRecord["kind"]): EvidenceRecord {
   };
 }
 
+it("单个属性编辑不能引入其他行或节", () => {
+  const op = { kind: "setProperty", path: "a.ini", section: "core", key: "name", value: "测试" };
+  for (const extra of [{ key: "name\nprice" }, { key: "#name" }, { key: "name:old" },
+    { section: "core]\n[attack" }, { value: '"""x"""\nname:fake\n"""y"""' }, { value: '"""' }]) {
+    expect(ChangeOperationSchema.safeParse({ ...op, ...extra }).success).toBe(false);
+  }
+  expect(ChangeOperationSchema.safeParse({ ...op, value: '"""第一行\n第二行"""' }).success).toBe(true);
+});
+
 describe("公共 Schema", () => {
   it("保留诊断是否阻止原版引擎加载的显式标记", () => {
     expect(DiagnosticSchema.parse({

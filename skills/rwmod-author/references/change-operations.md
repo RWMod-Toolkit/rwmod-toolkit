@@ -4,14 +4,14 @@
 
 | 操作 | 关键输入 | 额外授权 |
 | --- | --- | --- |
-| `createUnit` | path、unitName、可选模板、core 属性 | 无 |
-| `writeTemplate` | path（`.template`）、完整 content | 新建或修改 `all-units.template` 影响范围存在遮蔽时需 `globalTemplate`；普通单位套模板应写 `[core] copyFrom` |
+| `createUnit` | path、unitName、可选 templatePath、properties | templatePath 从项目源码根选择底稿，复制原文并修改最后生效的键。properties 默认写入 core，也可用 graphics.image 等节名加键名。跨目录复制后需核对相对路径。需要继承时显式写 copyFrom |
+| `writeTemplate` | path（`.template`）、完整 content | 新建、删除 `all-units.template` 或修改被下级模板遮蔽的目录模板需 `globalTemplate`。普通单位套模板应写 `[core] copyFrom` |
 | `setProperty` | path、section、key、value、occurrence、可选 sectionOccurrence | 无 |
 | `removeProperty` | path、section、key、occurrence、可选 sectionOccurrence | 无 |
 | `createSection` | path、section，可选 before、sectionOccurrence、有序 properties | before 为节名。重复锚点用 sectionOccurrence 指定第几节 |
 | `appendListItem` | path、section、key、value，可选 before、sectionOccurrence、occurrence、overrideInherited | before 为同一列表中的完整项 |
 | `removeListItem` | path、section、key、value，可选 sectionOccurrence、occurrence、overrideInherited | 删除最后一项写 NONE，保留键和覆盖关系 |
-| `renameSection` | path、section、newSection、可选 sectionOccurrence | 默认重命名全部同名节，序号只改指定节 |
+| `renameSection` | path、section、newSection、可选 sectionOccurrence | 默认重命名全部同名节，序号从 1 开始。禁止与已有节合并 |
 | `removeEmptySection` | path、section | 只允许删除确实为空的命名节 |
 | `removeSection` | path、section、sectionOccurrence、comments | 整节删除。重复节用 1 起算的节序号，区分 `comments: keep` 和 `comments: remove` |
 | `replaceConfigFile` | path、expectedHash、content | 按基线哈希应用保真的候选配置。`expectedHash: null` 表示新增，`content: null` 表示删除 |
@@ -20,7 +20,7 @@
 | `addPackingExclude` | pattern | 无 |
 | `enableWritePermission` | 无 | 仅与用户明确要求的实际编辑同计划使用 |
 | `extractSections` | path、targetPath、ownerPath、sections | 不允许提取 `[core]`，目标必须不存在 |
-| `insertComment` | path、beforeText、comment、occurrence | 无 |
+| `insertComment` | path、beforeText、comment、occurrence | 锚点和注释均为非空单行文本，序号从 1 开始 |
 | `renameEntity` | entity、oldName、newName、updateReferences、可选 path/symbolId | `bulkRename` |
 | `updateReferences` | referenceType、oldTarget、newTarget、paths | 空 paths 时 `bulkRename` |
 | `moveAsset` | from、to、updateReferences | 覆盖时 `binaryOverwrite` |

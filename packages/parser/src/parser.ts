@@ -34,6 +34,7 @@ export const kernel: {
   packProject(path: string, output?: string): string;
   simulatorInput(path: string, directory: boolean): boolean;
   applyEdits(source: Uint8Array, edits: {startByte: number; endByte: number; content: Uint8Array}[]): Uint8Array;
+  createUnitSource(template: Uint8Array, name: string, properties: string): Uint8Array;
   configEdits(source: Uint8Array, op: string, selector: string, value?: string): string;
   assetMetadata(source: Uint8Array): string | null;
   NativeProject: new (config: string, files: { path: string; contentHash: string; source: Uint8Array }[], assets: string) => NativeProject;

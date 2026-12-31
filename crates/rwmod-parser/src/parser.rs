@@ -88,7 +88,7 @@ fn find_separator(text: &str) -> Option<usize> {
 
 /// 统计不重叠的 `"""` 出现次数，与 JS `text.match(/"""/gu)?.length ?? 0` 语义完全一致。
 #[inline]
-fn triple_quote_count(text: &str) -> usize {
+pub(crate) fn triple_quote_count(text: &str) -> usize {
     let bytes = text.as_bytes();
     let mut count = 0usize;
     let mut i = 0usize;
@@ -310,19 +310,8 @@ pub fn parse_rwmod(source: &[u8]) -> RwmodDocument {
             continue;
         }
 
-        if current_section
-            .as_deref()
-            .is_some_and(|s| s.to_ascii_lowercase().starts_with("comment_"))
-        {
-            nodes.push(CstNode::Raw {
-                base: make_base(line),
-                text: text.to_string(),
-            });
-            line_index += 1;
-            continue;
-        }
-
-        if trimmed.starts_with("\"\"\"") {
+        // 注释节中的三引号也会跨越后续节标题，直至成对闭合。
+        if trimmed.starts_with("\"\"\"") || current_section.as_deref().is_some_and(|s| s.starts_with("comment_")) {
             nodes.push(CstNode::Raw {
                 base: make_base(line),
                 text: text.to_string(),
