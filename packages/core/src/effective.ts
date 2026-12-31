@@ -21,20 +21,15 @@ function effectiveLookups(index: EffectiveIndex): EffectiveLookups {
   const files = new Map(index.configFiles.map((file) => [pathKey(file.path), file]));
   const parents = new Map<string, string[]>();
   const directoryTemplates = new Map<string, string>();
-  const latestCopyFrom = new Map<string, number>();
   for (const reference of index.references) {
-    if (reference.kind !== "fileInherits" || reference.external || reference.resolvedSymbolIds.length === 0) continue;
+    if (reference.kind !== "fileInherits" || reference.effective === false || reference.external || !reference.resolvedSymbolIds.length) continue;
     const key = pathKey(reference.path);
     if (reference.propertyKey === "@all-units.template") {
       directoryTemplates.set(key, reference.target);
     } else if (reference.propertyKey === "copyFrom") {
-      const previous = latestCopyFrom.get(key) ?? -1;
-      const position = reference.valueRange?.startByte ?? reference.range?.startByte ?? 0;
-      if (position < previous) continue;
-      const targets = position === previous ? parents.get(key) ?? [] : [];
+      const targets = parents.get(key) ?? [];
       targets.push(reference.target);
       parents.set(key, targets);
-      latestCopyFrom.set(key, position);
     }
   }
   const lookups = { files, parents, directoryTemplates };

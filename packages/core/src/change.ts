@@ -407,7 +407,7 @@ function templateImpacts(index: ProjectIndex, operations: readonly ChangeOperati
   ))].sort((left, right) => left.localeCompare(right, "en"));
   const implicitByUnit = new Map(
     index.references
-      .filter((reference) => reference.kind === "fileInherits" && reference.propertyKey === "@all-units.template")
+      .filter((reference) => reference.kind === "fileInherits" && reference.effective !== false && reference.propertyKey === "@all-units.template")
       .map((reference) => [pathKey(reference.path), reference.target]),
   );
   return paths.map((path) => {
@@ -491,6 +491,7 @@ function changeProjectEvidence(
   const incoming = new Map<string, number>();
   const outgoing = new Map<string, number>();
   for (const reference of index.references) {
+    if (reference.effective === false) continue;
     const source = pathKey(reference.path);
     outgoing.set(source, (outgoing.get(source) ?? 0) + 1);
     for (const target of new Set(reference.resolvedSymbolIds.map((id) => symbolPaths.get(id)))) {
@@ -820,7 +821,7 @@ function incomingConfigReferences(index: ProjectIndex, path: string): readonly P
   const key = pathKey(path);
   const symbols = new Set(index.symbols.filter((symbol) => pathKey(symbol.path) === key).map((symbol) => symbol.symbolId));
   return index.references.filter((reference) =>
-    pathKey(reference.path) !== key &&
+    reference.effective !== false && pathKey(reference.path) !== key &&
     ((reference.kind === "fileInherits" && pathKey(reference.target) === key) ||
       reference.resolvedSymbolIds.some((symbolId) => symbols.has(symbolId))),
   );
@@ -829,7 +830,7 @@ function incomingConfigReferences(index: ProjectIndex, path: string): readonly P
 function inlineTemplateConsumers(index: ProjectIndex, path: string): readonly string[] {
   const key = pathKey(path);
   return [...new Set(index.references.flatMap((reference) =>
-    reference.kind === "fileInherits" &&
+    reference.kind === "fileInherits" && reference.effective !== false &&
     reference.propertyKey === "@all-units.template" &&
     pathKey(reference.target) === key
       ? [reference.path]
@@ -1256,7 +1257,7 @@ async function applyExtractSections(
     ownerPath,
     "core",
     "copyFrom",
-    value.length === 0 ? relativeTarget : `${value}${value.endsWith(",") ? "" : ","}${relativeTarget}`,
+    value.length === 0 || value === "IGNORE" ? relativeTarget : `${value}${value.endsWith(",") ? "" : ","}${relativeTarget}`,
     properties.length,
   );
 }

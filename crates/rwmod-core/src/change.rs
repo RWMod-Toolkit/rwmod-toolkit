@@ -949,7 +949,7 @@ pub fn simulate_operations_with_context(
                     .references
                     .iter()
                     .filter(|r| {
-                        path_key(&r.path) != pk
+                        r.effective != Some(false) && path_key(&r.path) != pk
                             && r.property_key.as_deref() != Some("@all-units.template")
                             && ((r.kind == "fileInherits" && path_key(&r.target) == pk)
                                 || r.resolved_symbol_ids.iter().any(|id| sym_ids.contains(id.as_str())))
@@ -1268,7 +1268,7 @@ pub fn simulate_operations_with_context(
                         )));
                     }
                     let trimmed = value.trim();
-                    let next = if trimmed.is_empty() {
+                    let next = if trimmed.is_empty() || trimmed == "IGNORE" {
                         rel_target
                     } else if trimmed.ends_with(',') {
                         format!("{trimmed}{rel_target}")

@@ -36,10 +36,11 @@ impl<'a> EffectiveLookups<'a> {
         }
         let mut parents: HashMap<String, Vec<String>> = HashMap::new();
         let mut directory_templates: HashMap<String, String> = HashMap::new();
-        let mut latest_copy_from: HashMap<String, usize> = HashMap::new();
 
         for r in index.references {
-            if r.kind != "fileInherits" || r.external || r.resolved_symbol_ids.is_empty() {
+            if r.kind != "fileInherits" || r.effective == Some(false)
+                || r.external || r.resolved_symbol_ids.is_empty()
+            {
                 continue;
             }
             let key = path_key(&r.path);
@@ -48,21 +49,7 @@ impl<'a> EffectiveLookups<'a> {
                     directory_templates.insert(key, r.target.clone());
                 }
                 Some("copyFrom") => {
-                    let pos = r
-                        .value_range
-                        .or(r.range)
-                        .map(|sp| sp.start_byte)
-                        .unwrap_or(0);
-                    let prev = latest_copy_from.get(&key).copied();
-                    if prev.is_some_and(|p| pos < p) {
-                        continue;
-                    }
-                    let entry = parents.entry(key.clone()).or_default();
-                    if prev.is_some_and(|p| pos > p) {
-                        entry.clear();
-                    }
-                    entry.push(r.target.clone());
-                    latest_copy_from.insert(key, pos);
+                    parents.entry(key).or_default().push(r.target.clone());
                 }
                 _ => {}
             }
@@ -563,7 +550,8 @@ fn resolve_unfiltered(
         diagnostics: &mut Vec<Diagnostic>,
     ) -> IndexMap<String, EffectiveProperty> {
         let local = sections.get(sec);
-        let directive = local.and_then(|m| m.get("@copyFromSection"));
+        let directive = local.and_then(|m| m.get("@copyFromSection"))
+            .filter(|p| p.value != "IGNORE");
         if let Some(cycle_at) = active.iter().position(|s| s == sec) {
             if let Some(dir) = directive {
                 let mut cycle: Vec<String> = active[cycle_at..].to_vec();
@@ -620,7 +608,7 @@ fn resolve_unfiltered(
                 let mut next_active = active.to_vec();
                 next_active.push(sec.to_string());
                 for target in targets.into_iter().rev() {
-                    if sections.get(target).is_none_or(|m| m.is_empty()) {
+                    if sections.get(target).is_none_or(|m| m.values().all(|p| p.value == "IGNORE")) {
                         let mut extra = BTreeMap::new();
                         extra.insert("target".to_string(), json!(target));
                         report_diag(
@@ -634,6 +622,7 @@ fn resolve_unfiltered(
                             reported,
                             diagnostics,
                         );
+                        continue;
                     }
                     let inherited = resolve_section(
                         target,

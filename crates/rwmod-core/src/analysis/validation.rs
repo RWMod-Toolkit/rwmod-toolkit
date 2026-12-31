@@ -655,16 +655,13 @@ pub(super) fn cycles(project: &str, refs: &[ProjectReference], diagnostics: &mut
     for (kind, label) in [("fileInherits", "文件"), ("sectionInherits", "节")] {
         let mut graph = BTreeMap::<String, Vec<String>>::new();
         let mut paths = HashMap::new();
-        for r in refs
-            .iter()
-            .filter(|r| r.kind == kind && !r.external && !r.resolved_symbol_ids.is_empty())
-        {
+        for r in refs.iter().filter(|r| {
+            r.kind == kind && r.effective != Some(false) && !r.external && !r.resolved_symbol_ids.is_empty()
+        }) {
             let id = if kind == "fileInherits" {
                 path_key(&r.path)
-            } else if r.effective != Some(false) {
-                r.source_symbol_id.clone()
             } else {
-                continue;
+                r.source_symbol_id.clone()
             };
             paths.insert(id.clone(), &r.path);
             let edges = graph.entry(id).or_default();

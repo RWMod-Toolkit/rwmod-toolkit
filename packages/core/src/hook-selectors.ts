@@ -174,7 +174,7 @@ function sectionRows(index: ProjectIndex, s: Collection) {
   for (const file of files) {
     if (s.targetKind) {
       for (const r of fileReferences(index, file.path))
-        if (r.targetKind === s.targetKind && matches(r.section)) {
+        if (r.effective !== false && r.targetKind === s.targetKind && matches(r.section)) {
           value.push({ path: file.path, section: r.section, key: r.propertyKey, value: r.target, ids: r.resolvedSymbolIds });
         }
     } else if (s.effective) {

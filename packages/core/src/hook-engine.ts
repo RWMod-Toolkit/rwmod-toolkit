@@ -58,7 +58,7 @@ function effectiveDependencies(index: ProjectIndex, s: Input): Dependency {
     if (s.mode === "collection" && s.targetKind) {
       const ids = new Set<string>();
       for (const ref of fileReferences(index, consumer)) {
-        if (ref.targetKind !== s.targetKind || !matches(ref.section ?? "", ref.propertyKey ?? "")) continue;
+        if (ref.effective === false || ref.targetKind !== s.targetKind || !matches(ref.section ?? "", ref.propertyKey ?? "")) continue;
         referencePaths.add(pathKey(ref.path));
         for (const id of ref.resolvedSymbolIds) ids.add(id);
         if (!ref.resolvedSymbolIds.length && !ref.external)
@@ -84,7 +84,7 @@ function effectiveDependencies(index: ProjectIndex, s: Input): Dependency {
     if (effective) {
       const sectionMatches = s.mode === "collection" ? collectionMatcher({ ...s, key: undefined })
         : (name: string) => lower(name) === lower(s.section);
-      const lookup = new Map(result.properties.filter(p => p.key === "@copyFromSection").map(p => [lower(p.section), p]));
+      const lookup = new Map(result.properties.filter(p => p.key === "@copyFromSection" && p.value !== "IGNORE").map(p => [lower(p.section), p]));
       for (const p of lookup.values()) if (sectionMatches(p.section)) sections.add(lower(p.section));
       for (const name of sections) {
         const directive = lookup.get(name);
@@ -95,7 +95,7 @@ function effectiveDependencies(index: ProjectIndex, s: Input): Dependency {
     const paths = new Set(result.inheritanceOrder.map(pathKey));
     for (const path of result.inheritanceOrder) {
       for (const ref of fileReferences(index, path)) {
-        if (ref.kind !== "fileInherits" || ref.external || ref.resolvedSymbolIds.length) continue;
+        if (ref.kind !== "fileInherits" || ref.effective === false || ref.external || ref.resolvedSymbolIds.length) continue;
         if (ref.indirect || ref.target.includes("${"))
           unknown ??= { consumer, section: ref.section, key: ref.propertyKey, inheritance: [consumer, path], reason: "dynamicParent" };
         else paths.add(pathKey(ref.target));

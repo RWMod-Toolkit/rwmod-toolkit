@@ -712,7 +712,8 @@ fn extract_property_references(
     resource_load_path: Option<&str>,
     resource_namespace: Option<&'static str>,
 ) {
-    if value.is_empty() || value.eq_ignore_ascii_case("IGNORE") {
+    let inheritance = (section == "core" && key == "copyFrom") || key == "@copyFromSection";
+    if value.is_empty() || value == "IGNORE" || (!inheritance && value.eq_ignore_ascii_case("IGNORE")) {
         return;
     }
     let sec_l = section.to_ascii_lowercase();
@@ -1169,6 +1170,7 @@ fn resolve_references(
         picked_ids.sort();
         let had_exact = exact_matches.is_some_and(|l| !l.is_empty());
         if !had_exact
+            && r.effective != Some(false)
             && !picked_ids.is_empty()
             && matches!(tk, "file" | "asset")
             && r.property_key.as_deref() != Some("@all-units.template")
@@ -1451,6 +1453,8 @@ fn declarations(config: &ProjectConfig, config_files: &[IndexedConfigFile], symb
                 resolved_symbol_ids: Vec::new(),
             });
         }
+        // 末次声明即使不产生本地引用，也会覆盖此前的整组父文件。
+        let mut previous_copy_from = 0..0;
         for node in &file.document.nodes {
             if let CstNode::Property {
                 raw_value,
@@ -1461,7 +1465,11 @@ fn declarations(config: &ProjectConfig, config_files: &[IndexedConfigFile], symb
                 ..
             } = node
             {
-                if inheritance_only && (sec != "core" || key != "copyFrom") { continue; }
+                let copy_from = sec == "core" && key == "copyFrom";
+                if inheritance_only && !copy_from {
+                    continue;
+                }
+                let start = raw_refs.len();
                 let src_sym = source_symbol_id_for(&file.path, sec);
                 extract_property_references(
                     &mut raw_refs,
@@ -1479,6 +1487,12 @@ fn declarations(config: &ProjectConfig, config_files: &[IndexedConfigFile], symb
                     None,
                     None,
                 );
+                if copy_from {
+                    for prior in &mut raw_refs[previous_copy_from] {
+                        prior.effective = Some(false);
+                    }
+                    previous_copy_from = start..raw_refs.len();
+                }
             }
         }
     }
@@ -1486,7 +1500,7 @@ fn declarations(config: &ProjectConfig, config_files: &[IndexedConfigFile], symb
     // 先解析文件继承引用，以展开每个可加载单位的有效继承
     let mut file_refs: Vec<ProjectReference> = raw_refs
         .iter()
-        .filter(|r| r.kind == "fileInherits")
+        .filter(|r| r.kind == "fileInherits" && (!inheritance_only || r.effective != Some(false)))
         .cloned()
         .collect();
     let empty_eff = HashMap::new();
@@ -1681,7 +1695,7 @@ pub fn analyze_project(
 
     let mut references = Vec::new();
     for mut r in file_refs {
-        if r.external || !r.resolved_symbol_ids.is_empty() {
+        if r.effective == Some(false) || r.external || !r.resolved_symbol_ids.is_empty() {
             references.push(r);
             continue;
         }
@@ -1923,5 +1937,100 @@ pub fn analyze_project(
         references,
         diagnostics,
         effective_by_entry,
+    }
+}
+
+#[cfg(test)]
+mod inheritance_tests {
+    use super::*;
+
+    fn file(path: &str, source: &str) -> IndexedConfigFile {
+        IndexedConfigFile {
+            path: path.into(),
+            absolute_path: path.into(),
+            size: source.len(),
+            content_hash: rwmod_schema::sha256_bytes(source.as_bytes()),
+            document: rwmod_parser::parse_rwmod(source.as_bytes()),
+        }
+    }
+
+    #[test]
+    fn only_last_copy_from_controls_inheritance_and_diagnostics() {
+        let config = crate::config::create_default_project_config("inheritance");
+        for last in [
+            "IGNORE",
+            "",
+            "CORE:other.template",
+            "missing.template",
+            "ignore",
+        ] {
+            let source = format!("[core]\nname:A\ncopyFrom:unit.ini,old.template,base.template\n[core]\ncopyFrom:{last}");
+            let files = [
+                file("unit.ini", &source),
+                file("base.template", "[core]\nmaxHp:100"),
+            ];
+            let analysis = analyze_project(&config, &files, &[], false);
+            let effective = &analysis.effective_by_entry["unit.ini"];
+            assert_eq!(effective.inheritance_order, ["unit.ini"]);
+            assert!(!effective.properties.iter().any(|p| p.key == "maxHp"));
+            assert_eq!(
+                analysis
+                    .references
+                    .iter()
+                    .filter(|r| r.kind == "fileInherits" && r.effective == Some(false))
+                    .count(),
+                3
+            );
+            assert!(!analysis
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "RWMOD_INHERITANCE_CYCLE"));
+            let unknown: Vec<_> = analysis
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "RWMOD_REFERENCE_UNKNOWN")
+                .collect();
+            if matches!(last, "missing.template" | "ignore") {
+                assert_eq!(unknown.len(), 1);
+                assert_eq!(unknown[0].details["target"], last);
+                assert_eq!(unknown[0].engine_fatal, Some(true));
+            } else {
+                assert!(unknown.is_empty());
+            }
+            assert!(file_inheritance(&config, &files)
+                .iter()
+                .all(|r| r.external || r.target == last));
+        }
+    }
+
+    #[test]
+    fn section_inheritance_skips_ignore_and_requires_a_copyable_key() {
+        let config = crate::config::create_default_project_config("inheritance");
+        let files = [file(
+            "unit.ini",
+            concat!(
+                "[core]\nname:A\n[action_a]\n@copyFromSection:IGNORE\n",
+                "[action_b]\n@copyFromSection:template_empty\n[template_empty]\nx:IGNORE\n",
+                "[action_c]\n@copyFromSection:template_ok\n[template_ok]\nx:IGNORE\ny:1",
+            ),
+        )];
+        let analysis = analyze_project(&config, &files, &[], false);
+        let unknown: Vec<_> = analysis
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "RWMOD_REFERENCE_UNKNOWN")
+            .collect();
+        assert_eq!(unknown.len(), 1);
+        assert_eq!(unknown[0].details["target"], "template_empty");
+        assert_eq!(unknown[0].engine_fatal, Some(true));
+        let effective = &analysis.effective_by_entry["unit.ini"];
+        assert!(effective
+            .properties
+            .iter()
+            .any(|p| p.section == "action_c" && p.key == "y" && p.value == "1"));
+        assert!(!effective
+            .properties
+            .iter()
+            .any(|p| p.section == "action_c" && p.key == "x"));
     }
 }
