@@ -708,7 +708,6 @@ async function startSharedVisualServer(projectRoot: string, ownerId: string, reg
       detached: true,
       stdio: "ignore",
     });
-    child.unref();
     let startupError: Error | undefined;
     child.once("error", (error) => { startupError = new VisualExtensionError("RWMOD_VISUAL_START", "无法启动 visual server", error); });
     child.once("exit", (code, signal) => { startupError ??= new VisualExtensionError("RWMOD_VISUAL_SERVER_EXIT", `visual server 启动失败，退出码 ${String(code)}，信号 ${String(signal)}`); });
@@ -747,6 +746,9 @@ async function startSharedVisualServer(projectRoot: string, ownerId: string, reg
         });
       }
       throw error;
+    } finally {
+      // 等到服务就绪或失败回收结束，再允许启动它的 CLI 退出。
+      child.unref();
     }
   } finally {
     try { await rm(candidate, { force: true }); }
