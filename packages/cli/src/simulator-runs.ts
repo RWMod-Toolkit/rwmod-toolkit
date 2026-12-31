@@ -3,7 +3,7 @@ import type { Stats } from "node:fs";
 import { lstat, rename, link, mkdir, readFile, readdir, realpath, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { basename, isAbsolute, sep, dirname, join, relative, resolve } from "node:path";
 import { CliUsageError } from "./args.js";
-import { acquireLockFile, listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, readSimulatorBatchReferences, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
+import { acquireLockFile, hashSimulatorSource, listSimulatorSessions, loadSimulatorScenarioFile, lockSimulatorRun, readSimulatorBatchReferences, SimulatorScenarioError, normalizeRelativePath, resolveWritableInsideRoot } from "@rwmod/core";
 import { SIMULATOR_RUN_RECORD_VERSION, SimulatorRunProjectionSchema, type SimulatorRunProjection, type SimulatorScenarioRunRecord, sha256, SimulatorScenarioLoadFailureRecordSchema, SimulatorScenarioRunRecordSchema, SimulatorScenarioSchema } from "@rwmod/schema";
 
 export const scenarioId = (projectId: string, path: string): string => sha256(`${projectId}\0${path.normalize("NFC")}`);
@@ -340,11 +340,20 @@ async function recordingFiles(path: string) {
   });
 }
 
+// 同一时刻原地改写等长分段时，文件时间和大小可能完全不变。
+async function recordingStamp(path: string) {
+  const stamp = await fileStamp(path);
+  if (!stamp) throw new Error("录制分段已不存在：" + basename(path));
+  const digest = await hashSimulatorSource(path);
+  if (stamp !== await fileStamp(path)) throw new Error("读取期间录制分段发生变化：" + basename(path));
+  return stamp + "/" + digest;
+}
+
 async function recordingStamps(directory: string, expected?: Record<string, string>) {
   const result: Record<string, string> = {};
   for (const path of await recordingFiles(directory)) {
-    const stamp = await fileStamp(path);
-    if (!stamp || (expected && stamp !== expected[basename(path)]))
+    const stamp = await recordingStamp(path);
+    if (expected && stamp !== expected[basename(path)])
       throw new Error("录制分段发生变化，保留待复核：" + basename(path));
     result[basename(path)] = stamp;
   }
@@ -364,7 +373,7 @@ async function removeManagedRunPath(root: string, path: string, expected?: Recor
     else {
       // 仅逐文件清理已识别的录制；并发写入新内容时非空目录会保留。
       for (const file of await recordingFiles(path)) {
-        if (expected && (!expected[basename(file)] || await fileStamp(file) !== expected[basename(file)]))
+        if (expected && (!expected[basename(file)] || await recordingStamp(file) !== expected[basename(file)]))
           throw new Error("录制分段发生变化，保留待复核：" + basename(file));
         await rm(file, { force: true });
       }
@@ -558,7 +567,8 @@ export async function cleanupSimulatorRuns(runsDirectory: string, options: Simul
           let stamps;
           if (index.hasRecording) {
             if (await active()) throw new Error("存在活动会话，保留录制待复核");
-            stamps = await recordingStamps(recording, index.deleting ? index.recordingStamps ?? {} : undefined);
+            if (dryRun && !index.deleting) await recordingFiles(recording);
+            else stamps = await recordingStamps(recording, index.deleting ? index.recordingStamps ?? {} : undefined);
             absolutePaths.push(recording);
           }
           if (!dryRun) {

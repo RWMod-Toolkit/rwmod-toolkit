@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createChangePlan, createDefaultProjectConfig, scanProject } from "@rwmod/core";
@@ -10,6 +10,8 @@ import {
 } from "@rwmod/kb";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCli, type CliStreams } from "./main.js";
+import { sha256, SimulatorScenarioRunRecordSchema, SIMULATOR_RUN_RECORD_VERSION } from "@rwmod/schema";
+import { cleanupSimulatorRuns, publishRun, writeJsonFile } from "./simulator-runs.js";
 import { skillFingerprint } from "./skills.js";
 
 interface CapturedRun {
@@ -77,6 +79,38 @@ async function writeOfficialCodeTable(root: string): Promise<void> {
     writeFile(join(tables, "chain_inspection.json"), '{"name":"链式检查","data":[]}\n', "utf8"),
   ]);
 }
+
+it("中断清理时保留元数据相同但内容已变化的录制分段", async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), "rwmod-run-resume-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const recordingDirectory = join(root, "run-one-recording");
+  const segment = "events-000001.jsonl.gz";
+  const file = join(recordingDirectory, segment);
+  await mkdir(recordingDirectory);
+  await writeFile(file, "change");
+  const date = "2000-01-01T00:00:00.000Z";
+  await publishRun(root, "run-one", SimulatorScenarioRunRecordSchema.parse({
+    schemaVersion: SIMULATOR_RUN_RECORD_VERSION, startedAt: date, finishedAt: date, recordingDirectory,
+    project: { id: "sample", hash: "a".repeat(64) }, toolkit: { source: "cli", buildHash: null },
+    dependencies: [], plan: null, scenario: { path: "tests/simulator/sample.rwsim.json", name: "test",
+      content: { name: "test", schemaVersion: "1.0", steps: [{ type: "wait", ticks: 1 }] }, hash: "b".repeat(64) },
+    map: "test.tmx", seed: 1, engine: null, startupLogPath: null, result: null, evidence: null, error: null,
+    status: "success", pinned: false,
+  }));
+  const indexPath = join(root, "run-one.index.json");
+  const index = JSON.parse(await readFile(indexPath, "utf8"));
+  const info = await stat(file);
+  const stamp = [info.ino, info.size, info.mtimeMs, info.ctimeMs].join("/");
+  const resume = (value: string) => writeJsonFile(indexPath, { ...index, deleting: true, recordingStamps: { [segment]: value } });
+  for (const previous of [stamp, stamp + "/" + sha256("source")]) {
+    await resume(previous);
+    expect((await cleanupSimulatorRuns(root, { dryRun: true })).planned).toEqual([]);
+    expect((await cleanupSimulatorRuns(root)).removed).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("change");
+  }
+  await resume(stamp + "/" + sha256("change"));
+  expect((await cleanupSimulatorRuns(root)).removed).toEqual(["run-one.json"]);
+});
 
 describe("rwmod CLI", () => {
   let root = "";
