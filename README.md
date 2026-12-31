@@ -229,6 +229,15 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 
 - **查看单位。** 用 `sim units` 找单位，`sim unit-actions` 查可见行动与可建造单位，`sim unit-runtime` 查看目标、附件、运输和队列。`sim events` 可按 Tick、执行者和目标筛选无窗口会话的事件。
 - **追踪条件和行动。** 在支持逻辑追踪的版本中，先用 `sim start --start-paused` 启动无窗口会话，再执行 `sim trace start`，用 `sim control step` 推进时间。`sim trace read` 查看条件结果、跳过原因和触发记录，`sim trace stop` 停止采集。场景内启用追踪后可用 `sim trace run <runId>` 回看。MCP 使用 `sim_trace`，将 `trace.kind` 设置为 `logic`。优先核对引擎记录的因果 ID，时间相近的状态变化只作线索。未接入的判断不会自动出现在追踪里。
+- **对比两次画面。** 暂停 GUI 后用 `sim capture --offsets 0,1,5,15` 采集。使用相同地图、种子、镜头和触发条件复现另一轮，再用 `sim capture-list` 查两次采集的 `captureId`。安装支持序列比对的视觉扩展后，以下命令可离线运行。输出路径相对模组根目录，目标须为新文件。
+
+```powershell
+rwmod sim capture-list --project $mod --json
+rwmod sim capture-compare $beforeId $afterId --project $mod --region 360,180,480,270 --output .rwmod/visual-reviews/first.png --json
+```
+
+比较前逐帧校验 PNG 哈希。`firstDifference` 是相对触发时刻的首个可比差异偏移，0 表示触发帧本身。`--region` 使用左上角起算的 x、y、宽、高，省略时比较整幅。缺帧或镜头、分辨率不同的偏移计入 `skipped`。没有可比差异时不生成 PNG，需结合 `compared`、`skipped` 和警告判断。画面变化可能来自界面或选中状态，不能据此推断逻辑回归。MCP 的 `visual_frame_compare` 可传两份项目内清单路径，单帧比较仍传两张 PNG。
+
 - **对比两次运行。** `sim run --candidate-plan` 加载预检候选，`sim run --plan` 关联已成功应用的事务。同一引擎可用 `sim run-compare <记录A.json> <记录B.json> --binding <名称>` 核对来源、初态、断言及查询值。不同引擎构建的受控对照使用 `sim verify`。零断言的观察场景仅记录行为。
 - **刷新编辑结果。** 受管会话从隔离副本加载，项目内旧的 `.rwmod` 发布包不会被隐式加载。改动模板或文件结构后用 `sim sync`，仅重载单位数据用 `sim reload-units`，只更新地图上的活动单位用 `sim quick-reload`。需要同一初态的回归证据时请重新冷启动。
 

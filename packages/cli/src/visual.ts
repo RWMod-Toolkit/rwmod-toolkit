@@ -305,6 +305,14 @@ export function compactVisualOptions(arguments_: ParsedArguments): Record<string
     const preview = option(arguments_, "preview");
     if (!preview || optionValues(arguments_, "preview").length !== 1) throw new CliUsageError("frame-compare 需要单张 --preview <预览图.png>");
     values["preview"] = normalizeRelativePath(preview);
+    const region = option(arguments_, "region");
+    if (region !== undefined) {
+      if (optionValues(arguments_, "region").length !== 1 || !/^\d+,\d+,[1-9]\d*,[1-9]\d*$/u.test(region))
+        throw new CliUsageError("--region 需要 x,y,宽,高，坐标从 0 开始，宽高为正整数");
+      const [x, y, width, height] = region.split(",").map(Number);
+      values["region"] = { x, y, width, height };
+    }
+    if (preview.endsWith("manifest.json")) values["includeImage"] = /\.png$/iu.test(option(arguments_, "output") ?? "");
   }
   const numeric: readonly [string, { readonly min: number; readonly max: number }][] = [
     ["alpha-tolerance", { min: -1e9, max: 1e9 }],
@@ -415,7 +423,7 @@ export async function runVisualProjectCommand(arguments_: ParsedArguments): Prom
     [
       ...(action === "pixel-board" ? ["layer","view","palette","palette-mode","reference","library-reference","offset","limit","clusters","assembly","panel","color-group","template","variants"] : []),
       ...(action === "references" ? ["query", "offset", "limit", "frames", "transparency", "dominant-color", "unit"] : []),
-      ...(action === "frame-compare" ? ["preview"] : []),
+      ...(action === "frame-compare" ? ["preview", "region"] : []),
       "project", "workspace", "source-project", "path", "target", "output", "file", "source-file", "animation", "mime",
        "mode", "compatibility", "seed", "format", "root", "scenario", "kind", "quality", "document", "effects", "input", "inputs", "source", "sources", "operations", "expected-hash", "logic-boolean-overrides", "hide-decal", "action", "session-id", "expected-revision", "preview-id", "request-id",
        "alpha-tolerance", "merge-distance", "threshold", "columns", "padding", "tile-size", "global-scale",
@@ -449,6 +457,10 @@ export async function runVisualProjectCommand(arguments_: ParsedArguments): Prom
   const actions = new Set([...Object.entries(contracts).filter(([name, contract]) => objectRecord(contract)?.["worker"] === true || name === "serve" || name === "screenshot").map(([name]) => name), ...Object.keys(ACTION_ALIASES).filter((alias) => Object.hasOwn(contracts, ACTION_ALIASES[alias]!))]);
   if (action === undefined || !actions.has(action)) throw new CliUsageError(`project visual 动作必须是 ${[...actions].join("、")}`);
   const workerAction = ACTION_ALIASES[action] ?? action;
+  if (action === "frame-compare" && (option(arguments_, "region") !== undefined || option(arguments_, "preview")?.endsWith("manifest.json"))) {
+    const schema = objectRecord(objectRecord(contracts[action])?.["inputSchema"]);
+    if (!objectRecord(schema?.["properties"])?.["region"]) throw new CliUsageError("请更新 rwmod-visual 扩展以支持区域或采集序列对照");
+  }
   if (action === "capabilities" || arguments_.flags.has("schema") || arguments_.flags.has("fields")) {
     const result = arguments_.flags.has("schema") || arguments_.flags.has("fields") ? { ...capabilities, data: {
       contractHash: capabilityData["contractHash"],
@@ -720,6 +732,12 @@ export async function runVisualProjectCommand(arguments_: ParsedArguments): Prom
   const full = arguments_.flags.has("full");
   const processOne = async (path: string | undefined, destination: string | undefined): Promise<unknown> => {
     const raw = checkedVisualResult(await runVisualWorker(workerAction, path === undefined ? payload : { ...payload, path }, workerOptions));
+    if (action === "frame-compare" && /\.png$/iu.test(destination ?? "")) {
+      const data = objectRecord(raw["data"]);
+      if (data?.["alignment"] === "triggerTick" && data["firstDifference"] === null) {
+        return { ...raw, warnings: [...(Array.isArray(raw["warnings"]) ? raw["warnings"] : []), "没有可输出的差异帧，未生成 PNG"] };
+      }
+    }
     const compact = (value: unknown) => {
       if (ART_ACTIONS.has(action) || (action === "motion-review" && !libraryOnly) || (action === "inspect" && destination !== undefined)) return compactImageResult(value);
       if (action === "unit") return compactUnitVisualResult(value, {

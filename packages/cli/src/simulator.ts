@@ -1,7 +1,7 @@
 export { cleanupSimulatorRuns } from "./simulator-runs.js";
 import { mapWithConcurrency, cleanupSimulatorRuns, publishRun, pinRun, scenarioState, writeJsonFile, importLocalSimulatorScenario, saveImportedScenario, latestScenarioRuns, scenarioId } from "./simulator-runs.js";
 import { readJson, readRecipeMapping, resolveProjectArtifact, writeArtifact } from "./io.js";
-import { captureSimulator } from "./simulator-capture.js";
+import { captureSimulator, captureManifest, listCaptures } from "./simulator-capture.js";
 import { recommendSimulatorRuns } from "./simulator-recommend.js";
 import { batchEvidence, compareRuns, openingReport, readRun } from "./simulator-evidence.js";
 import { existsSync, createReadStream } from "node:fs";
@@ -606,6 +606,31 @@ export async function runSimulatorCommand(
     return openSimulatorSession(await targetSimulatorSession(arguments_)).execute("unit", payload, {
       timeoutMs: integerOption(arguments_, "timeout-ms", 5_000, { min: 100, max: 60_000 }),
     });
+  }
+
+  if (subcommand === "capture-list") {
+    assertNoUnknownOptions(arguments_, ["project", "limit", "offset"]);
+    requirePositionals(arguments_, 0, "sim capture-list 不接受位置参数");
+    const { root } = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
+    return listCaptures(root, arguments_);
+  }
+
+  if (subcommand === "capture-compare") {
+    assertNoUnknownOptions(arguments_, ["project", "region", "output", "timeout-ms"]);
+    const names = requirePositionals(arguments_, 2, "sim capture-compare <采集 ID 或清单 A> <采集 ID 或清单 B>");
+    const { root } = await loadProjectConfig(resolve(option(arguments_, "project") ?? process.cwd()));
+    const paths = names.map(name => {
+      const manifest = captureManifest(name);
+      if (manifest) return manifest;
+      if (!/[\\/]manifest\.json$/u.test(name)) throw new CliUsageError("请提供 sim capture 返回的采集 ID 或 manifest.json 路径");
+      return isAbsolute(name) ? relative(root, name) : name;
+    });
+    const { runVisualProjectCommand } = await import("./visual.js");
+    const options = new Map(arguments_.options).set("path", [paths[0]!]).set("preview", [paths[1]!]);
+    const result = await runVisualProjectCommand({ ...arguments_, options, positionals: ["frame-compare"] }) as {
+      data: Record<string, unknown>; warnings: string[]; artifacts: unknown[];
+    };
+    return { ...result.data, warnings: result.warnings, artifacts: result.artifacts };
   }
 
   if (subcommand === "capture") {
@@ -1606,5 +1631,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、audio、state、query、spawn、unit、units、screenshot、capture、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、batch-read、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、audio、state、query、spawn、unit、units、screenshot、capture、capture-list、capture-compare、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、batch-read、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
 }

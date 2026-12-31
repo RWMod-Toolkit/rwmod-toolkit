@@ -49,7 +49,7 @@ jobs:
           pnpm --filter @rwmod/core exec vitest run src/core.test.ts -t "事务历史恢复|自动回滚|历史恢复拒绝|binaryOverwrite|按实际注册顺序"
           pnpm --filter @rwmod/visual exec vitest run src/operations.test.ts src/pixels.test.ts src/history.test.ts
           pnpm --filter @rwmod/mcp exec vitest run src/visual-session.test.ts -t listTools
-          pnpm --filter @rwmod/cli exec vitest run src/cli.test.ts -t "稳定 JSON 信封|哈希计划"
+          pnpm --filter @rwmod/cli exec vitest run src/cli.test.ts -t "稳定 JSON 信封|哈希计划|离线分页列出模拟器采集"
       - run: pnpm check:examples
       - run: node ./rwmod.mjs --help
       - name: 核对聚合所需的公开仓库

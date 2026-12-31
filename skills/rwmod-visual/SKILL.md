@@ -45,7 +45,7 @@ description: 处理 RWMod 的一切视觉需求，包括效果查看、动画查
 
 - `references --source library --kind unit --query <名称>` 查本地只读参考库。`--kind image` 查图，`--source project` 查当前模组。未配置 `RWMOD_ART_REFERENCES` 时提示一次即可，创作可以继续。需要图像时用 `inspect --include-image` 或 `unit` 读取相同来源。
 - `alpha-clean` 仅清除全透明像素的隐藏颜色。`pixel-repair` 通过本机 `RWMOD_PIXELFIXER` 修复单帧，保留原稿，比较轮廓、半透明和队伍色。由 Agent 判断网格和画幅，不强制缩小。候选路径和哈希见 `artifacts`。
-- `frame-compare --path <原版帧.png> --preview <预览帧.png>` 对照同视角、同一时刻的两张图。用真实引擎画面判断复杂寻路、桥梁、载运、倒车、水花等表现。不要把规则预览当作原版实录。
+- `frame-compare --path <原版帧.png> --preview <预览帧.png>` 对照同视角、同一时刻的两张图。用 `--region x,y,宽,高` 限定区域。实录清单用 `sim capture-compare` 按相对 Tick 对齐，核对跳过帧。区分规则预览和原版实录。
 
 ## 交互查看与编辑
 

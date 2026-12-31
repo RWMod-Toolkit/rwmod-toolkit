@@ -298,7 +298,8 @@ function wantsVisualImage(action: string, input: VisualInput): boolean {
   if (action === "pixel-board") return input["includeImage"] !== false && !["list","template","export-parts"].includes(String(input["action"]));
   if (action === "unit") return true;
   if (action === "inspect") return (input["includeImage"] ?? options["includeImage"]) === true;
-  return ["frame-compare", "alpha-clean", "pixel-repair"].includes(action);
+  if (action === "frame-compare") return input["includeImage"] !== false;
+  return ["alpha-clean", "pixel-repair"].includes(action);
 }
 const visualDescriptions: Readonly<Record<string, string>> = {
   references: "source 选 project 或 library。可按 query、kind=unit|image 和 offset、limit 查找。仅返回所属根内相对路径，未配置本地库时给出提醒。",
@@ -308,7 +309,7 @@ const visualDescriptions: Readonly<Record<string, string>> = {
   "import-png": "png 为不带前缀的 Base64 PNG。将图片存为项目内独立原稿，返回相对路径和哈希，不接收宿主绝对路径。",
   "alpha-clean": "仅清除 A=0 像素的隐藏 RGB，保留画布、半透明边缘和原稿。发生变化时 artifacts 返回项目内候选。",
   "pixel-repair": "只处理单帧。由 Agent 评估像素密度，grid.kind=detect 可用 full 或 fast，target 明确指定 width、height。只生成候选，不覆盖原稿。",
-  "frame-compare": "path 填项目内原版帧，preview 填同项目的预览帧，返回差异统计与 PNG 差值图。",
+  "frame-compare": "path 和 preview 填项目内两张 PNG 或两份 sim capture 的 manifest.json。region 可选 x、y、width、height。按相对 Tick 对齐，返回首个差异帧与范围。只看统计用 includeImage=false。",
 };
 interface VisualContract {
   readonly inputSchema: JsonSchemaType;

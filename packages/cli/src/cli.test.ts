@@ -80,6 +80,27 @@ async function writeOfficialCodeTable(root: string): Promise<void> {
   ]);
 }
 
+it("离线分页列出模拟器采集，损坏清单不影响其它记录", async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), "rwmod-captures-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await writeJsonFile(join(root, "rwmod.config.json"), createDefaultProjectConfig("captures"));
+  const list = async (...args: string[]) => parsedOutput(await capture(["sim", "capture-list", "--project", root, "--json", ...args]));
+  expect(await list()).toMatchObject({ data: { total: 0 } });
+  const screens = join(root, ".rwmod/simulator/screenshots");
+  expect(existsSync(screens)).toBe(false);
+  const id = "00000000-1111-2222-3333-444444444444";
+  await writeJsonFile(join(screens, id, "manifest.json"), { source: "engine", complete: true, triggerTick: 9,
+    trigger: { kind: "current" }, frames: [{}], offsets: [0], map: "a", seed: 1 });
+  await writeJsonFile(join(screens, id.replace("44", "55"), "manifest.json"), {});
+  await writeJsonFile(join(screens, "other", "manifest.json"), {});
+  expect(await list("--limit", "1")).toMatchObject({ data: { total: 2, count: 1, hasMore: true } });
+  expect(await list()).toMatchObject({ data: { items: expect.arrayContaining([
+    expect.objectContaining({ captureId: id, complete: true, triggerTick: 9, frameCount: 1 }),
+    expect.objectContaining({ complete: false, issue: expect.any(String) }),
+  ]) } });
+  expect(await list("--limit", "0")).toMatchObject({ ok: false });
+});
+
 it("中断清理时保留元数据相同但内容已变化的录制分段", async ({ onTestFinished }) => {
   const root = await mkdtemp(join(tmpdir(), "rwmod-run-resume-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));

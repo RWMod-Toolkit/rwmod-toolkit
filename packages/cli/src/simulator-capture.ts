@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { lstat, readdir } from "node:fs/promises";
+import { mapWithConcurrency } from "./simulator-runs.js";
 import {
   queueSimulatorAction, resolveWritableInsideRoot, SimulatorRemoteError, SimulatorScenarioError,
   untilSimulator, waitSimulatorStep, type SimulatorSession,
@@ -7,6 +9,50 @@ import {
 import { sha256 } from "@rwmod/schema";
 import { CliUsageError, integerOption, option, type ParsedArguments } from "./args.js";
 import { readJson, writeArtifact, writeCanonicalJson } from "./io.js";
+
+const screenshots = ".rwmod/simulator/screenshots";
+const captureIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu;
+
+export function captureManifest(name: string) {
+  return captureIdPattern.test(name) ? screenshots + "/" + name + "/manifest.json" : undefined;
+}
+
+export async function listCaptures(root: string, args: ParsedArguments) {
+  const limit = integerOption(args, "limit", 10, { min: 1, max: 50 });
+  const offset = integerOption(args, "offset", 0, { min: 0, max: 2147483647 });
+  const dir = await resolveWritableInsideRoot(root, screenshots);
+  const dirs = await readdir(dir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "ENOENT") throw e;
+    return [];
+  });
+  const ids = dirs.filter(d => d.isDirectory() && captureIdPattern.test(d.name)).map(d => d.name);
+  const files = await mapWithConcurrency(ids, 8, async captureId => {
+    const manifest = captureManifest(captureId)!;
+    const info = await lstat(join(root, manifest)).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "ENOENT") throw e;
+    });
+    return { captureId, manifest, updated: info?.mtimeMs ?? 0 };
+  });
+  const page = [...files].sort((a,b) => b.updated - a.updated || a.captureId.localeCompare(b.captureId)).slice(offset, offset + limit);
+  const items = await mapWithConcurrency(page, 8, async ({ captureId, manifest, updated }) => {
+    const base = { captureId, manifest, updatedAt: updated ? new Date(updated).toISOString() : null };
+    try {
+      const path = await resolveWritableInsideRoot(root, manifest);
+      const info = await lstat(path);
+      if (!info.isFile() || info.size > 4 * 1024 * 1024) throw new Error("清单必须是限额内的普通文件");
+      const m = await readJson(path) as { source: string; frames: unknown[]; complete: boolean; triggerTick: number;
+        trigger: { kind: string }; map: string; seed: number; offsets: number[] };
+      if (m?.source !== "engine" || !Array.isArray(m.frames) || !Array.isArray(m.offsets) || m.offsets.length > 32 ||
+          !m.offsets.every(Number.isSafeInteger) || typeof m.trigger?.kind !== "string" || !Number.isInteger(m.triggerTick) ||
+          typeof m.map !== "string" || !Number.isInteger(m.seed) || typeof m.complete !== "boolean") throw new Error("采集清单无效");
+      return { ...base, complete: m.complete && m.frames.length === m.offsets.length && m.frames.length > 0,
+        trigger: m.trigger.kind, triggerTick: m.triggerTick, map: m.map, seed: m.seed, offsets: m.offsets, frameCount: m.frames.length };
+    } catch (error) {
+      return { ...base, complete: false, issue: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  return { total: files.length, offset, count: items.length, hasMore: offset + items.length < files.length, items };
+}
 
 export async function captureSimulator(root: string, original: SimulatorSession, args: ParsedArguments) {
   const raw = option(args, "offsets") ?? "0,1,5,15";
@@ -59,7 +105,8 @@ export async function captureSimulator(root: string, original: SimulatorSession,
   }
   const { sessionId, projectHash, engineBuildHash } = session.registration;
   const { map, seed } = initial;
-  const directory = await resolveWritableInsideRoot(root, ".rwmod/simulator/screenshots/" + randomUUID());
+  const captureId = randomUUID();
+  const directory = await resolveWritableInsideRoot(root, screenshots + "/" + captureId);
   let lastPosition: { x: number; y: number } | undefined;
   async function samplePosition(id: string) {
     try {
@@ -135,7 +182,7 @@ export async function captureSimulator(root: string, original: SimulatorSession,
     const sheet = join(directory, "sheet.svg");
     await writeArtifact(sheet, `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.min(3, frames.length)*400}" height="${Math.ceil(frames.length/3)*260}"><rect width="100%" height="100%" fill="#15202b"/>${rows.join("")}</svg>`);
     await writeCanonicalJson(manifest, { ...metadata, frames, sheet: "sheet.svg", complete: true });
-    return { ...metadata, manifest, sheet, frames };
+    return { ...metadata, captureId, manifest, sheet, frames };
   } catch (error) {
     const cause = error instanceof Error ? error.message : String(error);
     const code = error instanceof SimulatorScenarioError ? error.code : "capture_failed";
