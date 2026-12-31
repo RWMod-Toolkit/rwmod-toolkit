@@ -233,7 +233,7 @@ node .\rwmod.mjs sim gui --project $mod --local-config $local --mod my-mod --jso
 
 ```powershell
 rwmod sim capture-list --project $mod --json
-rwmod sim capture-compare $beforeId $afterId --project $mod --region 360,180,480,270 --output .rwmod/visual-reviews/first.png --json
+rwmod sim capture-compare $beforeId $afterId --project $mod --region '360,180,480,270' --output .rwmod/visual-reviews/first.png --json
 ```
 
 比较前逐帧校验 PNG 哈希。`firstDifference` 是相对触发时刻的首个可比差异偏移，0 表示触发帧本身。`--region` 使用左上角起算的 x、y、宽、高，省略时比较整幅。缺帧或镜头、分辨率不同的偏移计入 `skipped`。没有可比差异时不生成 PNG，需结合 `compared`、`skipped` 和警告判断。画面变化可能来自界面或选中状态，不能据此推断逻辑回归。MCP 的 `visual_frame_compare` 可传两份项目内清单路径，单帧比较仍传两张 PNG。
