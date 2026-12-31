@@ -115,20 +115,20 @@ impl ParsedArgs {
 fn help_catalog() -> Value {
     json!({
         "search": { "usage": "rwmod search [query] [--query <text>] [--database <file>] [--status <status>] [--limit <1..50>] [--offset <n>]", "summary": "搜索 RWMod 规范事实。" },
-        "get": { "usage": "rwmod get [specId] [--spec-id <id>] [--database <file>]", "summary": "按稳定 ID 读取事实或证据。" },
+        "get": { "usage": "rwmod get [specId | --spec-id <id> | --evidence-id <id> | --fact-id <id>] [--database <file>] [--limit <1..50>] [--offset <n>]", "summary": "按稳定 ID 读取事实或证据。" },
         "kb check": { "usage": "rwmod kb check [--database <file>]", "summary": "检查只读知识库完整性、版本和记录统计。个人库与配方使用 node rwmod.mjs kb。" },
         "project init": { "usage": "rwmod project init [--project <path>] [--id <projectId>]", "summary": "创建项目配置，已有配置直接返回。" },
         "project batch": { "usage": "rwmod project batch --requests <file.json|-> [--project <path>]", "summary": "一次读取 1..32 个项目摘要、诊断、素材、有效值和引用请求。" },
         "project summary": { "usage": "rwmod project summary [--project <path>]", "summary": "并行扫描项目并返回哈希与统计摘要。" },
         "project scan": { "usage": "rwmod project scan [--project <path>]", "summary": "扫描项目并返回完整静态索引。" },
         "project diagnose": { "usage": "rwmod project diagnose [--project <path>] [--severity <level>] [--category <category>] [--code <code>] [--path <file>] [--engine-fatal <true|false>] [--summary] [--limit <1..50>] [--offset <n>]", "summary": "分页读取静态诊断，--summary 按严重度和诊断码汇总。" },
-        "project effective": { "usage": "rwmod project effective --path <ini> [--section <name>] [--project <path>]", "summary": "解析 copyFrom、all-units.template 与静态宏后的有效值。" },
-        "project refs": { "usage": "rwmod project refs [--project <path>] [--path <file>] [--target <text>] [--kind <kind>] [--include-external] [--limit <1..50>] [--offset <n>]", "summary": "查询符号和文件引用。" },
+        "project effective": { "usage": "rwmod project effective --path <ini> [--section <name>] [--sections-only | --full] [--project <path>]", "summary": "解析 copyFrom、all-units.template 与静态宏后的有效值。" },
+        "project refs": { "usage": "rwmod project refs [--project <path>] [--symbol-id <id>] [--direction <incoming|outgoing|both>] [--path <file>] [--target <text>] [--kind <kind>] [--include-external] [--limit <1..50>] [--offset <n>]", "summary": "查询符号和文件引用。" },
         "project assets": { "usage": "rwmod project assets [--project <path>] [--prefix <path>] [--query <text>] [--visual] [--duplicates] [--limit <1..50>] [--offset <n>]", "summary": "分页列出素材，--duplicates 按内容查重，--visual 附加图像尺寸和帧数。" },
         "project asset-visual": { "usage": "rwmod project asset-visual --path <asset> [--project <path>] [--tile-size <n>] [--global-scale <n>] [--max-references <1..1000>]", "summary": "检查指定素材的像素尺寸、图集帧数与各引用处显示尺寸。" },
         "project unit-actions": { "usage": "rwmod project unit-actions [--project <path>] [--path <ini> | --name <unit> | --symbol-id <id>] [--action <sel>] [--timing] [--limit <n>] [--offset <n>]", "summary": "查询单位的静态行动目录、可建造列表或自动触发定时分析。" },
         "project diff": { "usage": "rwmod project diff --before <path> [--project <path>]", "summary": "对比两个项目快照的文件、素材、符号、引用、诊断与有效继承属性差异。" },
-        "change plan": { "usage": "rwmod change plan --operations <json> --intent <text> [--project <path>] [--explicit-actions <a,b>] [--output <json>] [--preview-only]", "summary": "预演候选文件并校验知识约束与新增诊断，返回计划路径与哈希。" },
+        "change plan": { "usage": "rwmod change plan --operations <json> --intent <text> [--project <path>] [--explicit-action <a,b>] [--output <json>] [--preview-only] [--full-plan]", "summary": "预演候选文件并校验知识约束与新增诊断，返回计划路径与哈希。" },
         "change inspect": { "usage": "rwmod change inspect --plan <json> [--project <path>] [--path <file>] [--section <name>]", "summary": "查看变更计划的文件哈希、有效继承属性变化与诊断增减。" },
         "change apply": { "usage": "rwmod change apply --plan <json> [--project <path>] [--authorize-write <planHash>]", "summary": "校验计划、知识门禁和项目基线后事务式应用变更并创建历史快照。" },
         "history list": { "usage": "rwmod history list [--project <path>]", "summary": "列出受控变更历史事务。" },
@@ -479,29 +479,58 @@ fn project_path(args: &ParsedArgs) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn check_project_args(sub: Option<&str>, args: &ParsedArgs) -> Result<(), CliError> {
-    let (values, flags): (&[&str], &[&str]) = match sub {
-        Some("diagnose") => (&["path", "severity", "category", "engine-fatal", "code", "limit", "offset"], &["summary"]),
-        Some("assets") => (&["prefix", "query", "limit", "offset"], &["visual", "duplicates"]),
-        Some("refs") => (&["symbol-id", "direction", "target", "path", "kind", "limit", "offset"], &["include-external"]),
-        Some("effective") => (&["path", "section"], &["full", "sections-only"]),
-        Some("diff") => (&["before", "after"], &[]),
-        Some("batch") => (&["requests"], &[]),
-        Some("pack") => (&["output"], &[]),
+fn check_args(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<(), CliError> {
+    let (values, flags, max_pos): (&[&str], &[&str], usize) = match (command, sub) {
+        ("search", _) => (&["database", "query", "status", "limit", "offset"], &[], usize::MAX),
+        ("get", _) => (&["database", "spec-id", "evidence-id", "fact-id", "limit", "offset"], &[], 1),
+        ("kb", Some("check")) => (&["database"], &[], 0),
+        ("project", Some("init")) => (&["project", "id"], &[], 0),
+        ("project", Some("summary" | "scan")) | ("history" | "sim", Some("list")) => (&["project"], &[], 0),
+        ("project", Some("diagnose")) => (&["project", "path", "severity", "category", "engine-fatal", "code", "limit", "offset"], &["summary"], 0),
+        ("project", Some("assets")) => (&["project", "prefix", "query", "limit", "offset"], &["visual", "duplicates"], 0),
+        ("project", Some("refs")) => (&["project", "symbol-id", "direction", "target", "path", "kind", "limit", "offset"], &["include-external"], 0),
+        ("project", Some("effective")) => (&["project", "path", "section"], &["full", "sections-only"], 1),
+        ("project", Some("asset-visual")) => (&["project", "path", "tile-size", "global-scale", "max-references"], &[], 1),
+        ("project", Some("unit-actions")) if args.flags.contains("timing") => (
+            &["project", "path", "paths", "unit-name", "name", "symbol-id", "action", "limit", "offset"], &["timing", "full"], 0,
+        ),
+        ("project", Some("unit-actions")) => (
+            &["project", "path", "unit-name", "name", "symbol-id", "action", "kind", "search", "limit", "offset"], &["full"], 0,
+        ),
+        ("project", Some("diff")) => (&["project", "before", "after"], &[], 0),
+        ("project", Some("batch")) => (&["project", "requests"], &[], 0),
+        ("change", Some("plan")) => (&["project", "operations", "intent", "explicit-action", "output"], &["preview-only", "full-plan"], 0),
+        ("change", Some("inspect")) => (&["project", "plan", "path", "section"], &[], 0),
+        ("change", Some("apply")) => (&["project", "plan", "authorize-write"], &[], 0),
+        ("history", Some("restore")) => (&["project", "transaction-id"], &[], 0),
+        ("pack", _) => (&["project", "output"], &[], 0),
+        ("sim", Some("status")) => (&["project", "local-config"], &[], 0),
+        ("sim", Some("link")) => (&["local-config"], &[], 1),
+        ("sim", Some("source-link")) => (&["local-config", "dependency-id"], &[], 1),
+        ("mcp", Some("stdio")) => (&["config"], &[], 0),
         _ => return Ok(()),
     };
-    for name in args.options.keys() {
-        if name != "project" && !values.contains(&name.as_str()) {
-            return Err(CliError::Usage(format!("未知选项：--{name}")));
+    for (name, inputs) in &args.options {
+        if !values.contains(&name.as_str()) {
+            return Err(CliError::Usage(format!("未知选项或标志不接受值：--{name}")));
+        }
+        if inputs.iter().any(|v| v.trim().is_empty()) {
+            return Err(CliError::Usage(format!("选项缺少值：--{name}")));
+        }
+        let repeatable = name == "explicit-action"
+            || (name == "path" && sub == Some("unit-actions") && args.flags.contains("timing"));
+        if inputs.len() > 1 && !repeatable {
+            return Err(CliError::Usage(format!("选项重复：--{name}")));
         }
     }
     for name in &args.flags {
         if !flags.contains(&name.as_str()) {
-            return Err(CliError::Usage(format!("缺少参数或未知标志：--{name}")));
+            let reason = if values.contains(&name.as_str()) { "选项缺少值" } else { "未知标志" };
+            return Err(CliError::Usage(format!("{reason}：--{name}")));
         }
     }
-    if args.positionals.len() > usize::from(sub==Some("effective")) {
-        return Err(CliError::Usage("项目查询有多余的位置参数".into()));
+    if args.positionals.len() > max_pos {
+        return Err(CliError::Usage("命令有多余的位置参数".into()));
     }
     if args.opt("severity").is_some_and(|s| !matches!(s,"info"|"warning"|"error")) {
         return Err(CliError::Usage("--severity 必须为 info、warning、error".into()));
@@ -513,6 +542,7 @@ fn check_project_args(sub: Option<&str>, args: &ParsedArgs) -> Result<(), CliErr
 }
 
 fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value, CliError> {
+    check_args(command, sub, args)?;
     match command {
         "help" => {
             let catalog = help_catalog();
@@ -562,7 +592,6 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
             _ => Err(CliError::Usage("原生 kb 支持 check。个人库和配方请使用 node rwmod.mjs kb".to_string())),
         },
         "project" => {
-            check_project_args(sub, args)?;
             let proj = project_path(args);
             match sub {
                 Some("init") => {
@@ -728,14 +757,18 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                 Some("unit-actions") => {
                     let idx = scan_project(&proj, ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
+                    let paths = args.options.get("path").filter(|paths| paths.len() > 1);
                     let q = ProjectUnitActionsQuery {
-                        path: args.opt("path").map(str::to_string),
+                        path: args.opt("path").filter(|_| paths.is_none()).map(str::to_string),
                         unit_name: args.opt("unit-name").map(str::to_string),
                         name: args.opt("name").map(str::to_string),
                         symbol_id: args.opt("symbol-id").map(str::to_string),
                         action: args.opt("action").map(str::to_string),
                     };
                     if args.flags.contains("timing") {
+                        if args.opt("paths").is_some() && args.opt("path").is_some() {
+                            return Err(CliError::Usage("不能同时使用 --path 和 --paths".into()));
+                        }
                         let paths_opt: Option<Vec<String>> = args.opt("paths").map(|s| {
                             s.split(',')
                                 .map(str::trim)
@@ -743,12 +776,15 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                                 .map(str::to_string)
                                 .collect()
                         });
-                        let limit = args.opt_usize("limit", 20)?;
+                        let limit = args.opt_usize("limit", 10)?;
                         let offset = args.opt_usize("offset", 0)?;
+                        if !(1..=50).contains(&limit) || offset > i32::MAX as usize {
+                            return Err(CliError::Usage("行动计时查询需要 limit 1..50、offset 0..2147483647".into()));
+                        }
                         let raw_timing = query_project_action_timing(
                             &idx,
                             &q,
-                            paths_opt.as_deref(),
+                            paths.or(paths_opt.as_ref()).map(Vec::as_slice),
                             limit,
                             offset,
                         )
@@ -830,9 +866,9 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                     let idx = scan_project(&proj, ScanOptions::default())
                         .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
                     let mut metadata = BTreeMap::new();
-                    if let Some(ea) = args.opt("explicit-actions") {
-                        let list: Vec<String> = ea
-                            .split(',')
+                    if let Some(ea) = args.options.get("explicit-action") {
+                        let list: Vec<String> = ea.iter()
+                            .flat_map(|value| value.split(','))
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)
@@ -927,7 +963,6 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
             }
         }
         "pack" => {
-            check_project_args(Some("pack"), args)?;
             let proj = project_path(args);
             let res = pack_project(&proj, args.opt("output"))
                 .map_err(|e| CliError::Runtime(e.code().to_string(), e.to_string()))?;
@@ -1075,11 +1110,19 @@ fn main() -> ExitCode {
             eprintln!("错误 [RWMOD_CLI_USAGE]：mcp 仅支持 stdio 子命令");
             return ExitCode::from(2);
         }
+        if let Err(CliError::Usage(message)) = check_args(&command, sub.as_deref(), &parsed) {
+            eprintln!("错误 [RWMOD_CLI_USAGE]：{message}");
+            return ExitCode::from(2);
+        }
         let cfg = parsed
             .opt("config")
             .map(PathBuf::from)
-            .or_else(|| std::env::var("RWMOD_MCP_CONFIG").ok().map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("rwmod.mcp.json"));
+            .or_else(|| std::env::var("RWMOD_MCP_CONFIG").ok().map(PathBuf::from));
+        if let Some(path) = cfg.as_ref().filter(|path| !path.is_file()) {
+            eprintln!("错误 [RWMOD_MCP_ERROR]：MCP 配置文件不存在或无法打开：{}", path.display());
+            return ExitCode::FAILURE;
+        }
+        let cfg = cfg.unwrap_or_else(|| PathBuf::from("rwmod.mcp.json"));
         match McpServer::from_config_path(&cfg).and_then(|s| s.serve_stdio()) {
             Ok(()) => return ExitCode::SUCCESS,
             Err(e) => {
@@ -1150,5 +1193,36 @@ fn main() -> ExitCode {
             }
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_unsupported_or_incomplete_options_before_io() {
+        for (command, sub, raw) in [
+            ("change", Some("apply"), "--plan missing.json --dry-run"),
+            ("change", Some("apply"), "--plan missing.json --project="),
+            ("change", Some("plan"), "--preview-only=false"),
+            ("history", Some("restore"), "--transaction-id x --project"),
+            ("project", Some("init"), "--project a --project b"),
+            ("search", None, "maxHp --personal"),
+            ("pack", None, "--output"),
+        ] {
+            let args = ParsedArgs::parse(&raw.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+            assert!(matches!(check_args(command, sub, &args), Err(CliError::Usage(_))), "{raw}");
+        }
+        let mut timing = ParsedArgs::parse(&["--path".into(), "a.ini".into(), "--path".into(), "b.ini".into()]);
+        assert!(check_args("project", Some("unit-actions"), &timing).is_err());
+        timing.flags.insert("timing".into());
+        assert!(check_args("project", Some("unit-actions"), &timing).is_ok());
+        let actions = ParsedArgs::parse(&["--explicit-action".into(), "globalTemplate".into(), "--explicit-action".into(), "bulkRename".into()]);
+        assert!(check_args("change", Some("plan"), &actions).is_ok());
+        let args = ParsedArgs::parse(&["--config".into()]);
+        assert!(check_args("mcp", Some("stdio"), &args).is_err());
+        let args = ParsedArgs::parse(&["--full-plan".into(), "--preview-only".into()]);
+        assert!(check_args("change", Some("plan"), &args).is_ok());
     }
 }

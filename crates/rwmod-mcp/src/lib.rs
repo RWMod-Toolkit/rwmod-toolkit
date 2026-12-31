@@ -2,7 +2,8 @@
 
 use rwmod_core::{
     apply_change_plan, describe_asset_visual, inspect_change_plan, prepare_change_plan,
-    query_project_action_timing, query_project_unit_actions, resolve_effective, scan_project,
+    query_project_action_timing, query_project_unit_actions, resolve_effective, scan_loaded,
+    load_project_config, LoadProjectConfigOptions, LoadedProjectConfig, ProjectIndex, ScanMode,
     ApplyChangeResult, EffectiveIndex, EffectiveLookups, ProjectUnitActionsQuery, ScanOptions,
     DEFAULT_TILE_SIZE_PX,
 };
@@ -48,6 +49,25 @@ pub struct McpConfig {
     pub projects: Vec<McpProjectEntry>,
 }
 
+impl McpConfig {
+    fn project_paths(&self, base: &Path) -> Result<HashMap<String, PathBuf>, McpError> {
+        if self.schema_version != rwmod_schema::SCHEMA_VERSION {
+            return Err(McpError::Message(format!("不支持的 MCP 配置版本：{}", self.schema_version)));
+        }
+        let mut paths = HashMap::new();
+        for entry in &self.projects {
+            let id = &entry.project_id;
+            if !rwmod_schema::is_valid_project_id(id) || entry.config_path.trim().is_empty() {
+                return Err(McpError::Message(format!("MCP 白名单项目或路径无效：{id}")));
+            }
+            if paths.insert(id.clone(), base.join(&entry.config_path)).is_some() {
+                return Err(McpError::Message(format!("MCP 项目白名单中存在重复 projectId：{id}")));
+            }
+        }
+        Ok(paths)
+    }
+}
+
 pub struct McpServer {
     projects: HashMap<String, PathBuf>,
     knowledge_db: Option<PathBuf>,
@@ -72,11 +92,7 @@ impl McpServer {
                 )
             } else {
                 let cfg: McpConfig = serde_json::from_str(text)?;
-                let projects = cfg
-                    .projects
-                    .into_iter()
-                    .map(|entry| (entry.project_id, base_dir.join(entry.config_path)))
-                    .collect();
+                let projects = cfg.project_paths(&base_dir)?;
                 (projects, cfg.knowledge_database)
             }
         } else {
@@ -107,14 +123,26 @@ impl McpServer {
         Ok(KnowledgeStore::open(db)?)
     }
 
-    fn resolve_project(&self, project_id: &str) -> Result<&PathBuf, McpError> {
-        self.projects.get(project_id).ok_or_else(|| {
+    fn resolve_project(&self, project_id: &str) -> Result<LoadedProjectConfig, McpError> {
+        let path = self.projects.get(project_id).ok_or_else(|| {
             McpError::Message(format!("项目不在 MCP 白名单中：{project_id}"))
-        })
+        })?;
+        // 每次调用重新核对登记的配置，避免目录被替换或错误回退到父项目。
+        let loaded = load_project_config(path, LoadProjectConfigOptions {
+            allow_missing: false,
+            search_parents: false,
+        })?;
+        check_project_id(project_id, &loaded.config.project_id)?;
+        Ok(loaded)
+    }
+
+    fn scan_project(&self, project_id: &str, options: ScanOptions) -> Result<ProjectIndex, McpError> {
+        let loaded = self.resolve_project(project_id)?;
+        Ok(scan_loaded(loaded, options, None, ScanMode::Full, None)?.0)
     }
 
     pub fn tool_definitions(&self) -> Value {
-        json!([
+        let mut tools = json!([
             {
                 "name": "search_knowledge",
                 "description": "在只读 SQLite FTS5 知识库中检索 RWMod 属性与规范事实。",
@@ -285,6 +313,7 @@ impl McpServer {
                         "projectId": { "type": "string" },
                         "path": { "type": "string" },
                         "unitName": { "type": "string" },
+                        "name": { "type": "string" },
                         "symbolId": { "type": "string" },
                         "action": { "type": "string" },
                         "kind": { "type": "string", "enum": ["action", "hiddenAction", "build"] },
@@ -337,9 +366,9 @@ impl McpServer {
                     "type": "object",
                     "properties": {
                         "projectId": { "type": "string" },
-                        "prefix": { "type": "string" },
+                        "pathPrefix": { "type": "string", "maxLength": 4096 },
                         "query": { "type": "string" },
-                        "visual": { "type": "boolean" },
+                        "includeVisual": { "type": "boolean" },
                         "duplicates": { "type": "boolean" },
                         "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
                         "offset": { "type": "integer", "minimum": 0 }
@@ -347,10 +376,49 @@ impl McpServer {
                     "required": ["projectId"]
                 }
             }
-        ])
+        ]);
+        for tool in tools.as_array_mut().unwrap() {
+            tool["inputSchema"]["additionalProperties"] = json!(false);
+        }
+        tools
+    }
+
+    fn check_input(&self, name: &str, args: &Value) -> Result<(), McpError> {
+        static DEFINITIONS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        let tools = DEFINITIONS.get_or_init(|| self.tool_definitions());
+        let tool = tools.as_array().unwrap().iter()
+            .find(|tool| tool["name"] == name)
+            .ok_or_else(|| McpError::Message(format!("未知 MCP 工具：{name}")))?;
+        let schema = &tool["inputSchema"];
+        let fields = args.as_object().ok_or_else(|| McpError::Message("工具参数必须是对象".into()))?;
+        for key in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            if !fields.contains_key(key) {
+                return Err(McpError::Message(format!("缺少 {key} 参数")));
+            }
+        }
+        for (key, value) in fields {
+            let rule = schema["properties"].get(key)
+                .ok_or_else(|| McpError::Message(format!("{name} 不接受参数 {key}")))?;
+            let valid = match rule["type"].as_str() {
+                Some("string") => value.as_str().is_some_and(|s| !s.trim().is_empty() &&
+                    rule["maxLength"].as_u64().is_none_or(|max| s.encode_utf16().count() <= max as usize)),
+                Some("integer") => value.as_u64().is_some_and(|n| n >= rule["minimum"].as_u64().unwrap_or(0)
+                    && n <= rule["maximum"].as_u64().unwrap_or(i32::MAX as u64)),
+                Some("number") => value.is_number(),
+                Some("boolean") => value.is_boolean(),
+                Some("array") => value.is_array(),
+                Some("object") => value.is_object(),
+                _ => true,
+            };
+            if !valid || rule["enum"].as_array().is_some_and(|values| !values.contains(value)) {
+                return Err(McpError::Message(format!("{name} 参数无效：{key}")));
+            }
+        }
+        Ok(())
     }
 
     pub fn call_tool(&self, name: &str, args: &Value) -> Result<Value, McpError> {
+        self.check_input(name, args)?;
         match name {
             "search_knowledge" | "get_fact" | "get_evidence" | "list_knowledge_sources" | "compare_knowledge_sources" => {
                 let mut request = args.clone();
@@ -371,8 +439,7 @@ impl McpServer {
             }
             "project_summary" | "project_batch" | "project_diagnose" | "list_assets" | "find_references" | "inspect_symbol" => {
                 let pid = args["projectId"].as_str().ok_or_else(||McpError::Message("缺少 projectId 参数".into()))?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
-                if idx.config.project_id!=pid {return Err(McpError::Message("项目标识与白名单不一致".into()));}
+                let idx = self.scan_project(pid, ScanOptions::default())?;
                 Ok(match name {
                     "project_summary" => {
                         let mut result=rwmod_core::project_summary(&idx);
@@ -382,7 +449,7 @@ impl McpServer {
                     }
                     "project_batch"=>rwmod_core::query_batch(&idx,&args["requests"])?,
                     "project_diagnose"=>rwmod_core::query_diagnostics(&idx,serde_json::from_value(args.clone())?)?,
-                    "list_assets"=>rwmod_core::query_assets(&idx,serde_json::from_value(args.clone())?)?,
+                    "list_assets" => rwmod_core::query_assets(&idx, asset_query(args)?)?,
                     "find_references"=>rwmod_core::ReferencePages::default().query(&idx,serde_json::from_value(args.clone())?)?,
                     _=>rwmod_core::query_symbols(&idx,serde_json::from_value(args.clone())?)?,
                 })
@@ -402,8 +469,8 @@ impl McpServer {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let full = args.get("full").and_then(Value::as_bool).unwrap_or(false);
-                let idx = scan_project(
-                    self.resolve_project(pid)?,
+                let idx = self.scan_project(
+                    pid,
                     ScanOptions {
                         include_orphan_asset_diagnostics: false,
                     },
@@ -505,7 +572,7 @@ impl McpServer {
                         .cloned()
                         .ok_or_else(|| McpError::Message("缺少 operations 参数".to_string()))?,
                 )?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
+                let idx = self.scan_project(pid, ScanOptions::default())?;
                 let mut metadata = BTreeMap::new();
                 if let Some(ea) = args.get("explicitActions").filter(|v| v.is_array()) {
                     metadata.insert("explicitActions".to_string(), ea.clone());
@@ -523,7 +590,7 @@ impl McpServer {
                         .cloned()
                         .ok_or_else(|| McpError::Message("缺少 plan 参数".to_string()))?,
                 )?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
+                let idx = self.scan_project(pid, ScanOptions::default())?;
                 Ok(inspect_change_plan(
                     &idx,
                     &plan,
@@ -542,7 +609,9 @@ impl McpServer {
                         .ok_or_else(|| McpError::Message("缺少 plan 参数".to_string()))?,
                 )?;
                 let auth = args.get("authorizedPlanHash").and_then(Value::as_str);
-                let res = apply_change_plan(self.resolve_project(pid)?, &plan, auth)?;
+                check_project_id(pid, &plan.project_id)?;
+                let loaded = self.resolve_project(pid)?;
+                let res = apply_change_plan(&loaded.config_path, &plan, auth)?;
                 if !res.applied {
                     return Err(McpError::ChangeApply(res));
                 }
@@ -553,7 +622,7 @@ impl McpServer {
                     .get("projectId")
                     .and_then(Value::as_str)
                     .ok_or_else(|| McpError::Message("缺少 projectId 参数".to_string()))?;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
+                let idx = self.scan_project(pid, ScanOptions::default())?;
                 let q = ProjectUnitActionsQuery {
                     path: args.get("path").and_then(Value::as_str).map(str::to_string),
                     unit_name: args
@@ -695,7 +764,7 @@ impl McpServer {
                     .get("maxReferences")
                     .and_then(Value::as_u64)
                     .unwrap_or(20) as usize;
-                let idx = scan_project(self.resolve_project(pid)?, ScanOptions::default())?;
+                let idx = self.scan_project(pid, ScanOptions::default())?;
                 Ok(describe_asset_visual(
                     &idx,
                     path,
@@ -811,6 +880,22 @@ impl McpServer {
     }
 }
 
+fn check_project_id(requested: &str, actual: &str) -> Result<(), McpError> {
+    if requested != actual {
+        return Err(McpError::Message(format!("项目标识与白名单不一致：请求 {requested}，实际 {actual}")));
+    }
+    Ok(())
+}
+
+fn asset_query(args: &Value) -> Result<rwmod_core::AssetQuery, McpError> {
+    Ok(rwmod_core::AssetQuery {
+        prefix: args["pathPrefix"].as_str().map(str::to_owned),
+        visual: args["includeVisual"] == true,
+        limit: Some(args["limit"].as_u64().unwrap_or(10) as usize),
+        ..serde_json::from_value(args.clone())?
+    })
+}
+
 fn summarize_mcp_result(tool_name: &str, structured: &Value) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(obj) = structured.as_object() {
@@ -868,6 +953,32 @@ fn summarize_mcp_result(tool_name: &str, structured: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_and_mismatched_project_ids_are_rejected() {
+        let config: McpConfig = serde_json::from_value(json!({
+            "schemaVersion": rwmod_schema::SCHEMA_VERSION,
+            "projects": [{"projectId":"a","configPath":"a.json"},{"projectId":"a","configPath":"b.json"}]
+        })).unwrap();
+        assert!(config.project_paths(Path::new(".")).is_err());
+        assert!(check_project_id("a", "b").is_err());
+        assert!(check_project_id("a", "a").is_ok());
+    }
+
+    #[test]
+    fn mcp_asset_filters_and_write_arguments_are_strict() {
+        let server = McpServer { projects: HashMap::new(), knowledge_db: None };
+        let args = json!({"projectId":"test","pathPrefix":"素材/","includeVisual":true,"duplicates":true});
+        server.check_input("list_assets", &args).unwrap();
+        let query = asset_query(&args).unwrap();
+        assert_eq!(query.prefix.as_deref(), Some("素材/"));
+        assert!(query.visual && query.duplicates);
+        assert_eq!(query.limit, Some(10));
+        assert!(server.check_input("list_assets", &json!({"projectId":"test","prefix":"bad"})).is_err());
+        assert!(server.check_input("list_assets", &json!({"projectId":"test","includeVisual":"true"})).is_err());
+        assert!(server.check_input("apply_change_plan", &json!({"projectId":"test","plan":{},"dryRun":true})).is_err());
+        assert!(server.check_input("apply_change_plan", &json!({"projectId":"test"})).is_err());
+    }
 
     #[test]
     fn mcp_initialize_and_tools_list() {
