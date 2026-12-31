@@ -166,5 +166,5 @@ jobs:
             fi
           else
             gh release delete test --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes >/dev/null 2>&1 || true
-            gh release create test "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "rwmod-toolkit 测试发行版" --notes "由 main 分支提交 $GITHUB_SHA 的 CI 自动构建。" --prerelease
+            gh release create test "${assets[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "rwmod-toolkit 测试发行版" --notes "此版本非正式发布版，由 main 分支提交 (${GITHUB_SHA:0:7}) 的 CI 自动构建，如需求稳定请下载绿色标签的正式发行版" --prerelease
           fi
