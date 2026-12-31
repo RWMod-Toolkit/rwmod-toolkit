@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { open, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
+  profileSimulator, breakSimulator, balanceSimulator, replaySimulator,
   readSimulatorBatch, simulatorProjection, simulatorAudio, readSimulatorEventChain,
   defaultSimulatorLocalConfigPath,
   getSimulatorLocalStatus,
@@ -194,6 +195,8 @@ export interface SimulatorMcpArtifact {
 }
 
 export interface SimulatorMcpRuntime {
+  balance?(input: unknown, timeoutMs: number, signal: AbortSignal): Promise<unknown>;
+  replay?(input: unknown): Promise<unknown>;
   readChain?(query: SimulatorEventChainQuery): Promise<unknown>;
   readBatch?(batchId: string, offset: number, limit: number): Promise<unknown>;
   audio?(sessionId: string, payload: unknown, timeoutMs: number, signal: AbortSignal): ReturnType<typeof simulatorAudio>;
@@ -297,6 +300,8 @@ export function createLocalSimulatorMcpRuntime(
   const project = resolve(projectInput);
   const registration = (sessionId: string) => readSimulatorSession(project, sessionId);
   return {
+    balance: (input, timeoutMs, signal) => balanceSimulator(project, localConfigPath, input, timeoutMs, signal),
+    replay: input => replaySimulator(project, input),
     gui: (options) => startSimulatorGui(project, { ...options, localConfigPath }),
     start: (options) => startSimulatorSession(project, { ...options, localConfigPath }),
     list: () => listSimulatorSessions(project),
@@ -448,6 +453,49 @@ export function createSimulatorMcpServer(
     sessionId,
     execute: (op, payload, opts) => runtime.execute(sessionId, op, payload, opts),
   });
+  const battleFields = {
+    ticks: z.number().int().min(1).max(36000).optional(),
+    timeoutMs: z.number().int().min(1000).max(3600000).default(60000),
+  };
+  const liveBattle = { ...battleFields, sessionId: SessionIdSchema, unitId: UnitIdSchema.optional() };
+  const battleName = z.string().trim().min(1).max(512);
+  const pageLimit = z.number().int().min(1).max(100).optional();
+  server.registerTool("sim_profile", {
+    title: "采样战斗性能", description: "暂停的无头会话推进指定 Tick，按耗时分别列出单位更新、自动条件和自定义行动。嵌套时间不可相加。",
+    inputSchema: z.object({ ...liveBattle, limit: pageLimit }).strict(), outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, ({ sessionId, timeoutMs, ...input }, request) =>
+    execute(() => profileSimulator(live(sessionId), input, timeoutMs, request.mcpReq.signal), request.mcpReq.signal));
+
+  server.registerTool("sim_break", {
+    title: "运行到事件断点", description: "从暂停状态推进直到命中或到达步数上限。指定 death、resource、action、event 中的一种，前两种须传 unitId。命中后停在该 Tick 边界。",
+    inputSchema: z.object({ ...liveBattle, death: z.literal(true).optional(), resource: battleName.optional(),
+      action: battleName.optional(), event: battleName.max(256).optional() }).strict(),
+    outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, ({ sessionId, timeoutMs, ...input }, request) =>
+    execute(() => breakSimulator(live(sessionId), input, timeoutMs, request.mcpReq.signal), request.mcpReq.signal));
+
+  server.registerTool("sim_balance", {
+    title: "批量对战", description: "每局启动并关闭独立无头会话，同种子交换站位，统计胜率、伤害、各造价资源对应的伤害和队伍资金变化。record=true 保存事件回放。",
+    inputSchema: z.object({ ...battleFields, left: battleName, right: battleName, rounds: z.number().int().min(1).max(50).optional(),
+      seed: z.number().int().optional(), map: z.string().min(1).max(4096).optional(), x: z.number().nonnegative().optional(),
+      y: z.number().nonnegative().optional(), distance: z.number().positive().optional(), record: z.boolean().optional() }).strict(),
+    outputSchema: JsonOutputSchema, annotations: MutatingAnnotations,
+  }, ({ timeoutMs, ...input }, request) => execute(() => {
+    if (!runtime.balance) throw new Error("需要绑定仿真项目");
+    return runtime.balance(input, timeoutMs, request.mcpReq.signal);
+  }, request.mcpReq.signal));
+
+  const replayId = z.string().min(1).max(255);
+  const tick = z.number().int().nonnegative().optional();
+  server.registerTool("sim_replay", {
+    title: "回放战斗或对照录制", description: "分页回看绑定项目的场景或对战记录，传 against 对齐 epoch 与 Tick，在完整筛选范围内查找首项差异。html=true 导出离线战术回放页。",
+    inputSchema: z.object({ runId: replayId, against: replayId.optional(), html: z.boolean().optional(), fromTick: tick, toTick: tick, epoch: tick,
+      offset: tick, limit: pageLimit }).strict(), outputSchema: JsonOutputSchema, annotations: SessionAnnotations,
+  }, (input, request) => execute(() => {
+    if (!runtime.replay) throw new Error("需要绑定仿真项目");
+    return runtime.replay(input);
+  }, request.mcpReq.signal));
+
   const selectorFields = {
     unitId: UnitIdSchema.optional(), teamId: z.number().int().min(-1).max(99).optional(),
     unitType: z.string().optional(), tags: z.array(z.string()).optional(),
@@ -682,7 +730,7 @@ export function createSimulatorMcpServer(
 
   server.registerTool("sim_spawn", {
     title: "放置仿真单位",
-    description: "在有头仿真窗口中按单位类型、队伍和世界坐标实时放置单位。",
+    description: "在无头或 GUI 会话中按单位类型、队伍和世界坐标放置单位。",
     inputSchema: z.object({
       sessionId: SessionIdSchema,
       unitType: z.string().min(1).max(512),

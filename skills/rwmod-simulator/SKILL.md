@@ -56,4 +56,4 @@ GUI 优先用单位与动作 ID，列表按 offset、limit 翻页。用 `sim_scr
 
 清理仿真缓存或废弃会话前先运行 `sim list` 并停止活动会话。运行记录用 `sim run-clean` 清理，`sim run-pin <记录文件名> --pinned true` 固定需要保留的证据；可删除已确认失效的会话登记和模拟器 `build` 产物；不要把整个 `.rwmod` 当缓存删除，尤其保留 `.rwmod/history`。精确目标和可恢复性按主 `rwmod` Skill 的“安全清理”处理。
 
-命令参数见 [仿真 CLI](references/cli.md)。
+性能采样、事件断点、换边对战和回放用 sim profile、break、balance、replay。参数见 [仿真 CLI](references/cli.md)。

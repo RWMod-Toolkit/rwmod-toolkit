@@ -88,6 +88,35 @@ node .\rwmod.mjs sim run tests/simulator/smoke.rwsim.json --project F:\path\to\m
 
 用户要求清理时，运行 `sim run-clean --project <项目>` 返回清理、固定和保留字节数；用 `sim run-pin <run-*.json> --pinned true|false --project <项目>` 控制证据保留。先用 `sim list` 停止活动会话，再按需清理精确的失效会话登记或构建产物。不要删除 `.rwmod/history`、模组源码、素材或配置；废弃目录只有在确认不含这些内容后才可移除。
 
+## 性能分析、断点、批量对战与回放
+
+使用支持 `battle_probe` 的模拟器和完整工具包。以下示例从已初始化的项目根运行。多会话时为实时操作加 `--session <id>`。自定义来源映射在启动和批量对战时传 `--local-config <文件>`。
+
+```powershell
+rwmod sim start --start-paused --seed 41 --json
+rwmod sim spawn tank --team 0 --x 420 --y 500 --json
+rwmod sim profile --ticks 120 --limit 8 --json
+rwmod sim break --event state.delta --ticks 10 --json
+rwmod sim stop
+```
+
+- 采样与断点会推进已暂停的无头会话，完成后停在 Tick 边界。单次最多 36000 Tick。有未完成步进或事件积压时先处理。超时后检查 `sim status`，已推进的 Tick 不会回滚。
+- `profile` 可用 `--unit-id` 限定目标。`unit`、`autoTrigger`、`action` 按总耗时排序，`frequentActions` 按调用次数排序。自动条件的 `matched` 为判真次数。计时单位是纳秒，包含子调用，不能相加。先预热再重复采样，检查 `truncated`。
+- `break` 四选一。用 `--unit-id <id> --death` 观察死亡或移除，`--unit-id <id> --resource <资源名>` 检查每个 Tick 结束时相对初值的净变化。同 Tick 内改回初值不会命中。`--action <声明节名或行动ID>` 在执行条件通过后命中，`--event <事件类型>` 匹配记录，两者均可按单位过滤。检查 `reason` 和 `hit`，`limit` 表示本次未命中。
+
+```powershell
+$r = rwmod sim balance --left tank --right heavyTank --seed 41 --rounds 2 --ticks 900 --record --json | ConvertFrom-Json
+$a = $r.data.trials[0].runId
+$b = $r.data.trials[1].runId
+rwmod sim replay $a --against $b --html --limit 1 --json
+```
+
+- 每局独立启动，默认中心 `--x 500 --y 500`、间距 `--distance 160`。选择可通行、少干扰的地图区域。按原始左右单位统计，第二局交换队伍和站位，每两局后种子加一。支持 1 至 50 局，奇数时最后一局没有配对。胜率分母为总局数，同归于尽与到时均存活分别计入 `draws` 与 `timeouts`。
+- `damage` 只归属本体直接对对手造成的生命与护盾实际损失。召唤物和环境伤害可能计入目标总承伤 `incoming`。按每种正造价资源分别计算 `damagePerUnit`。队伍资金净变化还会受地图经济影响。
+- `--record` 保存到项目的 `.rwmod/simulator/battles/`，每局最多 50000 条事件、64 MiB 原始数据。`replay` 也接受有完整事件分段的 `run-*.json`。按 `--epoch`、`--from-tick` 和 `--to-tick` 选择区间，两端均包含。分页只限制明细，`firstDifference` 和离线页覆盖整个选区。先看 `inputDifferences`，换边本身就会产生差异。回放只比较已录制的行为和状态，无法证明未记录的内部变量一致。
+- `--html` 返回 `htmlPath`，离线打开可播放、拖动时间轴或跳到首个差异。页面含地图名、单位与事件信息，分享前核对内容。
+- 单项目仿真 MCP 由 `rwmod mcp simulator --project <项目>` 启动。使用 `sim_profile`、`sim_break`、`sim_balance`、`sim_replay`。实时请求携带 `sessionId`，参数使用驼峰命名，例如 `{"sessionId":"…","unitId":"9","death":true,"ticks":900}`，离线导出传 `{"runId":"…","against":"…","html":true}`。
+
 ## 平衡复核
 
 先用 `sim scenario-check <场景路径>... --project <项目> --json` 核对合法目录、JSON 和字段。该命令不启动引擎，不写运行记录。房间参数按 CLI、场景、项目默认值的顺序取值。基线取证和正式回归分目录管理。

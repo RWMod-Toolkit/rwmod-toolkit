@@ -257,6 +257,14 @@ rwmod sim capture-compare $beforeId $afterId --project $mod --region '360,180,48
 
 搭配模拟器 v0.7.0，GUI 可用 `sim control fastForward 5` 和 `sim control restoreSpeed` 切换并恢复倍速。用 `sim opening` 比较两次开局，批次查看 `evidenceSummary`。调试子动作可用 `sim trigger-action <单位ID> <行动名> --mode conditional` 核对顶层条件，该操作仍绕过付费与入队。正式玩法验证应通过玩家操作入口。
 
+### 对战调试与离线回放
+
+完整工具包配合支持 `battle_probe` 的模拟器，可以从暂停的无头会话执行 `sim profile --ticks 120`，按单位、自动条件和自定义行动查耗时。用 `sim break --unit-id 9 --death --ticks 900` 停在目标死亡的 Tick，也能按资源变化、行动或事件类型暂停。
+
+在已初始化的项目根运行 `rwmod sim balance --left tank --right heavyTank --rounds 2 --ticks 900 --record --json`。同一种子交换站位，输出胜率、伤害、承伤和每种造价资源的伤害效率。使用返回的两个录制名运行 `rwmod sim replay <A> --against <B> --html --json`，打开 `htmlPath` 查看双局时间轴。换边会改变开局，验证修改前后行为时应保持地图、种子与站位一致。
+
+用 `rwmod mcp simulator --project <项目>` 启动独立的单项目仿真服务，调用 `sim_profile`、`sim_break`、`sim_balance`、`sim_replay`。详见[使用示例与统计口径](skills/rwmod-simulator/references/cli.md#性能分析断点批量对战与回放)。
+
 ### 后台操作模拟器
 
 使用带窗口控制接口的模拟器启动 GUI 后，`sim screenshot` 直接抓取游戏渲染帧，输出路径在项目的 `.rwmod/simulator/screenshots/`。MCP 的 `sim_screenshot` 直接返回 PNG。拿到画面后，按左上角原点的像素坐标调用 `sim click <x> <y>` 或 `sim scroll <x> <y> <steps>`，也可使用 `sim_click`、`sim_scroll`。点击和滚动经游戏内部事件处理，不要求把窗口切到前台。

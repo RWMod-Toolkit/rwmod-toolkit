@@ -11,6 +11,7 @@ import { mkdir, readFile, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  balanceSimulator, breakSimulator, profileSimulator, replaySimulator,
   inspectSimulator, queueSimulatorAction, untilSimulator, waitSimulatorStep,
   simulatorAudio, saveSimulatorBatch, readSimulatorBatch, simulatorProjection,
   initializeProjectConfig,
@@ -606,6 +607,43 @@ export async function runSimulatorCommand(
     return openSimulatorSession(await targetSimulatorSession(arguments_)).execute("unit", payload, {
       timeoutMs: integerOption(arguments_, "timeout-ms", 5_000, { min: 100, max: 60_000 }),
     });
+  }
+
+  if (["profile", "break", "balance", "replay"].includes(subcommand ?? "")) {
+    const project = resolve(option(arguments_, "project") ?? process.cwd());
+    const text = (key: string) => option(arguments_, key);
+    const numeric = (key: string) => text(key) === undefined ? undefined : requiredFiniteOption(arguments_, key);
+    for (const [key, values] of arguments_.options) {
+      if (values.length !== 1 || !values[0]?.trim()) throw new CliUsageError("--" + key + " 需要一个非空值");
+    }
+    if (subcommand === "replay") {
+      assertNoUnknownOptions(arguments_, ["project", "against", "from-tick", "to-tick", "epoch", "limit", "offset"], ["html"]);
+      const [runId] = requirePositionals(arguments_, 1, "sim replay <录制名> [--against <录制名>]");
+      return replaySimulator(project, { runId, html: arguments_.flags.has("html"), against: text("against"), fromTick: numeric("from-tick"),
+        toTick: numeric("to-tick"), epoch: numeric("epoch"), limit: numeric("limit"), offset: numeric("offset") });
+    }
+    requirePositionals(arguments_, 0, "sim " + subcommand + " 不接受位置参数");
+    const timeout = integerOption(arguments_, "timeout-ms", 60000, { min: 1000, max: 3600000 });
+    const common = ["project", "timeout-ms", "ticks"];
+    const ticks = numeric("ticks");
+    if (subcommand === "balance") {
+      assertNoUnknownOptions(arguments_, [...common, "local-config", "map", "seed", "left", "right", "rounds", "x", "y", "distance"], ["record"]);
+      return balanceSimulator(project, localConfigPath(arguments_), {
+        ticks, left: requiredOption(arguments_, "left"), right: requiredOption(arguments_, "right"),
+        rounds: numeric("rounds"), x: numeric("x"), y: numeric("y"), distance: numeric("distance"),
+        seed: numeric("seed"), map: text("map"), record: arguments_.flags.has("record"),
+      }, timeout);
+    }
+    common.push("session", "unit-id");
+    const unitId = text("unit-id");
+    if (subcommand === "profile") {
+      assertNoUnknownOptions(arguments_, [...common, "limit"]);
+      return profileSimulator(openSimulatorSession(await targetSimulatorSession(arguments_)), { ticks, unitId, limit: numeric("limit") }, timeout);
+    }
+    assertNoUnknownOptions(arguments_, [...common, "action", "event", "resource"], ["death"]);
+    return breakSimulator(openSimulatorSession(await targetSimulatorSession(arguments_)), {
+      ticks, unitId, death: arguments_.flags.has("death") || undefined, action: text("action"), event: text("event"), resource: text("resource"),
+    }, timeout);
   }
 
   if (subcommand === "capture-list") {
@@ -1631,5 +1669,5 @@ export async function runSimulatorCommand(
     return report;
   }
 
-  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、audio、state、query、spawn、unit、units、screenshot、capture、capture-list、capture-compare、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、batch-read、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、tick-metrics 或 verify");
+  throw new CliUsageError("sim 子命令必须是 id-domains、init、link、source-link、status、start、gui、list、stop、control、until、inspect、audio、state、query、spawn、unit、units、screenshot、capture、capture-list、capture-compare、click、scroll、unit-actions、unit-runtime、projectiles、effects、events、trace、queue-action、complete-action、select-unit、center-camera、position-action、kill、set-unit、trigger-action、resource、memory、team-tag、unit-tag、freeze-ai、reload-units、quick-reload、sync、run、batch-read、recommend、run-list、run-clean、run-pin、run-read、opening、run-compare、scenario-check、scenario-import、profile、break、balance、replay、tick-metrics 或 verify");
 }

@@ -115,13 +115,14 @@ async function dispatch(parsed: ParsedCommand, streams: CliStreams): Promise<unk
 }
 
 async function runMcp(parsed: ParsedCommand): Promise<void> {
-  if (parsed.subcommand !== "stdio") throw new CliUsageError("mcp 仅支持 stdio 子命令");
-  assertNoUnknownOptions(parsed.arguments, ["config"]);
-  const configPath = resolve(
-    option(parsed.arguments, "config") ?? process.env["RWMOD_MCP_CONFIG"] ?? "rwmod.mcp.json",
-  );
-  const { serveRwmodStdio } = await import("@rwmod/mcp");
-  const handle = await serveRwmodStdio(configPath);
+  const simulator = parsed.subcommand === "simulator";
+  if (!simulator && parsed.subcommand !== "stdio") throw new CliUsageError("mcp 支持 stdio 或 simulator");
+  assertNoUnknownOptions(parsed.arguments, simulator ? ["project", "local-config"] : ["config"]);
+  if (parsed.arguments.positionals.length) throw new CliUsageError("mcp 不接受位置参数");
+  const { serveRwmodStdio, serveSimulatorStdio } = await import("@rwmod/mcp");
+  const handle = simulator
+    ? serveSimulatorStdio(resolve(option(parsed.arguments, "project") ?? "."), option(parsed.arguments, "local-config"))
+    : await serveRwmodStdio(resolve(option(parsed.arguments, "config") ?? process.env["RWMOD_MCP_CONFIG"] ?? "rwmod.mcp.json"));
   await new Promise<void>((finish) => {
     let completed = false;
     const done = (): void => {
