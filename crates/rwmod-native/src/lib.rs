@@ -247,6 +247,7 @@ impl NativeProject {
         let i = &self.index;
         let value = match kind.as_str() {
             "summary" => return Ok(core::project_summary(i).to_string()),
+            "impact" => core::query_impact(i, &serde_json::from_str(&args).map_err(error)?),
             "symbols" => core::query_symbols(i, serde_json::from_str(&args).map_err(error)?),
             "references" => self
                 .pages

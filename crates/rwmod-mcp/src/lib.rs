@@ -205,10 +205,22 @@ impl McpServer {
                 }
             },
             {
-                "name": "project_batch",
-                "description": "在同一份 Rust 快照上按顺序读取 summary、effective、assets、references 和 diagnostics。",
+                "name": "project_impact",
+                "description": "反查配置声明在可加载单位中的有效值、覆盖来源和 IGNORE。重复声明须提供行号。",
                 "inputSchema": {
-                    "type":"object","properties":{"projectId":{"type":"string"},"requests":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["op"],"properties":{"op":{"enum":["summary","effective","assets","references","diagnostics"]}}}}},
+                    "type":"object", "properties":{
+                        "projectId":{"type":"string"}, "path":{"type":"string","maxLength":4096},
+                        "section":{"type":"string","maxLength":512}, "key":{"type":"string","maxLength":512},
+                        "line":{"type":"integer","minimum":1}, "limit":{"type":"integer","minimum":1,"maximum":50},
+                        "offset":{"type":"integer","minimum":0}
+                    }, "required":["projectId","path","section","key"]
+                }
+            },
+            {
+                "name": "project_batch",
+                "description": "在同一份 Rust 快照上按顺序读取 summary、effective、impact、assets、references 和 diagnostics。",
+                "inputSchema": {
+                    "type":"object","properties":{"projectId":{"type":"string"},"requests":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"object","required":["op"],"properties":{"op":{"enum":["summary","effective","impact","assets","references","diagnostics"]}}}}},
                     "required":["projectId","requests"]
                 }
             },
@@ -453,6 +465,15 @@ impl McpServer {
                     "find_references"=>rwmod_core::ReferencePages::default().query(&idx,serde_json::from_value(args.clone())?)?,
                     _=>rwmod_core::query_symbols(&idx,serde_json::from_value(args.clone())?)?,
                 })
+            }
+            "project_impact" => {
+                let mut input = args.clone();
+                let pid = input.as_object_mut().and_then(|obj| obj.remove("projectId"));
+                let pid = pid.as_ref().and_then(Value::as_str)
+                    .ok_or_else(|| McpError::Message("缺少 projectId 参数".into()))?;
+                let loaded = self.resolve_project(pid)?;
+                let index = scan_loaded(loaded, ScanOptions::default(), None, ScanMode::Inheritance, None)?.0;
+                Ok(rwmod_core::query_impact(&index, &input)?)
             }
             "resolve_effective" => {
                 let pid = args

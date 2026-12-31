@@ -13,6 +13,14 @@ export const ReferenceKindSchema = z.enum([
   "contains", "fileInherits", "sectionInherits", "unitRef", "entityRef", "memoryRead", "memoryWrite",
   "tagUse", "resourceUse", "assetUse",
 ]);
+export const ImpactRequest = z.object({
+  path: file, section: term, key: term, line: z.number().int().positive().optional(), ...page,
+}).strict();
+
+export function readImpact(index: Pick<ProjectIndex, "config" | "configFiles" | "references">, input: z.infer<typeof ImpactRequest>) {
+  return JSON.parse(nativeProject(index).query("impact", JSON.stringify(input)));
+}
+
 export const DiagnosticRequest = z.object({
   path: file.optional(),
   severity: z.enum(DiagnosticSchema.shape.severity.options).optional(),
@@ -49,6 +57,7 @@ export const BatchRequests = z.array(z.discriminatedUnion("op", [
     offset: z.number().int().positive().default(1), limit: z.number().int().min(1).max(2000).default(40) }).strict()
     .refine(r => r.name !== undefined || r.file !== undefined, "读取需提供 name 或 file"),
   z.object({ op: z.literal("summary") }).strict(),
+  ImpactRequest.extend({ op: z.literal("impact") }),
   DiagnosticRequest.extend({ op: z.literal("diagnostics") }),
   AssetRequest.extend({ op: z.literal("assets") }),
   z.object({ op: z.literal("effective"), path: file, section: term, key: term.optional(), ...page }).strict(),
@@ -86,7 +95,7 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
       ...(r.file && { file: r.file }), ...(r.name && { name: r.name }) });
   }
   signal?.throwIfAborted();
-  const effective = requests.some(r => r.op === "effective");
+  const effective = requests.some(r => r.op === "effective" || r.op === "impact");
   const needIndex = (effective && context?.hasIndex)
     || requests.some(r => ["summary", "references", "diagnostics", "assets", "recipe"].includes(r.op));
   const metrics = { scans: 0, bytesRead: 0, reusedConfigs: 0, reusedAssets: 0 };
@@ -111,7 +120,7 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
   try {
     if (!context && requests.some(r => r.op === "knowledge" && !r.personal)) store = new KnowledgeStore(await ensureOfficialKnowledgeDatabase());
     let cursor = 0;
-    const staticRequests = requests.filter(r => ["summary","effective","diagnostics","assets","references"].includes(r.op));
+    const staticRequests = requests.filter(r => ["summary","effective","impact","diagnostics","assets","references"].includes(r.op));
     const pages: Record<string, unknown>[] = snapshot && staticRequests.length
       ? JSON.parse(nativeProject(snapshot).batch(JSON.stringify(staticRequests))).results : [];
     let pageCursor = 0;
@@ -145,6 +154,7 @@ export async function readProjectBatch(project: string, requests: BatchItems, co
         case "summary":
         case "diagnostics":
         case "assets":
+        case "impact":
         case "effective":
         case "references": return pages[pageCursor++]!;
       }

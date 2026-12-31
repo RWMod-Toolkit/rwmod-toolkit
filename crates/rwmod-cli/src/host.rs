@@ -30,7 +30,7 @@ pub fn dispatch(args: &[String]) -> Option<ExitCode> {
     let native = matches!(
         (cmd, sub),
         (Some("pack"), _) |
-        (Some("project"), Some("diagnose" | "refs" | "assets" | "effective" | "diff"))
+        (Some("project"), Some("diagnose" | "refs" | "assets" | "effective" | "impact" | "diff"))
     );
     if !help && native {
         return None;

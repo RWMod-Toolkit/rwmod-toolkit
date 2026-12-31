@@ -141,10 +141,15 @@ node .\rwmod.mjs project summary --project $project --json
 node .\rwmod.mjs project diagnose --project $project --summary --json
 node .\rwmod.mjs project diagnose --project $project --json
 node .\rwmod.mjs project assets --project $project --duplicates --visual --json
+node .\rwmod.mjs project impact --project $project --path "units/base.template" --section core --key maxHp --json
 node .\rwmod.mjs project unit-actions --project $project --path "units/agent_tutorial_host.ini" --json
 ```
 
 `--project` 指向配置文件或项目目录。示例配置的 `modRoot` 是 `mod`，所以 `--path` 从 `units/` 开始。未配置的模组目录可先用 `project summary` 查看。需要建立配置时再运行 `project init --project <目录>`。
+
+修改模板前，用 `project effective` 找到属性的来源文件和节，再用 `project impact` 反查这个声明。上例查询 `[core] maxHp`，可以看到 `units/agent_tutorial_host.ini` 正在用模板里的值。重复声明按提示补 `--line <行号>`，从 1 开始。MCP 的 `project_impact` 接收 `projectId`、`path`、`section`、`key` 和可选的 `line`、`offset`、`limit`。
+
+`unitCount` 按单位文件去重。`activeCount`、`overriddenCount` 和 `ignoredCount` 分别统计生效、被覆盖和标为 `IGNORE` 的位置，合计为 `total`。同一个单位的多个节可能分别计数。即使值相同，来自其他声明的覆盖也能区分。结果只覆盖现有继承链，跳过的节、宏的间接依赖和运行时效果不在其中。拟新增或修改属性时，用完整入口的 `change inspect --plan <计划> --view effective --values-only` 核对实际值差异。
 
 诊断较多时，`project diagnose --summary` 先应用过滤条件，再按严重度和诊断码分组，同一严重度下条数多的组排在前面。`count` 是组内诊断条数，`sourceCount` 按来源路径和字节范围去重，`engineFatalCount` 是确定拒载的条数。查看具体位置时，去掉 `--summary`，加上 `--code <诊断码> --severity <严重度>`。MCP 的 `get_diagnostics` 对应参数为 `summary: true`，Rust 原生 MCP 使用 `project_diagnose`。
 
@@ -189,6 +194,7 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
   { "op": "query", "query": "scout", "kind": "unit", "limit": 1 },
   { "op": "read", "file": "units/scout.ini", "offset": 1, "limit": 12 },
   { "op": "effective", "path": "units/scout.ini", "section": "core", "key": "maxHp" },
+  { "op": "impact", "path": "units/base.template", "section": "core", "key": "maxHp" },
   { "op": "references", "target": "scout", "limit": 5 },
   { "op": "diagnostics", "summary": true },
   { "op": "assets", "duplicates": true, "includeVisual": true },
@@ -201,7 +207,7 @@ node .\rwmod.mjs project visual unit --project $project --path "units/agent_tuto
 
 每批支持 1 到 32 项。只有 `query` 和 `read` 需要工程图，两者共享一次同步。新版扩展通过单个进程完成整批图操作。文件行号从 1 开始，列表分页从 0 开始。`query` 默认只列节点位置和标识，`references` 按源文件分组，两者可加 `"full": true` 查看完整条目。未安装配方库时，`recipes` 返回 `available: false`。
 
-`summary`、`effective`、`references`、`diagnostics` 和 `assets` 共用一份项目快照。`diagnostics` 和 `assets` 支持对应 MCP 单项查询的过滤、分组及分页参数。`references` 可指定 `kind` 和 `includeExternal`，同一快照内连续翻页复用最近一次筛选和排序结果。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
+`summary`、`effective`、`impact`、`references`、`diagnostics` 和 `assets` 共用一份项目快照。`diagnostics` 和 `assets` 支持对应 MCP 单项查询的过滤、分组及分页参数。`references` 可指定 `kind` 和 `includeExternal`，同一快照内连续翻页复用最近一次筛选和排序结果。持续编辑时推荐使用 MCP 的项目监听。普通扫描重新核对文件内容哈希，复用未变化的文档、继承结果和局部检查，跨单位引用仍统一解析。单独使用 `project effective` 或 `project impact` 时只展开继承，检查整体兼容性请使用 `project diagnose`。
 
 使用 CodeGraph-RWMod v0.9.0 时，模组索引存放在 `.codegraph-rwmod/`，与通用 `.codegraph/` 分开。旧项目首次切换时运行 `rwmod project graph-status --project <项目> --json`，按返回的 `rebuildCommand` 创建专用索引。遇到 `writer_locked` 请等待写入进程完成，保留原索引和锁文件。
 
@@ -307,7 +313,7 @@ node .\rwmod.mjs install --bin-dir <已加入PATH的命令目录>
 .\bin\rwmod.exe mcp stdio --config .\examples\tutorial-foundations\rwmod.config.json
 ```
 
-`project batch` 和 `project_batch` 的静态请求由 Rust 共用一份快照处理。支持 `summary`、`effective`、`references`、`assets` 和 `diagnostics`。默认入口直接执行 `project diagnose`、`refs`、`assets`、`effective`、`diff` 和 `pack`。独立 MCP 和完整 MCP 共用 Rust 的 `search_knowledge`、`get_fact`、`get_evidence`、`list_knowledge_sources`、`compare_knowledge_sources`。独立模式需要已构建的知识库，完整模式可从规范资料生成或校验数据库。
+`project batch` 和 `project_batch` 的静态请求由 Rust 共用一份快照处理。支持 `summary`、`effective`、`impact`、`references`、`assets` 和 `diagnostics`。默认入口直接执行 `project diagnose`、`refs`、`assets`、`effective`、`impact`、`diff` 和 `pack`。独立 MCP 和完整 MCP 共用 Rust 的 `search_knowledge`、`get_fact`、`get_evidence`、`list_knowledge_sources`、`compare_knowledge_sources`。独立模式需要已构建的知识库，完整模式可从规范资料生成或校验数据库。
 
 完整包的 Node.js 宿主还负责编排工程图、个人知识库、配方、条件同步、变更审批、历史恢复、视觉与仿真接口。文件提交由 Rust 在检查项目锁、备份清单和文件哈希后逐项执行。使用 `node rwmod.mjs` 也会加载同一个原生绑定。只复制独立可执行程序时，可用 `--help` 和 MCP `tools/list` 查看独立模式支持的操作。安装后重启已经运行的 MCP 会话以加载新版本。
 

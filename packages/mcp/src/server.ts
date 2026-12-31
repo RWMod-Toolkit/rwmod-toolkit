@@ -1,5 +1,5 @@
 import { searchPersonal } from "@rwmod/kb";
-import { AssetRequest, BatchRequests, BatchTimings, DiagnosticRequest, ReferenceKindSchema, readAssets, readDiagnostics } from "./batch.js";
+import { ImpactRequest, readImpact, AssetRequest, BatchRequests, BatchTimings, DiagnosticRequest, ReferenceKindSchema, readAssets, readDiagnostics } from "./batch.js";
 import { McpServer, fromJsonSchema, type CallToolResult, type JSONObject, type JsonSchemaType, type StandardSchemaWithJSON } from "@modelcontextprotocol/server";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -829,7 +829,7 @@ export async function createRwmodMcpServer(
       "project_batch",
       {
         title: "批量读取项目、代码图、知识与配方",
-        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/references/diagnostics/assets 复用项目快照，knowledge/recipes 返回精简条目，recipe 预览移植冲突。可用 timings 查看分段计时。静态分页从 0 开始，原文行号从 1 开始。",
+        description: "按输入顺序执行 1..32 项只读查询。query/read 共用图同步，summary/effective/impact/references/diagnostics/assets 复用项目快照，knowledge/recipes 返回精简条目，recipe 预览移植冲突。可用 timings 查看分段计时。静态分页从 0 开始，原文行号从 1 开始。",
         inputSchema: z.object({ projectId: ProjectIdSchema, requests: BatchRequests, timings: z.boolean().optional() }).strict(),
         outputSchema: z.object({ projectHash: z.string().optional(), status: CodeGraphStatusOutputSchema.optional(), results: z.array(z.json()), timings: BatchTimings.optional() }).strict(),
         annotations: ReadOnlyAnnotations,
@@ -1104,6 +1104,25 @@ export async function createRwmodMcpServer(
         offset,
         signal: request.mcpReq.signal,
       });
+    }),
+  );
+
+  server.registerTool(
+    "project_impact",
+    {
+      title: "反查属性影响范围",
+      description: "按来源文件、节、键查询声明在哪些可加载单位中生效、被覆盖或标记 IGNORE。重复声明用 line 指定行号。",
+      inputSchema: ImpactRequest.extend({ projectId: ProjectIdSchema, path: ProjectPathSchema }),
+      outputSchema: z.object({
+        projectHash: z.string(), declaration: z.json(), unitCount: z.number().int().nonnegative(),
+        activeCount: z.number().int().nonnegative(), overriddenCount: z.number().int().nonnegative(),
+        ignoredCount: z.number().int().nonnegative(), ...PaginationOutputShape, items: z.array(z.json()),
+      }).strict(),
+      annotations: ReadOnlyAnnotations,
+    },
+    async ({ projectId, ...input }, request) => execute(async () => {
+      const index = await context.getProjectIndex(projectId, { signal: request.mcpReq.signal });
+      return readImpact(index, input);
     }),
   );
 

@@ -623,11 +623,17 @@ async function verifyVariant(artifact, kind) {
       if (!existsSync(extractedRust)) throw new Error(`${kind} 缺少内置 Rust CLI：${basename(rustCliBinary)}`);
       const options = { cwd: extracted, env: { PATH: emptyPath, RWMOD_NODE: "" } };
       run(extractedRust, ["--help"], options);
-      const args = ["project", "diagnose", "--project", "examples/tutorial-foundations", "--summary", "--json"];
-      const native = JSON.parse(run(extractedRust, args, options));
-      const bridge = JSON.parse(run(process.execPath, [join(extracted, "rwmod.mjs"), ...args], options));
-      if (!native.ok || !bridge.ok || JSON.stringify(native.data) !== JSON.stringify(bridge.data)) {
-        throw new Error(kind + " 的原生查询与扩展宿主查询不一致");
+      for (const query of [
+        ["diagnose", "--summary"],
+        ["impact", "--path", "units/base.template", "--section", "core", "--key", "maxHp"],
+      ]) {
+        const args = ["project", ...query, "--project", "examples/tutorial-foundations", "--json"];
+        const native = JSON.parse(run(extractedRust, args, options));
+        const bridge = JSON.parse(run(process.execPath, [join(extracted, "rwmod.mjs"), ...args], options));
+        if (!native.ok || !bridge.ok || JSON.stringify(native.data) !== JSON.stringify(bridge.data)) {
+          throw new Error(kind + " 的原生查询与扩展宿主查询不一致，命令为 " + query[0]);
+        }
+        if (query[0] === "impact" && native.data.activeCount !== 1) throw new Error(kind + " 未识别示例的模板继承");
       }
       const installed = JSON.parse(run(extractedRust, ["project", "summary", "--project", "examples/tutorial-foundations", "--json"],
         { cwd: extracted, env: { PATH: emptyPath, RWMOD_NODE: process.execPath } }));

@@ -3,6 +3,7 @@
 ```powershell
 rwmod project summary --project <rwmod.config.json> --json
 rwmod project effective --project <config> --path <unit.ini> --section core --json
+rwmod project impact --project <config> --path units/base.template --section core --key maxHp --json
 rwmod project unit-actions --project <config> --path <unit.ini> --json
 rwmod project refs --project <config> --symbol-id <id> --direction both --json
 rwmod project external-refs --project <config> --workspace <rwmod.mcp.json> --json
@@ -18,6 +19,8 @@ rwmod get --fact-id <specId> --json
 知识查询默认使用 `knowledge` 子仓库的官方综合规范；隔离评测或本地覆盖可显式增加 `--database <rwmod-kb.sqlite>`。CLI 输出与 MCP 一样保留候选状态。CLI 没有 `list_knowledge_sources` 与 `compare_knowledge_sources` 的等价命令；来源比对必须回到 MCP。不要用无状态文本搜索替代有效值、目录级 `all-units.template` 和引用解析。
 
 `project summary` 是 Agent 的默认入口。`project scan` 会返回全部文件、素材、符号、引用和诊断，只在显式需要完整索引时使用。
+
+`project impact` 查询已有声明，重复键用 `--line` 指定行号。`unitCount` 按可加载单位文件去重，`total` 按单位和节计数。区分 `active`、`overridden` 和 `ignored`，以 `sourcePath` 和 `sourceSection` 核对最终来源。查询只沿继承和覆盖链追踪，跳过的节及宏的间接引用不计入结果。
 
 `project assets --visual` 只读取图像头；`project asset-visual` 才会展开有效继承消费者并计算单帧、缩放、`core.globalScale` 和运行时半径。普通地图默认 20 像素一地块；无法求值的 LogicBoolean 会保留 `raw` 且将 `value` 置为 `null`。
 

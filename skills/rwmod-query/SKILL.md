@@ -9,12 +9,12 @@ description: 查询并解释 RWMod/Luke 语模组代码、属性代码表、继�
 
 ## 查询流程
 
-同一项目有多项独立读取时，优先合并到 `project_batch` 或 `rwmod project batch --requests requests.json --project <项目> --json`。也可以用 --requests - 从标准输入传入 JSON 数组。每批 1 到 32 项，按顺序返回。根据问题选用 `query`、`read`、`summary`、`effective`、`references`、`diagnostics`、`assets`、`knowledge`、`recipes` 或 `recipe`。图查询与读取共用一次同步。只想知道一个属性来自哪里时，可直接用 `effective` 指定 `path`、`section` 和 `key`。引用可按 `kind` 过滤并用 `includeExternal` 纳入外部引用。需要完整引用或图节点元数据时给对应请求加 `full: true`。诊断汇总用 `{"op":"diagnostics","summary":true}`，素材查重用 `{"op":"assets","duplicates":true}`。依赖上一步结果的查询留到下一批。
+同一项目有多项独立读取时，优先合并到 `project_batch` 或 `rwmod project batch --requests requests.json --project <项目> --json`。也可以用 --requests - 从标准输入传入 JSON 数组。每批 1 到 32 项，按顺序返回。根据问题选用 `query`、`read`、`summary`、`effective`、`impact`、`references`、`diagnostics`、`assets`、`knowledge`、`recipes` 或 `recipe`。图查询与读取共用一次同步。只想知道一个属性来自哪里时，可直接用 `effective` 指定 `path`、`section` 和 `key`。引用可按 `kind` 过滤并用 `includeExternal` 纳入外部引用。需要完整引用或图节点元数据时给对应请求加 `full: true`。诊断汇总用 `{"op":"diagnostics","summary":true}`，素材查重用 `{"op":"assets","duplicates":true}`。依赖上一步结果的查询留到下一批。
 
 1. 调用 `project_summary` 确认白名单 `projectId`、目标版本和 `codeGraph` 状态。
 2. `codeGraph.preferredForRead=true` 时先用 `codegraph_query` 定位文件、节或实体，再用 `codegraph_read` 读取源码和关系轨迹；外部安装目录可由 `RWMOD_CODEGRAPH_HOME` 绑定。能力存在但不含 `rwmod` 节点时直接失败，不回退到通用语法。
 3. 用 `inspect_symbol` 核对工具包稳定符号 ID。用户给了路径时仍只传根内相对路径。
-4. 涉及继承时调用 `resolve_effective`；即使文件没有 `copyFrom`，也要检查最近目录的 `all-units.template`。子目录模板替换上级目录模板，最终值以返回的继承顺序为准。
+4. 涉及继承时调用 `resolve_effective`；即使文件没有 `copyFrom`，也要检查最近目录的 `all-units.template`。子目录模板替换上级目录模板，最终值以返回的继承顺序为准。反查模板属性时用 `project_impact` 或批量 `impact`，传声明所在的 `path`、`section` 和 `key`。重名时用从 1 起算的 `line` 指定原文行。
 5. 用 `find_references` 获取所问符号的最小入边/出边切片。Decal、Resource 和 Tag 先按对应符号定位，再分别核对 `entityRef`、`resourceUse` 和 `tagUse`。多项目依赖时再调用 `find_external_references` 或 `project external-refs`；只把唯一 `resolved` 结果当作可确认关系，`ambiguous`/`unresolved` 必须保留为不确定。
 6. 需要看单位、动画或特效实际画面时，使用 `rwmod-visual` 查看合成图或故事板。用户问贴图大小、动画帧或显示比例时，可调用 `list_assets(includeVisual=true)`；再用 `describe_asset_visual` 指定单张贴图，读取物理像素、容器帧数、RWMod 精灵帧、`scaleImagesTo`/`imageScale`、`radius` 和地块换算。不要从文件名或截图猜尺寸。
 7. 需要一次读取单位全部源码行动时调用 `project_unit_actions` 或 `rwmod project unit-actions`；它会展开 `copyFrom` 与目录 `all-units.template`，返回行动摘要、价格原文和生产目标，按 `action` 选择器取逐属性证据，但不求值 LogicBoolean。

@@ -18,7 +18,7 @@ description: 以可回滚的计划流创建和编辑 RWMod/Luke 语模组，包�
 ## 编辑闭环
 
 1. 用 `project_summary` 和 `get_diagnostics` 记录项目哈希、目标版本和既有问题。
-2. 用 `inspect_symbol`、`find_references`、`resolve_effective` 确定定义、覆盖链和影响面。
+2. 用 `inspect_symbol`、`find_references`、`resolve_effective` 确定定义和覆盖链。改模板前用 `project_impact` 反查生效单位。
 3. 涉及外观、动画、特效或贴花时，用 `rwmod-visual` 查看合成和播放过程。需要核对尺寸时用 `describe_asset_visual` 固定整图像素、单帧像素、`total_frames`、`frame_width/frame_height`、`scaleImagesTo`、`imageScale`、`core.globalScale` 和 `runtimeRadiusPx/tileSizePx` 基线。不要凭视觉比例写 `scaleImagesTo`；若表达式不可求值，先保留未知状态或请求运行验证。
 4. 对不熟悉、含歧义或版本敏感的待写属性调用 `search_knowledge`、`get_fact`。`confirmed` 可直接使用；默认官方综合库中版本匹配、无冲突且有语义说明或正例的 `candidate/reviewed` 也可用于 `createUnit` 和 `setProperty`，应用后重新诊断，审计时列出相关 `specId`。不要为常规创建逐条索要批准。
 5. 生成最小 `ChangePlan`，保留 `baseProjectHash`、基线诊断、明确意图和完整 `planHash`。批量重命名、二进制覆盖、版本迁移和目录全局模板只有在用户原请求已明确提出时，才写入对应 `explicitActions`。计划包含 `templateImpact` 时必须先核对直接消费者、遮蔽数量和遮蔽模板；不符合目标范围就改用显式 `copyFrom`。除非用户要求只看计划，否则在同一任务内直接应用。

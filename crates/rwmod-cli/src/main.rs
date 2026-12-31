@@ -118,10 +118,11 @@ fn help_catalog() -> Value {
         "get": { "usage": "rwmod get [specId | --spec-id <id> | --evidence-id <id> | --fact-id <id>] [--database <file>] [--limit <1..50>] [--offset <n>]", "summary": "按稳定 ID 读取事实或证据。" },
         "kb check": { "usage": "rwmod kb check [--database <file>]", "summary": "检查只读知识库完整性、版本和记录统计。个人库与配方使用 node rwmod.mjs kb。" },
         "project init": { "usage": "rwmod project init [--project <path>] [--id <projectId>]", "summary": "创建项目配置，已有配置直接返回。" },
-        "project batch": { "usage": "rwmod project batch --requests <file.json|-> [--project <path>]", "summary": "一次读取 1..32 个项目摘要、诊断、素材、有效值和引用请求。" },
+        "project batch": { "usage": "rwmod project batch --requests <file.json|-> [--project <path>]", "summary": "一次读取 1..32 个项目摘要、诊断、素材、有效值、属性影响和引用请求。" },
         "project summary": { "usage": "rwmod project summary [--project <path>]", "summary": "并行扫描项目并返回哈希与统计摘要。" },
         "project scan": { "usage": "rwmod project scan [--project <path>]", "summary": "扫描项目并返回完整静态索引。" },
         "project diagnose": { "usage": "rwmod project diagnose [--project <path>] [--severity <level>] [--category <category>] [--code <code>] [--path <file>] [--engine-fatal <true|false>] [--summary] [--limit <1..50>] [--offset <n>]", "summary": "分页读取静态诊断，--summary 按严重度和诊断码汇总。" },
+        "project impact": { "usage": "rwmod project impact --path <ini|template> --section <name> --key <key> [--line <n>] [--limit <1..50>] [--offset <n>] [--project <path>]", "summary": "反查单条声明在可加载单位中生效、被覆盖或被忽略的位置。重名声明用 --line 定位。" },
         "project effective": { "usage": "rwmod project effective --path <ini> [--section <name>] [--sections-only | --full] [--project <path>]", "summary": "解析 copyFrom、all-units.template 与静态宏后的有效值。" },
         "project refs": { "usage": "rwmod project refs [--project <path>] [--symbol-id <id>] [--direction <incoming|outgoing|both>] [--path <file>] [--target <text>] [--kind <kind>] [--include-external] [--limit <1..50>] [--offset <n>]", "summary": "查询符号和文件引用。" },
         "project assets": { "usage": "rwmod project assets [--project <path>] [--prefix <path>] [--query <text>] [--visual] [--duplicates] [--limit <1..50>] [--offset <n>]", "summary": "分页列出素材，--duplicates 按内容查重，--visual 附加图像尺寸和帧数。" },
@@ -489,6 +490,7 @@ fn check_args(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<(),
         ("project", Some("diagnose")) => (&["project", "path", "severity", "category", "engine-fatal", "code", "limit", "offset"], &["summary"], 0),
         ("project", Some("assets")) => (&["project", "prefix", "query", "limit", "offset"], &["visual", "duplicates"], 0),
         ("project", Some("refs")) => (&["project", "symbol-id", "direction", "target", "path", "kind", "limit", "offset"], &["include-external"], 0),
+        ("project", Some("impact")) => (&["project", "path", "section", "key", "line", "limit", "offset"], &[], 0),
         ("project", Some("effective")) => (&["project", "path", "section"], &["full", "sections-only"], 1),
         ("project", Some("asset-visual")) => (&["project", "path", "tile-size", "global-scale", "max-references"], &[], 1),
         ("project", Some("unit-actions")) if args.flags.contains("timing") => (
@@ -603,6 +605,18 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                         "root": loaded.root.to_string_lossy(),
                         "initialized": loaded.initialized.unwrap_or(false),
                     }))
+                }
+                Some("impact") => {
+                    let mut input = json!({"limit":args.opt_usize("limit",10)?,"offset":args.opt_usize("offset",0)?});
+                    for key in ["path", "section", "key"] {
+                        input[key] = json!(args.opt(key).ok_or_else(|| CliError::Usage(format!("project impact 需要 --{key}")))?);
+                    }
+                    if args.opt("line").is_some() { input["line"] = json!(args.opt_usize("line", 0)?); }
+                    let loaded = rwmod_core::load_project_config(&proj, rwmod_core::LoadProjectConfigOptions { allow_missing: true, search_parents: true })
+                        .map_err(|e| CliError::Runtime(e.code().into(), e.to_string()))?;
+                    let idx = rwmod_core::scan_loaded(loaded, ScanOptions::default(), None, rwmod_core::ScanMode::Inheritance, None)
+                        .map_err(|e| CliError::Runtime(e.code().into(), e.to_string()))?.0;
+                    rwmod_core::query_impact(&idx, &input).map_err(|e| CliError::Usage(e.to_string()))
                 }
                 Some("batch") => {
                     use std::io::Read;
@@ -833,7 +847,7 @@ fn dispatch(command: &str, sub: Option<&str>, args: &ParsedArgs) -> Result<Value
                     Ok(serde_json::to_value(res).unwrap())
                 }
                 _ => Err(CliError::Usage(
-                    "project 子命令支持 init、summary、scan、diagnose、effective、refs、assets、asset-visual、unit-actions、diff"
+                    "project 子命令支持 init、summary、scan、diagnose、effective、impact、refs、assets、asset-visual、unit-actions、diff"
                         .to_string(),
                 )),
             }

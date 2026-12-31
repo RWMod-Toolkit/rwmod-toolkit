@@ -12,7 +12,11 @@ const config = join(project, "rwmod.config.json");
 const { projectId } = JSON.parse(readFileSync(config, "utf8"));
 const exe = join(root, "bin", process.platform === "win32" ? "rwmod.exe" : "rwmod");
 const env = { ...process.env, RWMOD_NODE: process.execPath, NODE_NO_WARNINGS: "1" };
+const impact = process.argv[2] && !process.argv[3] ? undefined : {
+  path: process.argv[3] ?? "units/base.template", section: "core", key: process.argv[4] ?? "maxHp", limit: 2,
+};
 const requests = [
+  ...(impact ? [{ op: "impact", ...impact }, { op: "impact", ...impact, offset: 2 }] : []),
   { op: "summary" }, { op: "diagnostics", summary: true }, { op: "assets", duplicates: true },
   { op: "references", limit: 2, kind: "assetUse" }, { op: "references", limit: 2, offset: 2, kind: "assetUse", full: true },
 ];
@@ -24,6 +28,16 @@ assert.equal(native.ok, true);
 assert.deepEqual(bridged, native);
 const search = ["search", "maxHp", "--limit", "3", "--json"];
 const lookup = (argv) => JSON.parse(execFileSync(exe, argv, { ...opts, env: { ...env, RWMOD_NODE: "" } }));
+let direct;
+if (impact) {
+  const impactArgs = ["project", "impact", "--project", project, "--path", impact.path, "--section", impact.section, "--key", impact.key, "--limit", "2", "--json"];
+  direct = lookup(impactArgs);
+  assert.ok(direct.ok && direct.data.unitCount > 0);
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, [join(root, "rwmod.mjs"), ...impactArgs], { ...opts, env })), direct);
+  const { projectHash, ...impactPage } = direct.data;
+  assert.equal(projectHash, native.data.projectHash);
+  assert.deepEqual({ op: "impact", ...impactPage }, native.data.results[0]);
+}
 const expected = JSON.parse(execFileSync(process.execPath, [join(root, "rwmod.mjs"), ...search], { ...opts, env }));
 assert.equal(expected.ok, true);
 assert.deepEqual(lookup(search), expected);
@@ -42,6 +56,12 @@ for (const host of [false,true]) {
     const reply=await client.callTool({name:"project_batch",arguments:{projectId,requests}});
     assert.equal(Boolean(reply.isError),false);
     assert.deepEqual(reply.structuredContent,native.data);
+    if (impact) {
+      const traced = await client.callTool({ name: "project_impact", arguments: { projectId, ...impact } });
+      assert.deepEqual(traced.structuredContent, direct.data);
+    }
+    const filtered = await client.callTool({name:"list_assets",arguments:{projectId,pathPrefix:"absent-folder/",includeVisual:true}});
+    assert.equal(filtered.structuredContent.total, 0);
     const denied=await client.callTool({name:"project_batch",arguments:{projectId:"not-allowed",requests}});
     assert.equal(denied.isError,true);
     for (const [name, args] of [

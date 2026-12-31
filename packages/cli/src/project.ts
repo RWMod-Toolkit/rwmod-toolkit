@@ -7,6 +7,7 @@ import {
   resolveEffective,
   readEffective,
   scanProject,
+  scanInheritance,
   describeAssetVisual,
   diffProjectIndexes,
   getRwmodCodeGraphStatus,
@@ -549,6 +550,19 @@ function compactUnitActionsResult(
     }, { editIntent: false });
   }
 
+  if (subcommand === "impact") {
+    assertNoUnknownOptions(arguments_, ["project", "path", "section", "key", "line", "limit", "offset"]);
+    if (arguments_.positionals.length) throw new CliUsageError("project impact 不接受位置参数");
+    const { ImpactRequest, readImpact } = await import("@rwmod/mcp");
+    const input = ImpactRequest.safeParse({
+      path: option(arguments_, "path"), section: option(arguments_, "section"), key: option(arguments_, "key"),
+      ...(option(arguments_, "line") !== undefined && { line: integerOption(arguments_, "line", 1, { min: 1, max: 2147483647 }) }),
+      limit: integerOption(arguments_, "limit", 10, { min: 1, max: 50 }),
+      offset: integerOption(arguments_, "offset", 0, { min: 0, max: 2147483647 }),
+    });
+    if (!input.success) throw new CliUsageError(input.error.message);
+    return readImpact(await scanInheritance(projectLocation(arguments_)), input.data);
+  }
   if (subcommand === "effective") {
     assertNoUnknownOptions(arguments_, ["project", "path", "section"], ["sections-only", "full"]);
     const path = option(arguments_, "path") ?? arguments_.positionals[0];
@@ -619,5 +633,5 @@ function compactUnitActionsResult(
     return arguments_.flags.has("full") ? timingResult : compactTimingResult(timingResult);
   }
 
-  throw new CliUsageError("project 子命令必须是 summary、batch、scan、graph-status、graph-query、graph-bridge、graph-read、diff、clean-artifacts、diagnose、refs、external-refs、assets、asset-visual、visual、effective 或 unit-actions");
+  throw new CliUsageError("project 子命令必须是 summary、batch、scan、graph-status、graph-query、graph-bridge、graph-read、diff、clean-artifacts、diagnose、refs、external-refs、assets、asset-visual、visual、effective、impact 或 unit-actions");
 }

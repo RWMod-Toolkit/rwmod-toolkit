@@ -50,4 +50,6 @@
 
 列表支持 `alsoTriggerAction`、`alsoQueueAction`、`spawnUnits` 和 `produceUnits`。行动项写行动名，生成单位项包含完整数量及参数。匹配时忽略首尾空白和普通行动名的大小写，宏与单位参数按原文核对。重复节和键分别指定从 1 开始的 `sectionOccurrence`、`occurrence`。重复列表项、缺失锚点、已有项位置冲突或无法可靠拆分时，先核对候选与原文。
 
+改动已有模板属性前，用 `project_impact` 按声明所在文件、节、键反查生效与被覆盖的单位。生成计划后用 `change inspect --plan <计划> --view effective --values-only` 核对实际值差异。
+
 默认只改目标文件已有的列表。修改模板时指定模板路径，单个单位覆盖继承列表时指定单位路径并设置 `overrideInherited:true`。原本没有列表时用 `setProperty`。用 `change inspect --view effective-summary` 查影响数量和代表单位，`--view effective` 分页核对完整消费路径。带属性的同内容节和已就位的列表项重复提交可得到空差异，`changedFileCount` 为 0 时无需应用。

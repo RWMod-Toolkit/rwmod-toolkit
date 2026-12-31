@@ -1,5 +1,7 @@
 //! 原生 CLI 和 MCP 共用的诊断及素材分页查询。
 
+mod impact;
+
 use crate::{normalize_relative_path, path_key, CoreError, IndexedAsset, ProjectIndex};
 use rwmod_schema::{cmp_en, Diagnostic};
 use serde::Deserialize;
@@ -440,6 +442,18 @@ pub fn query_symbols(i: &ProjectIndex, q: SymbolQuery) -> Result<Value, CoreErro
     Ok(page(rows.len(), q.offset, items))
 }
 
+pub fn query_impact(index: &ProjectIndex, request: &Value) -> Result<Value, CoreError> {
+    let mut input = request.clone();
+    let fields = input.as_object_mut().ok_or_else(|| CoreError::Message("影响查询需要对象参数".into()))?;
+    if fields.insert("op".into(), json!("impact")).is_some() {
+        return Err(CoreError::Message("影响查询不接受 op".into()));
+    }
+    let mut result = query_batch(index, &json!([input]))?["results"][0].take();
+    result.as_object_mut().unwrap().remove("op");
+    result["projectHash"] = json!(index.project_hash);
+    Ok(result)
+}
+
 pub fn query_batch(index: &ProjectIndex, requests: &Value) -> Result<Value, CoreError> {
     let list = requests
         .as_array()
@@ -451,10 +465,17 @@ pub fn query_batch(index: &ProjectIndex, requests: &Value) -> Result<Value, Core
         references: &index.references,
     };
     let lookups = crate::EffectiveLookups::build(&view);
+    let mut impacts = impact::collect(&view, &lookups, list)?.into_iter();
     let mut refs = ReferencePages::default();
     let mut results = Vec::with_capacity(list.len());
     for r in list {
         let op = r["op"].as_str().unwrap_or_default();
+        if op == "impact" {
+            let mut item = impacts.next().expect("每条影响查询都有对应结果");
+            item["op"] = json!(op);
+            results.push(item);
+            continue;
+        }
         let allowed: &[&str] = match op {
             "summary" => &[],
             "effective" => &["path", "section", "key", "limit", "offset"],
