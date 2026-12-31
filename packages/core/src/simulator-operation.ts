@@ -1,4 +1,5 @@
 import {
+  BattleProbeSchema, BattleResultSchema,
   JsonValueSchema, GuardedQueueSchema, GuardedStepSchema, LiveInspectSchema, LiveSnapshotSchema,
   SimulatorCommandPayloadSchema,
   SimulatorAudioPayloadSchema,
@@ -82,6 +83,7 @@ export interface SimulatorOperationMap {
   readonly audio: { readonly input: ReturnType<typeof SimulatorAudioPayloadSchema.parse>; readonly result: ReturnType<typeof SimulatorAudioResultSchema.parse> };
   readonly ping: { readonly input: EmptyPayload; readonly result: SimulatorStatus };
   readonly status: { readonly input: EmptyPayload; readonly result: SimulatorStatus };
+  readonly battle_probe: { input: ReturnType<typeof BattleProbeSchema.parse>; result: ReturnType<typeof BattleResultSchema.parse> };
   readonly tick_metrics: { readonly input: ReturnType<typeof SimulatorTickMetricsPayloadSchema.parse>; readonly result: ReturnType<typeof SimulatorTickMetricsResultSchema.parse> };
   readonly state: { readonly input: EmptyPayload; readonly result: SimulatorState };
   readonly events: { readonly input: SimulatorEventsPayload; readonly result: SimulatorEventPage };
@@ -158,6 +160,7 @@ const OPERATION_CODECS: Readonly<Record<SimulatorOperation, OperationCodec>> = {
   audio: { input: SimulatorAudioPayloadSchema, result: SimulatorAudioResultSchema },
   ping: { input: EmptyPayloadSchema, result: SimulatorStatusSchema },
   status: { input: EmptyPayloadSchema, result: SimulatorStatusSchema },
+  battle_probe: { input: BattleProbeSchema, result: BattleResultSchema },
   tick_metrics: { input: SimulatorTickMetricsPayloadSchema, result: SimulatorTickMetricsResultSchema },
   state: { input: EmptyPayloadSchema, result: SimulatorStateSchema },
   events: { input: SimulatorEventsPayloadSchema, result: SimulatorEventPageSchema },

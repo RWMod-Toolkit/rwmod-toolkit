@@ -834,7 +834,7 @@ const SimulatorActionUnitTypeSchema = z.object({
   unitName: z.string().min(1).max(512).nullable(),
 });
 
-const SimulatorActionPriceSchema = z.object({
+export const SimulatorActionPriceSchema = z.object({
   credits: z.number().finite(),
   energy: z.number().finite(),
   hp: z.number().finite(),

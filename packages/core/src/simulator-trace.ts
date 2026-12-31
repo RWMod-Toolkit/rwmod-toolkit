@@ -22,6 +22,22 @@ import type { ProjectIndex } from "./types.js";
 
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+export function decodeSimulatorValue(path: string, value: unknown, memoryType?: string): unknown {
+  const memory = path.startsWith("/modRuntime/");
+  if (memory && typeof value === "object" && value !== null && !Array.isArray(value)) {
+    if (Object.hasOwn(value, "valueBits")) return decodeSimulatorValue(path + "/valueBits", object(value)["valueBits"]);
+    return object(value)["value"];
+  }
+  const element = memoryType === "numberArray" && /\/value\/\d+$/u.test(path);
+  if (memory && !element && !path.endsWith("/valueBits")) return value;
+  if (typeof value !== "string" || !/^[0-9a-f]{1,16}$/iu.test(value)) return;
+  const double = memory && !element || /\/customResources\/[^/]+$|^\/teams\/[^/]+\/(?:credits|energy)Bits$/u.test(path);
+  if (!double && ((!element && !/^\/units\/[^/]+\/(?:x|y|z|direction|health|maxHealth|armor|shield|maxShield|energy|maxEnergy|buildProgress|experience|moveSpeed|maxTurnSpeed|attackRange|shootDamageMultiplier)Bits$/u.test(path)) || value.length > 8)) return;
+  const bytes = Buffer.from(value.padStart(double ? 16 : 8, "0"), "hex");
+  const n = double ? bytes.readDoubleBE() : bytes.readFloatBE();
+  return Number.isFinite(n) ? n : String(n);
+}
+
 const maxEvents = 16384;
 const bytes = 64 * 1024 * 1024;
 
@@ -120,7 +136,8 @@ export async function readSimulatorEventLog(root: string, dir: string, evidence:
   };
 }
 
-async function recording(root: string, id: string, projectId: string) {
+export async function readSimulatorRecording(root: string, id: string, projectId: string) {
+  if (!/^run-[a-zA-Z0-9_.-]+\.json$/u.test(id) || id.length > 255) throw new Error("场景运行记录名无效");
   const file = (name: string) => ".rwmod/simulator/runs/" + name;
   const run = SimulatorScenarioRunRecordSchema.parse(JSON.parse((await readRecordedFile(root, file(id))).toString("utf8")));
   if (run.project.id !== projectId) throw new Error("记录与当前项目不匹配");
@@ -276,7 +293,7 @@ export function simulatorEventChain(
 export async function readSimulatorEventChain(project: string, input: SimulatorEventChainQuery) {
   const query = SimulatorEventChainQuerySchema.parse(input);
   const loaded = await loadProjectConfig(project);
-  const log = await recording(loaded.root, query.runId, loaded.config.projectId);
+  const log = await readSimulatorRecording(loaded.root, query.runId, loaded.config.projectId);
   if (!log.sessionId || log.sessionId !== log.evidence["sessionId"]) throw new Error("无法核对运行记录与证据的会话身份");
   return { ...simulatorEventChain(log.evidence, log, query), hashConflict: log.hashConflict };
 }
@@ -460,7 +477,7 @@ export async function readSimulatorLogic(
   if (!query.runId && !session) throw new Error("实时读取需要仿真会话");
   if (session && session.registration.projectId !== loaded.config.projectId) throw new Error("会话与项目不匹配");
   const data = query.runId
-    ? await recording(loaded.root, query.runId, loaded.config.projectId)
+    ? await readSimulatorRecording(loaded.root, query.runId, loaded.config.projectId)
     : await live(loaded.root, session!, timeoutMs);
   const index =
     data.events.some((e) => e.source.section) && data.projectHash ? await scanProject(loaded.configPath) : undefined;

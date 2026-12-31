@@ -6,4 +6,5 @@ export * from "./graph.js";
 export * from "./knowledge.js";
 export * from "./project.js";
 export * from "./simulator.js";
+export * from "./simulator-battle.js";
 export * from "./simulator-scenario.js";

@@ -27,6 +27,7 @@ export * from "./simulator-client.js";
 export * from "./simulator-batch.js";
 export * from "./simulator-audio.js";
 export * from "./simulator-operation.js";
+export * from "./simulator-battle.js";
 export * from "./simulator-live.js";
 export * from "./simulator-trace.js";
 export * from "./simulator-process.js";
