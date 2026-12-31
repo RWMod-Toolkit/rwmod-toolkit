@@ -43,6 +43,20 @@ pub fn dispatch(args: &[String]) -> Option<ExitCode> {
 }
 
 fn run(node: &Path, entry: &Path, args: &[String]) -> ExitCode {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+        // Command 会复制标准句柄。原始管道不能再传给常驻模拟器，否则调用者一直等不到 EOF。
+        for handle in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+            if !handle.is_null() && handle as isize != -1 {
+                // 安全性：只修改本进程标准句柄的继承标记，不取得所有权。
+                if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+                    eprintln!("无法取消标准句柄继承：{}", std::io::Error::last_os_error());
+                }
+            }
+        }
+    }
     let mut command = Command::new(node);
     command.arg(entry).args(args);
     #[cfg(unix)]

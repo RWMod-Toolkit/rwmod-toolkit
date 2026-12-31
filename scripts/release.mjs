@@ -640,6 +640,17 @@ async function verifyVariant(artifact, kind) {
       if (!installed.ok || !installed.data.codeGraph) throw new Error(kind + " 没有接通扩展宿主");
     }
     if (existsSync(codexHome)) throw new Error(`${kind} 的只读帮助意外写入 CODEX_HOME`);
+    if (process.platform === "win32") {
+      const bin = join(checkRoot, "commands");
+      const install = () => run(process.execPath, [join(extracted, "rwmod.mjs"), "install", "--bin-dir", bin], { cwd: extracted });
+      install();
+      install();
+      const ps = join(bin, "rwmod.ps1");
+      if (!existsSync(ps) || !existsSync(join(bin, "rwmod.cmd"))) throw new Error(kind + " 缺少 Windows 入口");
+      const args = ["-NoProfile", "-NonInteractive", "-File", ps, "project", "refs", "--project", "examples/tutorial-foundations", "--target", "MOD|demo/地图.tmx", "--json"];
+      const lookup = JSON.parse(run("pwsh", args, { cwd: extracted }));
+      if (!lookup.ok) throw new Error(kind + " 的 PowerShell 入口无法传递带竖线的参数");
+    }
     const agentsSkills = join(checkRoot, ".agents", "skills");
     run(process.execPath, [join(extracted, "rwmod.mjs"), "install", "--skills-dir", agentsSkills], { cwd: extracted, env: { PATH: emptyPath } });
     const installedSkills = (await filesUnder(agentsSkills)).filter((path) => basename(path) === "SKILL.md");

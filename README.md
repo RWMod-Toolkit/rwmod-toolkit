@@ -304,7 +304,7 @@ node .\rwmod.mjs --help
 
 源码检出的 `install` 通过 Corepack 或本机 pnpm 按锁文件准备依赖，在构建输入变化时更新 CLI。项目使用 pnpm 11.9.0。部署包自带 `runtime/`，使用者可直接从上面的示例开始。
 
-源码构建需要 Rust 稳定工具链和 Node.js 22 以上版本。运行 `node rwmod.mjs install` 时，Cargo 按锁文件编译 CLI 及 N-API 绑定。Rust CLI 安装到 `bin/`，绑定安装到 `packages/parser/dist/rwmod.node`。Windows 可用下列命令把启动脚本写入已有的命令目录。替换前会核对脚本归属。
+源码构建需要 Rust 稳定工具链和 Node.js 22 以上版本。运行 `node rwmod.mjs install` 时，Cargo 按锁文件编译 CLI 及 N-API 绑定。Rust CLI 安装到 `bin/`，绑定安装到 `packages/parser/dist/rwmod.node`。Windows 可用下列命令安装 PowerShell 和 CMD 入口。重复安装会补齐缺失入口，替换前核对脚本归属。在 PowerShell 7 中用 `rwmod` 直接传入带竖线的模组地图名，例如 `--map 'MOD|my-mod/maps/test.tmx'`。
 
 ```powershell
 node .\rwmod.mjs install --bin-dir <已加入PATH的命令目录>

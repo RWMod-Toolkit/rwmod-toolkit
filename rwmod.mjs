@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -84,19 +84,40 @@ function installCommand(directory) {
   if (!existsSync(binary)) throw new Error("安装目录缺少 Rust CLI");
   const target = resolve(directory, "rwmod.cmd");
   const script = ['@echo off', 'setlocal', 'set "RWMOD_NODE=' + process.execPath + '"', '"' + binary + '" %*', ''].join("\r\n");
-  const prior = existsSync(target) ? readFileSync(target, "utf8") : "";
-  if (prior === script) return;
+  const prior = existsSync(target) ? readFileSync(target, "utf8") : undefined;
   const old = '"'+process.execPath+'" "'+join(root, ".local", "dev-entry.mjs")+'" %*';
-  if (prior && prior.replaceAll("\r","").trim() !== "@echo off\n" + old &&
+  if (prior !== undefined && prior.replaceAll("\r","").trim() !== "@echo off\n" + old &&
       !(prior.startsWith('@echo off\r\nsetlocal\r\nset "RWMOD_NODE=') && prior.endsWith('"' + binary + '" %*\r\n'))) {
     throw new Error("目标已存在其它命令：" + target);
   }
+  // PowerShell 直接向原生程序传参，避免 cmd 将 MOD|地图 中的竖线解释为管道。
+  const psTarget = resolve(directory, "rwmod.ps1");
+  const literal = path => "'" + path.replaceAll("'", "''") + "'";
+  const ps = [
+    "# rwmod-toolkit",
+    "$previousNode = $env:RWMOD_NODE",
+    "try {",
+    "  $env:RWMOD_NODE = " + literal(process.execPath),
+    "  $binary = " + literal(binary),
+    "  if ($MyInvocation.ExpectingInput) { $input | & $binary @args } else { & $binary @args }",
+    "  exit $LASTEXITCODE",
+    "} finally { $env:RWMOD_NODE = $previousNode }",
+    "",
+  ].join("\n");
+  const previous = existsSync(psTarget) ? readFileSync(psTarget, "utf8") : undefined;
+  if (previous !== undefined && (!previous.startsWith("# rwmod-toolkit\n$previousNode = $env:RWMOD_NODE\ntry {\n  $env:RWMOD_NODE = ") ||
+      !previous.includes("\n  $binary = " + literal(binary) + "\n"))) {
+    throw new Error("目标已存在其它命令：" + psTarget);
+  }
   mkdirSync(dirname(target), { recursive: true });
-  const temp = target + ".tmp-" + process.pid;
-  try {
-    writeFileSync(temp, script, { flag: "wx" });
-    renameSync(temp, target);
-  } finally { rmSync(temp, { force: true }); }
+  for (const [path, content, current] of [[target, script, prior], [psTarget, ps, previous]]) {
+    if (content === current) continue;
+    const temp = path + ".tmp-" + randomUUID();
+    try {
+      writeFileSync(temp, content, { flag: "wx" });
+      renameSync(temp, path);
+    } finally { rmSync(temp, { force: true }); }
+  }
 }
 
 function install(args) {
